@@ -467,6 +467,14 @@ unité systemd + deflate plus coûteux). Aucun paquet nouveau au runtime :
   le fichier posé au départ est conservé. La galerie du launcher s'en sert
   pour la légende et la copie avec logo ; les PID de `running.txt` servent de
   garde (fichier orphelin après un plantage = aucune étiquette).
+- **Étiquette seulement si le jeu est DEVANT** (29/11/2026) : un jeu peut
+  tourner pendant qu'on regarde une appli (Gablue TV…). `screenshot.sh`
+  interroge le résident (`etiquette` sur son socket : `jeu` / `autre` /
+  `inconnu`) et **jette titre et logo** si la dernière vraie fenêtre active
+  n'est pas celle du jeu (lien `jeu_de_liens` sans la session, comme la
+  bascule — en console, glauncher partage la session du jeu). `inconnu`
+  (résident absent, KWin muet) garde l'ancien comportement : l'étiquette est
+  posée.
 
 Trois pièges payés, à ne pas réintroduire :
 

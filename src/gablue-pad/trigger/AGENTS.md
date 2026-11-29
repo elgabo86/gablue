@@ -183,7 +183,7 @@ centré** (520×360) qui ne contient que des actions définitives.
 
 | Ligne | Effet (après confirmation) |
 |---|---|
-| `TOUT FERMER` | `scripts/killthemall` (jeux Windows/Wine, émulateurs, LGP/AppImage montés) **puis** `scripts/fermer-applis` (les applis du menu Applications : ES-DE, VacuumTube, Gablue TV, Jellyfin) — contrairement à Home+SELECT qui ne fait que `killthemall` |
+| `TOUT FERMER` | `scripts/killthemall` (jeux Windows/Wine, émulateurs, LGP/AppImage montés) **puis** `scripts/fermer-applis` (les applis du menu Applications : ES-DE **avec l'émulateur qu'il a lancé**, VacuumTube, Gablue TV, Jellyfin) — contrairement à Home+SELECT qui ne fait que `killthemall` |
 | `DECONNECTER LA MANETTE` | seulement si la manette qui pilote est en **Bluetooth** |
 | `FERMER LA SESSION` | `qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logout` (fermeture propre des applications) ; repli `loginctl terminate-session $XDG_SESSION_ID` |
 | `REDEMARRER` | `systemctl reboot` |

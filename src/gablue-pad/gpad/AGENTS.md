@@ -285,7 +285,7 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
 | Ligne | Fenêtre reconnue (class/desktop) | Lancement (si absente) |
 |---|---|---|
 | `GLAUNCHER` | `glauncher` | `scripts/toggle-glauncher` → `/usr/bin/glauncher` (plein écran par défaut) |
-| `EMULATIONSTATION` | `esde`, `es-de`, `emulationstation` | `scripts/toggle-es` → `~/AppImages/esde.appimage` (plein écran par nature) |
+| `EMULATIONSTATION` | `esde`, `es-de`, `emulationstation` | `scripts/toggle-es` → `~/AppImages/esde.appimage` (plein écran par nature ; **lanceur de jeux**, masqué pendant une partie comme `GLAUNCHER`) |
 | `YOUTUBE` | `vacuumtube` | `scripts/toggle-yt` → `flatpak run … --fullscreen` |
 | `GABLUE TV` | `tvqt`, `gablue_tv`, `gablue-tv` | `scripts/toggle-tv` → `/usr/bin/tvqt --fullscreen` |
 | `JELLYFIN` | `jellyfin` | `scripts/toggle-jellyfin` → `flatpak run … --fullscreen` (ligne **ajoutée seulement si** `flatpak list --app` le contient) |
@@ -297,17 +297,24 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
   desktopFileName contient un motif de `motifs_appli`, puis active son UUID
   (`activer_par_uuid`, le script KWin de la page Fenêtres). Statut `YOUTUBE:
   ACTIVE`.
-- **`GLAUNCHER` disparaît de la liste tant qu'un jeu tourne** (`maj_applis`,
-  relue à chaque passe du panneau visible, `lire_jeux_actifs`). Ouvrir la
-  bibliothèque par-dessus un jeu plein écran laissait un **écran noir**
-  (signalé le 29/11/2026) ; l'appui est en plus refusé si la ligne était encore
-  affichée le temps d'une passe (`GLAUNCHER: JEU EN COURS`).
+- **Les lanceurs de jeux (`GLAUNCHER`, `EMULATIONSTATION`) disparaissent de la
+  liste tant qu'un jeu tourne** (`maj_applis`, relue à chaque passe du panneau
+  visible, `lire_jeux_actifs`). Ouvrir la bibliothèque **ou ES-DE** par-dessus
+  un jeu plein écran laissait un écran noir et interrompait la partie (signalé
+  le 29/11/2026) : ES-DE est un lanceur, pas une appli compagne. L'appui est en
+  plus refusé si la ligne était encore affichée le temps d'une passe
+  (`GLAUNCHER: JEU EN COURS`, `EMULATIONSTATION: JEU EN COURS`).
 - **Une seule application compagne à la fois en session console** : avant
   d'activer ou de lancer une appli, `fermer-applis <nom>` ferme les autres
   (ES-DE, VacuumTube, Gablue TV, Jellyfin) en **épargnant** celle qu'on ouvre
   (argument `sauf` du script). Plusieurs apps pouvaient tourner ensemble en mode
   jeu (signalé le 29/11/2026). Au bureau, rien n'est fermé : plusieurs apps y
-  sont normales.
+  sont normales. **ES-DE part avec son émulateur** : `fermer-applis` tue
+  l'**arbre** de processus (le runtime AppImage ne pousse que `es-de` et
+  `squashfuse` ; l'émulateur est un enfant de `es-de`), enfants d'abord, TERM
+  puis KILL borné à 1 s, et démonte le squashfuse. Tuer le seul runtime
+  laissait le frontend, l'émulateur et le montage vivants — vérifié sur gen1 le
+  29/11/2026 (fermeture réelle de l'AppImage, `sauf` qui épargne l'arbre).
 - **Une appli ouverte depuis cette page coupe le son du jeu** (`couper_jeu_si_actif`) :
   sans ça les deux sonnaient ensemble, alors que `BASCULER` le faisait déjà
   (signalé le 29/11/2026). Le son est rendu quand l'app compagne disparaît
@@ -1139,7 +1146,10 @@ le 18/11/2026, après une première version qui fondait pendant le glissement).
 
 Le service ne lance **plus** un overlay par appui : `gpad-trigger` démarre
 `gpad` une fois, en résident, et lui envoie `open <node> <cibles…>`,
-`kbd <node>` ou `close` sur un socket Unix (`lire_ipc`). Tout l'état d'ouverture est refait par
+`kbd <node>`, `bascule <sens>` ou `close` sur un socket Unix (`lire_ipc`),
+plus deux questions avec réponse : `state` (`open`/`closed`) et `etiquette`
+(`jeu`/`autre`/`inconnu`, pour l'étiquette d'une capture — le jeu seulement
+s'il était devant). Tout l'état d'ouverture est refait par
 `ouvrir()` : manette du node grabée, cibles du gate reposées puis `open`, page
 remise sur `ACCUEIL`, curseur en tête, `depart`/`derniere_activite` réinitialisés
 (sinon la passe d'inactivité de 10 s refermait le panneau aussitôt ouvert), puis
@@ -1248,7 +1258,7 @@ nettoyer à la main.
 | `--slide-ms N` | durée du glissement (0 = 180 ms entrée / 140 ms sortie) |
 | `--console` | mode **menu système** : surface plein écran assombrie + cadre centré, sans KWin, sans nom de menu ni en-tête (voir `trigger/AGENTS.md`) |
 | `--resident` | survit entre deux ouvertures (surface mappée transparente hors écran) ; `open`/`close` arrivent par `--ipc` |
-| `--ipc <socket>` | socket de commande du déclencheur (`open <node> <cibles…>`, `kbd <node>`, `close`) |
+| `--ipc <socket>` | socket de commande du déclencheur (`open <node> <cibles…>`, `kbd <node>`, `bascule <sens>`, `close`, `state`, `etiquette`) |
 | `--fullscreen` | surface plein écran (banc) |
 | `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord) |
 | `--style retro\|moderne` | style visuel (prioritaire sur `PAD_STYLE` et le fichier) |

@@ -86,6 +86,37 @@ if [[ -z "$titre" && -f "$run_session" ]]; then
     fi
 fi
 
+# --- le jeu est-il DEVANT ? ------------------------------------------------
+# Le nom et le logo ne sont posés que si la **dernière vraie fenêtre active**
+# est celle du jeu. Un jeu peut tourner pendant qu'on regarde une appli
+# (Gablue TV…) : la capture de l'appli ne doit pas porter le nom du jeu
+# (demandé le 29/11/2026). Réponse du résident (`etiquette` sur son socket) :
+# `jeu` / `autre` / `inconnu`. Résident injoignable ou KWin muet = `inconnu`,
+# et le comportement d'avant est gardé (étiquette posée).
+if [[ -n "$titre" || -n "$logo" ]]; then
+    etiquette="inconnu"
+    for ipc in "${GPAD_IPC:-}" $(ls -t "$RT"/gablue/gpad-[0-9]*.sock 2>/dev/null); do
+        [[ -S "$ipc" ]] || continue
+        reponse=$(timeout 2 python3 - "$ipc" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b"etiquette\n")
+    print(s.recv(32).decode().strip())
+except OSError:
+    print("inconnu")
+PY
+)
+        [[ "$reponse" == jeu || "$reponse" == autre ]] && { etiquette=$reponse; break; }
+    done
+    if [[ "$etiquette" == autre ]]; then
+        titre=""; logo=""
+    fi
+    echo "etiquette : $etiquette"
+fi
+
 # Le nom du jeu et le logo voyagent DANS l'image — iTXt `Title`/`Logo` d'un
 # PNG, commentaire `Title=`/`Logo=` d'un JPEG — et jamais dans un fichier à
 # côté (demandé le 27/11) : une capture seule reste étiquetée, et la galerie

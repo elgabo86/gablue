@@ -925,25 +925,35 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     items
 }
 
-/// Insère ou retire `GLAUNCHER` de la liste des applis selon qu'un jeu tourne.
-/// Renvoie `true` si la liste a changé.
+/// Entrées du menu qui **lancent des jeux** : la bibliothèque et le frontend
+/// d'émulation. Elles ne s'ouvrent pas par-dessus une partie en cours.
+fn lanceur_de_jeu(nom: &str) -> bool {
+    matches!(nom, "GLAUNCHER" | "EMULATIONSTATION")
+}
+
+/// Insère ou retire les **lanceurs de jeux** de la liste des applis selon
+/// qu'un jeu tourne. Renvoie `true` si la liste a changé.
 ///
-/// Pure et testée : une condition inversée réinsérait la ligne à chaque passe
-/// (`APPLIS avec GLAUNCHER` en boucle, vu au banc le 29/11/2026).
+/// `GLAUNCHER` cachait déjà l'écran noir d'une bibliothèque par-dessus le jeu ;
+/// ES-DE est un lanceur au même titre (signalé le 29/11/2026 : il pouvait
+/// démarrer pendant une partie). Pure et testée : une condition inversée
+/// réinsérait les lignes à chaque passe (`APPLIS avec GLAUNCHER` en boucle, vu
+/// au banc le 29/11/2026).
 fn applis_selon_jeu(applis: &mut Vec<Entree>, jeu: bool) -> bool {
-    let present = applis.contains(&Entree::Appli("GLAUNCHER"));
-    // rien à faire : jeu lancé et ligne déjà absente, ou aucun jeu et ligne en
-    // place
-    if jeu != present {
-        return false;
+    let mut change = false;
+    // places d'origine, juste après l'en-tête de fenêtre
+    for (i, nom) in ["GLAUNCHER", "EMULATIONSTATION"].into_iter().enumerate() {
+        let e = Entree::Appli(nom);
+        let present = applis.contains(&e);
+        if jeu && present {
+            applis.retain(|x| *x != e);
+            change = true;
+        } else if !jeu && !present {
+            applis.insert((i + 1).min(applis.len()), e);
+            change = true;
+        }
     }
-    if jeu {
-        applis.retain(|e| *e != Entree::Appli("GLAUNCHER"));
-    } else {
-        // juste après l'en-tête de fenêtre, sa place d'origine
-        applis.insert(1, Entree::Appli("GLAUNCHER"));
-    }
-    true
+    change
 }
 
 /// Libellé de la ligne de fermeture de l'accueil console : elle **dit ce
@@ -3929,12 +3939,13 @@ impl App {
         }
     }
 
-    /// La page APPLIS propose GLAUNCHER **seulement quand aucun jeu ne tourne**.
+    /// La page APPLIS propose les **lanceurs de jeux** (GLAUNCHER, ES-DE)
+    /// **seulement quand aucun jeu ne tourne**.
     ///
-    /// Pendant une partie, ouvrir la bibliothèque par-dessus le jeu plein écran
-    /// laissait un écran noir (signalé le 29/11/2026) : la ligne disparaît, et
-    /// un appui sur GLAUNCHER est refusé même si elle était encore affichée
-    /// (le temps d'une passe de rafraîchissement).
+    /// Pendant une partie, ouvrir la bibliothèque ou ES-DE par-dessus le jeu
+    /// plein écran laissait un écran noir / interrompait la partie (signalé
+    /// le 29/11/2026) : les lignes disparaissent, et l'appui est refusé même
+    /// si la ligne était encore affichée (le temps d'une passe).
     fn maj_applis(&mut self) {
         let jeu = !lire_jeux_actifs().is_empty();
         if !applis_selon_jeu(&mut self.applis, jeu) {
@@ -3947,9 +3958,9 @@ impl App {
         println!(
             "APPLIS {}",
             if jeu {
-                "sans GLAUNCHER (jeu en cours)"
+                "sans les lanceurs de jeux (partie en cours)"
             } else {
-                "avec GLAUNCHER"
+                "avec les lanceurs de jeux"
             }
         );
     }
@@ -4332,12 +4343,13 @@ impl App {
             Entree::Style => self.basculer_style(),
             Entree::Booster => self.basculer_booster(),
             Entree::Appli(nom) => {
-                // la bibliothèque par-dessus un jeu plein écran = écran noir
-                // (signalé le 29/11/2026) : refusée même si la ligne est
-                // encore affichée le temps d'une passe de rafraîchissement
-                if nom == "GLAUNCHER" && !lire_jeux_actifs().is_empty() {
-                    self.status = "GLAUNCHER: JEU EN COURS".to_string();
-                    println!("APPLI GLAUNCHER refusee (jeu en cours)");
+                // un lanceur de jeux (bibliothèque ou ES-DE) par-dessus un
+                // jeu plein écran = écran noir / partie interrompue (signalé
+                // le 29/11/2026) : refusé même si la ligne est encore
+                // affichée le temps d'une passe de rafraîchissement
+                if lanceur_de_jeu(nom) && !lire_jeux_actifs().is_empty() {
+                    self.status = format!("{nom}: JEU EN COURS");
+                    println!("APPLI {nom} refusee (jeu en cours)");
                     return;
                 }
                 // Appui répété pendant que l'appli démarre : elle n'est pas
@@ -5080,6 +5092,18 @@ impl App {
         }
     }
 
+    /// Réponse à `etiquette` (IPC) : la **dernière vraie fenêtre active**
+    /// appartient-elle à un jeu publié ? On lit `Partage.derniere`, pas
+    /// `self.win` : ce dernier n'est rafraîchi que panneau visible, et il
+    /// devient vide quand le panneau prend le focus.
+    fn etiquette_jeu(&self) -> &'static str {
+        let derniere = self
+            .win_etat
+            .as_ref()
+            .and_then(|st| st.lock().ok().map(|p| p.derniere.clone()));
+        etiquette_de(derniere.as_ref(), &lire_jeux_actifs())
+    }
+
     /// Lit les commandes du déclencheur (`open <node> <cibles…>`, `close`).
     fn lire_ipc(&mut self) {
         // l'écoute sort de `self` le temps de la lecture : les commandes
@@ -5125,6 +5149,13 @@ impl App {
                 Some("state") => {
                     let etat = if self.visible { "open" } else { "closed" };
                     let _ = flux.write_all(format!("{etat}\n").as_bytes());
+                }
+                // `screenshot.sh` demande si le jeu était DEVANT : une capture
+                // d'application ne doit pas porter le nom du jeu (demandé le
+                // 29/11/2026). `jeu` / `autre` / `inconnu`.
+                Some("etiquette") => {
+                    let r = self.etiquette_jeu();
+                    let _ = flux.write_all(format!("{r}\n").as_bytes());
                 }
                 // clavier virtuel : `kbd <node>` (le résident tient déjà la
                 // manette et garde son grab, aucun transfert de processus)
@@ -7281,6 +7312,27 @@ fn fenetre_annoncee(caption: &str, class: &str) -> bool {
     !(caption.is_empty() && class.is_empty())
 }
 
+/// La **dernière vraie fenêtre** (jeu ou appli) appartient-elle à un jeu
+/// publié ? `jeu` = oui, `autre` = non, `inconnu` = aucune info (KWin muet).
+///
+/// Sert à l'étiquette d'une capture : un jeu peut tourner pendant qu'on
+/// regarde une appli, et la capture de l'appli ne doit pas porter le nom du
+/// jeu (demandé le 29/11/2026). Le lien est celui de `jeu_de_liens` sans la
+/// session, comme la bascule : en console, glauncher partage la session du jeu.
+fn etiquette_de(derniere: Option<&WinInfo>, jeux: &[JeuActif]) -> &'static str {
+    let Some(f) = derniere else {
+        return "inconnu";
+    };
+    if f.pid <= 1 {
+        return "inconnu";
+    }
+    if jeu_de_liens(jeux, f.pid, false).is_some() {
+        "jeu"
+    } else {
+        "autre"
+    }
+}
+
 /// Fenêtre active telle que KWin la voit, poussée par `kwin/wininfo.js`.
 #[derive(Default, Clone, PartialEq)]
 struct WinInfo {
@@ -7407,6 +7459,12 @@ impl Fenetre {
 #[derive(Default)]
 struct Partage {
     info: WinInfo,
+    /// Dernière fenêtre **réelle** poussée par KWin, jamais effacée quand le
+    /// panneau lui-même devient la fenêtre active (`Info` vide, filtré par
+    /// `wininfo.js`). C'est elle que `etiquette` renvoie : la capture doit
+    /// porter le nom du jeu seulement si c'était lui qui était devant
+    /// (demandé le 29/11/2026).
+    derniere: WinInfo,
     liste: Vec<Fenetre>,
     /// nombre d'entrées annoncé par `Fin(n)` : 0 = liste pas (encore) arrivée
     fin: usize,
@@ -7437,6 +7495,11 @@ impl WinPartage {
             p.info.desktop = desktop.to_string();
             p.info.fullscreen = fullscreen;
             p.info.uuid = uuid.to_string();
+            // `Info` vide = fenêtre filtrée (le panneau, le bureau…) : la
+            // dernière vraie fenêtre reste celle d'avant, pour l'étiquette.
+            if fenetre_annoncee(caption, class) {
+                p.derniere = p.info.clone();
+            }
             p.recu = true;
             p.dernier = Some(Instant::now());
         }
@@ -9627,6 +9690,39 @@ mod tests {
         groupe.arreter();
     }
 
+    /// L'étiquette d'une capture suit la **dernière vraie fenêtre** : le nom
+    /// du jeu seulement s'il était devant. Cas de la demande (29/11/2026) : un
+    /// jeu tourne, l'utilisateur regarde une appli, la capture ne doit pas
+    /// être étiquetée avec le nom du jeu.
+    #[test]
+    fn etiquette_selon_la_derniere_fenetre() {
+        let moi = std::process::id() as i32;
+        let jeu = JeuActif {
+            slug: "celeste".to_string(),
+            pids: vec![moi],
+            ..JeuActif::default()
+        };
+        let fenetre = |pid: i32| WinInfo {
+            caption: "x".to_string(),
+            class: "x".to_string(),
+            pid,
+            ..WinInfo::default()
+        };
+        assert_eq!(etiquette_de(None, &[jeu.clone()]), "inconnu");
+        assert_eq!(etiquette_de(Some(&fenetre(0)), &[jeu.clone()]), "inconnu");
+        assert_eq!(etiquette_de(Some(&fenetre(moi)), &[jeu.clone()]), "jeu");
+        // un processus vivant étranger au jeu : c'est l'appli qui est devant
+        // (le parent du test, jamais descendant de lui)
+        let parent = std::os::unix::process::parent_id() as i32;
+        assert!(parent > 1, "pid parent utilisable");
+        assert_eq!(
+            etiquette_de(Some(&fenetre(parent)), &[jeu.clone()]),
+            "autre"
+        );
+        // plus aucun jeu publié (partie terminée) : aucune étiquette
+        assert_eq!(etiquette_de(Some(&fenetre(moi)), &[]), "autre");
+    }
+
     /// gwine lancé sur un `.exe` seul ne publie pas de paquet : le nom sert de
     /// base, l'overlay montre le nom du programme et cherche son icône dans le
     /// cache (rien d'inventé si elle n'y est pas).
@@ -9822,25 +9918,42 @@ mod tests {
         assert_eq!(libelle_bascule(true), "BASCULER SUR LE JEU");
     }
 
-    /// GLAUNCHER disparaît de la page APPLIS pendant une partie (écran noir
-    /// sinon, signalé le 29/11/2026), revient une seule fois — et l'appel est
-    /// idempotent, sinon la ligne était réinsérée à chaque passe.
+    /// Les **lanceurs de jeux** (GLAUNCHER, ES-DE) disparaissent de la page
+    /// APPLIS pendant une partie (écran noir / partie interrompue sinon,
+    /// signalé le 29/11/2026), reviennent une seule fois — et l'appel est
+    /// idempotent, sinon les lignes étaient réinsérées à chaque passe.
     #[test]
-    fn glauncher_masque_pendant_une_partie() {
+    fn lanceurs_masques_pendant_une_partie() {
         let base = || {
             vec![
                 Entree::Fenetre,
                 Entree::Appli("GLAUNCHER"),
+                Entree::Appli("EMULATIONSTATION"),
                 Entree::Appli("YOUTUBE"),
             ]
         };
         let mut liste = base();
-        assert!(applis_selon_jeu(&mut liste, true), "retirée au lancement");
-        assert!(!liste.contains(&Entree::Appli("GLAUNCHER")));
+        assert!(applis_selon_jeu(&mut liste, true), "retirés au lancement");
+        assert_eq!(
+            liste,
+            vec![Entree::Fenetre, Entree::Appli("YOUTUBE")],
+            "les deux lanceurs sont partis"
+        );
         assert!(!applis_selon_jeu(&mut liste, true), "idempotent");
-        assert!(applis_selon_jeu(&mut liste, false), "remise à la fin du jeu");
-        assert_eq!(liste, base(), "une seule fois, à sa place");
+        assert!(applis_selon_jeu(&mut liste, false), "remis à la fin du jeu");
+        assert_eq!(liste, base(), "une seule fois, à leurs places");
         assert!(!applis_selon_jeu(&mut liste, false), "idempotent");
+    }
+
+    /// Seuls la bibliothèque et le frontend d'émulation sont des **lanceurs de
+    /// jeux** : eux seuls sont masqués/refusés pendant une partie.
+    #[test]
+    fn lanceurs_de_jeux_identifies() {
+        assert!(lanceur_de_jeu("GLAUNCHER"));
+        assert!(lanceur_de_jeu("EMULATIONSTATION"), "ES-DE lance des jeux");
+        assert!(!lanceur_de_jeu("GABLUE TV"));
+        assert!(!lanceur_de_jeu("YOUTUBE"));
+        assert!(!lanceur_de_jeu("JELLYFIN"));
     }
 
     /// Présence conditionnelle sur l'accueil : bascule seulement avec une app
