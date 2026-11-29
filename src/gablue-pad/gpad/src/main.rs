@@ -869,12 +869,15 @@ fn session_console() -> bool {
 /// aucune ligne qui ne pourrait pas s'appliquer.
 fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     // CONSOLE : pas d'en-tête cliquable (il ouvrait une page sans objet en
-    // jeu) — `FERMER` prend la première ligne, `BASCULER` le suit, AU-DESSUS
-    // des volumes (demandé le 25/11/2026). BUREAU : l'en-tête reste un bouton
-    // (page de la fenêtre active) et les volumes gardent leur place sous lui ;
-    // aucune ligne `BASCULER`, quel que soit l'état des fenêtres.
+    // jeu) — la fermeture prend la première ligne, `BASCULER` le suit, AU-DESSUS
+    // des volumes (demandé le 25/11/2026). Elle **dit ce qu'elle ferme** :
+    // « FERMER LE JEU » quand la fenêtre active est un jeu publié,
+    // « FERMER L'APPLICATION » sinon (demandé le 29/11/2026). BUREAU :
+    // l'en-tête reste un bouton (page de la fenêtre active) et les volumes
+    // gardent leur place sous lui ; aucune ligne `BASCULER`, quel que soit
+    // l'état des fenêtres.
     let mut items = if dispo.console {
-        let mut v = vec![Entree::Action("FERMER")];
+        let mut v = vec![Entree::Action(libelle_fermer(dispo.fenetre_jeu))];
         if dispo.bascule {
             v.push(Entree::Basculer);
         }
@@ -920,6 +923,46 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
         Entree::SousMenu("OPTIONS DE CAPTURE", Cat::Capture),
     ]);
     items
+}
+
+/// Insère ou retire `GLAUNCHER` de la liste des applis selon qu'un jeu tourne.
+/// Renvoie `true` si la liste a changé.
+///
+/// Pure et testée : une condition inversée réinsérait la ligne à chaque passe
+/// (`APPLIS avec GLAUNCHER` en boucle, vu au banc le 29/11/2026).
+fn applis_selon_jeu(applis: &mut Vec<Entree>, jeu: bool) -> bool {
+    let present = applis.contains(&Entree::Appli("GLAUNCHER"));
+    // rien à faire : jeu lancé et ligne déjà absente, ou aucun jeu et ligne en
+    // place
+    if jeu != present {
+        return false;
+    }
+    if jeu {
+        applis.retain(|e| *e != Entree::Appli("GLAUNCHER"));
+    } else {
+        // juste après l'en-tête de fenêtre, sa place d'origine
+        applis.insert(1, Entree::Appli("GLAUNCHER"));
+    }
+    true
+}
+
+/// Libellé de la ligne de fermeture de l'accueil console : elle **dit ce
+/// qu'elle ferme** (demandé le 29/11/2026) — un jeu publié ou une application.
+fn libelle_fermer(fenetre_jeu: bool) -> &'static str {
+    if fenetre_jeu {
+        "FERMER LE JEU"
+    } else {
+        "FERMER L'APPLICATION"
+    }
+}
+
+/// Libellé de `BASCULER` : il nomme la **cible**, pas le geste.
+fn libelle_bascule(sur_app: bool) -> &'static str {
+    if sur_app {
+        "BASCULER SUR LE JEU"
+    } else {
+        "BASCULER SUR L'APPLICATION"
+    }
 }
 
 /// Menu système (Home maintenu, `--console`) : la veille d'abord — c'est la
@@ -1016,6 +1059,9 @@ struct Dispo {
     app: bool,
     /// une application compagne est ouverte à côté du jeu : le sélecteur
     bascule: bool,
+    /// la fenêtre active **est un jeu** (publication du lanceur) : la ligne
+    /// `FERMER` de l'accueil console dit alors ce qu'elle ferme
+    fenetre_jeu: bool,
     /// session console (`GablueGaming`, KWin nu) : le menu propose de revenir
     /// au bureau au lieu d'y passer, et la page FENETRE n'offre pas la bascule
     /// de plein écran (tout y est plein écran)
@@ -1711,6 +1757,8 @@ fn demande_confirmation(nom: &str) -> bool {
     matches!(
         nom,
         "FERMER"
+            | "FERMER LE JEU"
+            | "FERMER L'APPLICATION"
             | "DECONNECTER LA MANETTE"
             | "MODE JEU"
             | "MODE BUREAU"
@@ -3875,19 +3923,46 @@ impl App {
             replay: self.replay_active,
             jeu: self.son_jeu.is_some(),
             app: self.son_app.is_some(),
-            bascule: self.bascule_app.is_some(),
+            bascule: self.bascule_jeu.is_some() && self.bascule_app.is_some(),
+            fenetre_jeu: self.jeu.is_some(),
             console: self.session_console,
         }
     }
 
-    /// Relit les flux audio : celui du jeu (PID du lanceur et ses descendants)
-    /// et celui d'une application compagne (vidéo lancée à côté). Un flux
-    /// n'existe que pendant la lecture : une app ouverte mais muette n'en a
-    /// pas, et sa ligne n'est alors pas proposée.
+    /// La page APPLIS propose GLAUNCHER **seulement quand aucun jeu ne tourne**.
+    ///
+    /// Pendant une partie, ouvrir la bibliothèque par-dessus le jeu plein écran
+    /// laissait un écran noir (signalé le 29/11/2026) : la ligne disparaît, et
+    /// un appui sur GLAUNCHER est refusé même si elle était encore affichée
+    /// (le temps d'une passe de rafraîchissement).
+    fn maj_applis(&mut self) {
+        let jeu = !lire_jeux_actifs().is_empty();
+        if !applis_selon_jeu(&mut self.applis, jeu) {
+            return;
+        }
+        if self.page == Page::Applis {
+            self.selected = self.selected.min(self.applis.len().saturating_sub(1));
+            self.dirty = true;
+        }
+        println!(
+            "APPLIS {}",
+            if jeu {
+                "sans GLAUNCHER (jeu en cours)"
+            } else {
+                "avec GLAUNCHER"
+            }
+        );
+    }
+
+    /// Relit les flux audio : celui du jeu (rattaché par les **quatre liens**
+    /// de `jeu_de`, pas le seul arbre des PID du lanceur) et celui d'une
+    /// application compagne (vidéo lancée à côté). Un flux n'existe que
+    /// pendant la lecture : une app ouverte mais muette n'en a pas, et sa
+    /// ligne n'est alors pas proposée.
     /// Relit les fenêtres pour le sélecteur jeu ⇄ application compagne : celle
-    /// du jeu (PID du paquet et descendants) et celle de l'app (nom reconnu
-    /// par `audio::est_compagne`). Un flux audio n'est pas nécessaire — une
-    /// app ouverte mais muette a aussi une fenêtre, et on peut vouloir y
+    /// du jeu (mêmes liens) et celle de l'app (nom reconnu par
+    /// `audio::est_compagne`). Un flux audio n'est pas nécessaire — une app
+    /// ouverte mais muette a aussi une fenêtre, et on peut vouloir y
     /// retourner.
     fn refresh_bascule(&mut self) {
         self.bascule_app = None;
@@ -3927,21 +4002,31 @@ impl App {
         // une app compagne au premier plan fait `jeu_actif()` = None, et la
         // bascule retombait alors sur le cyclage des fenêtres au lieu de
         // reconnaître le jeu qui tourne derrière (constaté le 23/11/2026).
-        let mut pids: Vec<i32> = Vec::new();
-        for jeu in lire_jeux_actifs() {
-            for racine in jeu.pids {
-                pids.push(racine);
-                pids.extend(descendants(racine));
-            }
-        }
+        // Le lien est celui de `jeu_de` (quatre liens), pas l'arbre des PID :
+        // Wine reparente ses processus à systemd, la fenêtre du jeu n'est
+        // alors ni publiée ni descendante (vécu gen1 29/11/2026, DQ7 via
+        // gwine : `BASCULE jeu=None` malgré `WIN pid=6576`). Le lien par
+        // **session** est coupé (liste de fenêtres : en console, glauncher et
+        // le jeu partagent la session, glauncher passerait pour le jeu).
+        let jeux = lire_jeux_actifs();
         self.bascule_jeu = liste
             .iter()
-            .find(|f| f.pid > 0 && pids.contains(&f.pid))
+            .find(|f| f.pid > 0 && jeu_de_liens(&jeux, f.pid, false).is_some())
             .cloned();
         self.bascule_sur_app = liste
             .iter()
             .find(|f| f.active)
             .is_some_and(|f| compagne(f));
+        // L'app compagne a disparu alors que le jeu était en sourdine : le son
+        // est rendu sans attendre un geste — le sélecteur n'existe que tant
+        // qu'une app est ouverte, et le jeu restait muet (demandé le 29/11/2026
+        // avec l'ouverture d'une app depuis la page APPLIS).
+        if self.jeu_muet && self.bascule_app.is_none() {
+            let muets = self.muter_jeu(false);
+            self.jeu_muet = false;
+            self.dirty = true;
+            println!("BASCULE app fermee -> son du jeu rendu ({muets} flux)");
+        }
         println!(
             "BASCULE app={:?} jeu={:?} sur_app={}",
             self.bascule_app.as_ref().map(|f| f.titre().to_string()),
@@ -3950,8 +4035,8 @@ impl App {
         );
     }
 
-    /// Passe du jeu à l'application compagne, ou l'inverse, puis referme le
-    /// panneau.
+    /// Passe du jeu à l'application compagne, ou l'inverse — **sans refermer
+    /// le panneau** (29/11/2026). Sans jeu, active simplement l'app.
     ///
     /// Activer la fenêtre ne suffit PAS : celle du jeu est **plein écran**, et
     /// KWin la garde dans une couche au-dessus des fenêtres normales — l'app
@@ -3962,14 +4047,36 @@ impl App {
     /// dessus. `keepAbove` est levé au passage : le launcher s'en sert le temps
     /// du démarrage du jeu, jamais après.
     fn basculer(&mut self) {
-        if self.bascule_jeu.is_none() || self.bascule_app.is_none() {
+        // Pas de jeu : la seule cible est l'app compagne. Le panneau reste
+        // ouvert (comme pour jeu ⇄ app) et l'app passe devant — sans ça,
+        // L2/R2 dans l'overlay ne faisait rien du tout (« JEU OU APP ABSENT »)
+        // alors que l'app était ouverte (signalé le 29/11/2026).
+        if self.bascule_jeu.is_none() {
+            let Some(app) = self.bascule_app.clone() else {
+                self.status = "BASCULER: JEU OU APP ABSENT".to_string();
+                return;
+            };
+            let ok = self.activer_par_uuid(&app.uuid);
+            self.status = if ok {
+                format!("BASCULE: {}", app.titre())
+            } else {
+                "BASCULE: ECHEC KWIN".to_string()
+            };
+            println!("BASCULE app seule -> {} ok={ok}", app.titre());
+            self.dirty = true;
+            return;
+        }
+        if self.bascule_app.is_none() {
             self.status = "BASCULER: JEU OU APP ABSENT".to_string();
             return;
         }
         // sur l'app → on revient au jeu ; sur le jeu → on va à l'app
         let vers_app = !self.bascule_sur_app;
         if self.echanger(vers_app) {
-            self.request_close();
+            // le panneau RESTE ouvert (demandé le 29/11/2026) : la bascule est
+            // un réglage du quotidien (son du jeu, retour au jeu), on ne veut
+            // pas rouvrir Home à chaque aller-retour.
+            self.dirty = true;
         }
     }
 
@@ -4002,6 +4109,9 @@ impl App {
         // l'app continue de sonner — on entend les deux.
         let muets = self.muter_jeu(vers_app);
         self.jeu_muet = vers_app;
+        // l'état de focus suit la bascule : le libellé du panneau (resté
+        // ouvert) dit alors la bonne cible au tour suivant
+        self.bascule_sur_app = vers_app;
         self.status = format!(
             "BASCULE: {} ({} flux {})",
             cible.titre(),
@@ -4043,15 +4153,16 @@ impl App {
         // AUCUN jeu, mais une app compagne : la bascule va et vient entre
         // l'app et le LAUNCHER (25/11/2026) — depuis la canapé, « BASCULER »
         // doit ramener à la bibliothèque, pas cycler des fenêtres au hasard.
+        // La liste est **relue ici** : `self.fenetres` n'est remplie que par la
+        // page FENETRES, donc glauncher n'y était jamais et la bascule cyclait
+        // (signalé le 29/11/2026).
         if self.bascule_jeu.is_none() {
             if let Some(app) = self.bascule_app.clone() {
+                let liste = self.lire_fenetres().unwrap_or_default();
                 let cible = if self.win.class == "glauncher" {
                     Some(app)
                 } else {
-                    self.fenetres
-                        .iter()
-                        .find(|f| f.class == "glauncher")
-                        .cloned()
+                    liste.iter().find(|f| f.class == "glauncher").cloned()
                 };
                 if let Some(f) = cible {
                     let ok = self.activer_par_uuid(&f.uuid);
@@ -4090,6 +4201,32 @@ impl App {
 
     /// Met en sourdine (ou rend) le son du jeu, flux par flux.
     ///
+    /// Une seule application compagne à la fois en session console : ouvrir
+    /// une app ferme les autres (`scripts/fermer-applis`, qui épargne celle
+    /// qu'on va activer). Demandé le 29/11/2026 : plusieurs apps pouvaient
+    /// tourner ensemble en mode jeu (Gablue TV + YouTube + Jellyfin).
+    fn fermer_autres_applis(&mut self, sauf: &str) {
+        if !self.session_console {
+            return;
+        }
+        let sauf = sauf.replace(' ', "");
+        lancer_script("FERMERAPPLIS", &[&sauf]);
+        println!("APPLI {sauf}: fermeture des autres applis");
+    }
+
+    /// Le jeu émet-il encore ? Si oui, il passe en sourdine : c'est ce qu'on
+    /// veut dès qu'une application passe devant lui (BASCULER, ou une appli
+    /// choisie dans la page APPLIS — demandé le 29/11/2026). Sans jeu, rien.
+    fn couper_jeu_si_actif(&mut self) {
+        if self.bascule_jeu.is_none() || self.jeu_muet {
+            return;
+        }
+        let muets = self.muter_jeu(true);
+        self.jeu_muet = true;
+        self.status = format!("JEU EN SOURDINE ({muets} flux)");
+        println!("JEU EN SOURDINE applis devant ({muets} flux)");
+    }
+
     /// Muet et pas volume à 0 : le jeu garde son réglage, le retour est exact.
     /// Renvoie le nombre de flux touchés — 0 signifie « le jeu n'émet rien »
     /// (jeu en pause, son coupé dans le jeu), pas une erreur.
@@ -4100,9 +4237,8 @@ impl App {
         if jeu.pid <= 1 {
             return 0;
         }
-        let mut pids = vec![jeu.pid];
-        pids.extend(descendants(jeu.pid));
-        let flux = flux_du_jeu(&audio::flux(), &pids);
+        let jeux = lire_jeux_actifs();
+        let flux = fluxs_du_jeu(&jeux, jeu.pid, &audio::flux());
         let mut faits = 0;
         for f in &flux {
             if audio::muet(f.index, muet) {
@@ -4132,19 +4268,21 @@ impl App {
             });
             return;
         }
-        let mut pids: Vec<i32> = Vec::new();
-        if let Some(jeu) = self.jeu_actif() {
-            for racine in jeu.pids.clone() {
-                pids.push(racine);
-                pids.extend(descendants(racine));
-            }
-        }
         let flux = audio::flux();
-        self.son_jeu = flux.iter().find(|f| f.pid > 0 && pids.contains(&f.pid)).cloned();
-        self.son_app = flux
-            .iter()
-            .find(|f| !f.nom.is_empty() && audio::est_compagne(&f.nom))
-            .cloned();
+        let jeux = lire_jeux_actifs();
+        let son_jeu = self
+            .jeu_actif()
+            .and_then(|actif| flux_jeu_actif(&jeux, actif, &flux));
+        self.son_jeu = son_jeu;
+        // l'app compagne se reconnaît à son PID (tvqt joue par un mpv enfant :
+        // son flux s'appelle « mpv », pas « Gablue TV » — vécu 29/11/2026)
+        self.son_app = match self.bascule_app.as_ref() {
+            Some(app) => flux_app(&flux, app),
+            None => flux
+                .iter()
+                .find(|f| !f.nom.is_empty() && audio::est_compagne(&f.nom))
+                .cloned(),
+        };
         println!(
             "SON jeu={:?} app={:?}",
             self.son_jeu.as_ref().map(|f| (f.index, f.pourcent)),
@@ -4194,6 +4332,14 @@ impl App {
             Entree::Style => self.basculer_style(),
             Entree::Booster => self.basculer_booster(),
             Entree::Appli(nom) => {
+                // la bibliothèque par-dessus un jeu plein écran = écran noir
+                // (signalé le 29/11/2026) : refusée même si la ligne est
+                // encore affichée le temps d'une passe de rafraîchissement
+                if nom == "GLAUNCHER" && !lire_jeux_actifs().is_empty() {
+                    self.status = "GLAUNCHER: JEU EN COURS".to_string();
+                    println!("APPLI GLAUNCHER refusee (jeu en cours)");
+                    return;
+                }
                 // Appui répété pendant que l'appli démarre : elle n'est pas
                 // encore visible par `pgrep`, donc le script la relancerait.
                 // On ignore tout appui sur la même entrée pendant 2,5 s.
@@ -4208,6 +4354,9 @@ impl App {
                 // Déjà ouverte : on l'active. Un second appui ne doit JAMAIS
                 // la fermer (contrairement à l'ancienne bascule).
                 if let Some(f) = self.fenetre_appli(nom) {
+                    // en console, une seule app compagne : on ferme les autres
+                    // avant d'activer celle-ci
+                    self.fermer_autres_applis(nom);
                     let ok = self.activer_par_uuid(&f.uuid);
                     self.status = if ok {
                         format!("{nom}: ACTIVE")
@@ -4215,6 +4364,11 @@ impl App {
                         format!("{nom}: ACTIVATION KO")
                     };
                     println!("APPLI {nom} active uuid={} ok={ok}", f.uuid);
+                    // l'app passe devant le jeu : son son se tait tout de
+                    // suite, comme par BASCULER (demandé le 29/11/2026)
+                    if ok {
+                        self.couper_jeu_si_actif();
+                    }
                     // le panneau a fait son travail : il se retire, il ne
                     // reste pas par-dessus l'appli qu'on vient de choisir
                     if ok {
@@ -4233,6 +4387,10 @@ impl App {
                 if script.is_empty() {
                     self.status = format!("{nom}: RIEN A FAIRE");
                 } else {
+                    // en console, une seule app compagne à la fois, et le son
+                    // du jeu se tait comme par BASCULER (demandé le 29/11/2026)
+                    self.fermer_autres_applis(nom);
+                    self.couper_jeu_si_actif();
                     self.status = lancer_appli(script);
                     // choix fait : l'overlay se ferme tout de suite, l'appli
                     // démarre derrière (constaté : il restait affiché par-dessus
@@ -4351,7 +4509,9 @@ impl App {
                     _ => self.status = "RECORDER NON CONFIGURE".to_string(),
                 },
                 "PLEIN ECRAN" => self.basculer_plein_ecran(),
-                "FERMER" => self.fermer_fenetre(),
+                "FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION" => {
+                    self.fermer_fenetre()
+                }
                 "TOUT FERMER" => {
                     // killthemall : jeux Windows/Wine/émulateurs de l'utilisateur.
                     // Après fermeture : le menu ne doit pas rester à l'écran
@@ -5539,10 +5699,14 @@ impl App {
                         false,
                     );
                 }
-                // sélecteur jeu ⇄ app : action simple, libellé seul (le sens
-                // est dans le libellé, voir `nom()`)
+                // sélecteur jeu ⇄ app : le libellé dit la CIBLE, pas le geste
+                // (demandé le 29/11/2026) — long, il descend d'un cran plutôt
+                // que d'être tronqué
                 Entree::Basculer => {
-                    cv.text_fit(px0 + pad + 36, y, "BASCULER", 3, color, inner - 36);
+                    let libelle = libelle_bascule(self.bascule_sur_app);
+                    let dispo = inner - 36;
+                    let echelle = if cv.largeur(libelle, 3) > dispo { 2 } else { 3 };
+                    cv.text_fit(px0 + pad + 36, y, libelle, echelle, color, dispo);
                 }
                 Entree::Action("SAUVER REPLAY") => {
                     let c_txt = if self.replay_active { color } else { cc_dim };
@@ -5568,15 +5732,17 @@ impl App {
                     let w = cv.largeur(">", 3);
                     cv.text(px0 + pad + inner - w, y, ">", 3, cc_dim);
                 }
-                Entree::Action("FERMER") => {
-                    let arme = self.arme.as_deref() == Some("FERMER");
+                Entree::Action(
+                    nom @ ("FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION"),
+                ) => {
+                    let arme = self.arme.as_deref() == Some(nom);
                     let c = if arme { cc_warn } else { color };
                     let max = if arme {
                         inner - 36 - self.hint_ok_largeur(&cv) - 10
                     } else {
                         inner - 36
                     };
-                    cv.text_fit(px0 + pad + 36, y, "FERMER", 3, c, max);
+                    cv.text_fit(px0 + pad + 36, y, nom, 3, c, max);
                     if arme {
                         self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
                     }
@@ -7006,6 +7172,19 @@ fn cmdline_contient(pid: i32, chemin: &str) -> bool {
 /// exclue du lien 4 : un paquet lancé depuis un terminal est dans la session
 /// du bureau, et toutes les fenêtres matcheraient.
 fn jeu_de(jeux: &[JeuActif], pid: i32) -> Option<JeuActif> {
+    jeu_de_liens(jeux, pid, true)
+}
+
+/// Cœur de `jeu_de` ; `par_session` coupe le quatrième lien.
+///
+/// Ce lien est un raccourci sûr pour la **fenêtre active** — une seule
+/// candidate, et un jeu Wine y gagne son rattachement. Il ne vaut **jamais**
+/// pour une liste : en session console tout (KWin, glauncher, outils, jeu)
+/// vit dans la même session, et toute fenêtre comme tout flux du poste serait
+/// attribué au jeu (mesuré le 29/11/2026 au banc : `BASCULE
+/// jeu=Some("glauncher")`, et la musique du menu aurait été prise pour le son
+/// du jeu).
+fn jeu_de_liens(jeux: &[JeuActif], pid: i32, par_session: bool) -> Option<JeuActif> {
     if pid < 1 {
         return None;
     }
@@ -7034,6 +7213,9 @@ fn jeu_de(jeux: &[JeuActif], pid: i32) -> Option<JeuActif> {
                 return Some(jeu.clone());
             }
         }
+        if !par_session {
+            continue;
+        }
         let Some(session) = session_of(pid) else {
             continue;
         };
@@ -7047,6 +7229,46 @@ fn jeu_de(jeux: &[JeuActif], pid: i32) -> Option<JeuActif> {
         }
     }
     None
+}
+
+/// Deux publications désignent-elles le **même** jeu ? Le même jeu peut être
+/// publié deux fois (glauncher écrit `slug=`, gwine/lgplaunch écrivent
+/// `paquet=`) : le paquet est la clé la plus sûre quand les deux le portent,
+/// le slug sert de repli (il est calculé de la même façon des deux côtés), et
+/// les PID restent le dernier recours.
+fn meme_jeu(a: &JeuActif, b: &JeuActif) -> bool {
+    if !a.paquet.is_empty() && !b.paquet.is_empty() {
+        return a.paquet == b.paquet;
+    }
+    if !a.slug.is_empty() && !b.slug.is_empty() {
+        return a.slug == b.slug;
+    }
+    a.pids.iter().any(|p| b.pids.contains(p))
+}
+
+/// Flux audio du jeu actif.
+///
+/// **Les quatre liens de `jeu_de`**, pas le seul arbre des PID du lanceur : un
+/// jeu Wine reparente à systemd le processus qui émet le son (il prend sa
+/// propre session), qui n'est donc ni publié ni descendant. C'est le lien par
+/// environnement (`GWINE_WGP_FILE`/`LGPACK_FILE`) qui le rattache — le même
+/// que celui du logo. Sans ça la ligne `VOLUME JEU` restait absente alors que
+/// le flux existait (vécu gen1 29/11/2026 : DQ7 via gwine, `WIN pid=6576`,
+/// flux `#224` à 100 %, `SON jeu=None`).
+///
+/// Les applications compagnes sont exclues : leur nom peut contenir celui du
+/// jeu, et leur son ne doit jamais être pris pour le sien. Le lien par
+/// session de `jeu_de` est **coupé** : en console, la musique du launcher ou
+/// d'un outil vit dans la même session que le jeu et serait prise pour lui.
+fn flux_jeu_actif(
+    jeux: &[JeuActif],
+    actif: &JeuActif,
+    flux: &[audio::Flux],
+) -> Option<audio::Flux> {
+    flux.iter()
+        .filter(|f| f.pid > 0 && !audio::est_compagne(&f.nom))
+        .find(|f| jeu_de_liens(jeux, f.pid, false).is_some_and(|jeu| meme_jeu(&jeu, actif)))
+        .cloned()
 }
 
 /// Une info KWin annonce-t-elle une **vraie** fenêtre ? Le script envoie une
@@ -7093,15 +7315,52 @@ struct Fenetre {
 /// (constaté le 23/11/2026). Le plein écran du jeu est donc piloté en même
 /// temps que l'activation, dans un seul script (deux chargements KWin se
 /// marcheraient dessus).
-/// Flux audio attribuables au jeu : ceux dont le PID est celui de sa fenêtre
-/// ou l'un de ses descendants (un émulateur délègue souvent le son à un enfant),
-/// en excluant les applications compagnes — leur nom peut contenir celui du
-/// jeu, et leur son ne doit jamais être coupé par la bascule.
-fn flux_du_jeu(flux: &[audio::Flux], pids: &[i32]) -> Vec<audio::Flux> {
+/// Flux audio du jeu dont la fenêtre a ce PID.
+///
+/// Deux sources : l'arbre du PID de la fenêtre, puis les liens
+/// PID / descendance / **environnement** de `jeu_de` (sans la session : en
+/// console tout le poste la partage, une musique du lanceur serait prise pour
+/// le jeu). C'est ce qui couvre un jeu Wine dont le processus audio est
+/// reparenté à systemd, et une musique lancée par le lanceur n'est jamais
+/// coupée avec le jeu.
+fn fluxs_du_jeu(jeux: &[JeuActif], fenetre: i32, flux: &[audio::Flux]) -> Vec<audio::Flux> {
+    if fenetre <= 1 {
+        return Vec::new();
+    }
+    let mut pids = vec![fenetre];
+    pids.extend(descendants(fenetre));
+    let actif = jeu_de_liens(jeux, fenetre, false);
     flux.iter()
-        .filter(|f| f.pid > 0 && pids.contains(&f.pid) && !audio::est_compagne(&f.nom))
+        .filter(|f| f.pid > 0 && !audio::est_compagne(&f.nom))
+        .filter(|f| {
+            pids.contains(&f.pid)
+                || actif.as_ref().is_some_and(|a| {
+                    jeu_de_liens(jeux, f.pid, false).is_some_and(|j| meme_jeu(&j, a))
+                })
+        })
         .cloned()
         .collect()
+}
+
+/// Flux audio de l'application compagne.
+///
+/// Le **nom** du flux ne suffit pas : `tvqt` (Gablue TV) joue par un `mpv`
+/// enfant, et PipeWire publie `application.name = "mpv"` — aucune chaîne de
+/// `est_compagne` n'y apparaît, donc `VOLUME APP` manquait alors que la vidéo
+/// sonnait (signalé le 29/11/2026). Le **PID** règle ça : le flux d'un enfant
+/// de la fenêtre de l'app (ou de l'app elle-même, le client PipeWire publie
+/// souvent le PID du parent) lui appartient. Le nom reste le repli quand la
+/// fenêtre de l'app n'est pas connue.
+fn flux_app(flux: &[audio::Flux], app: &Fenetre) -> Option<audio::Flux> {
+    let mut pids = vec![app.pid];
+    pids.extend(descendants(app.pid));
+    flux.iter()
+        .find(|f| f.pid > 0 && pids.contains(&f.pid) && !f.nom.is_empty())
+        .or_else(|| {
+            flux.iter()
+                .find(|f| !f.nom.is_empty() && audio::est_compagne(&f.nom))
+        })
+        .cloned()
 }
 
 fn script_bascule(jeu: &str, cible: &str, jeu_plein_ecran: bool) -> String {
@@ -8567,6 +8826,10 @@ fn main() {
         if fenetre_changee {
             app.rafraichir_jeu();
         }
+        // la page APPLIS suit l'état : GLAUNCHER disparaît pendant une partie
+        if app.visible {
+            app.maj_applis();
+        }
         // Résident caché sans le moindre `Info` reçu : on retente le script,
         // une fois par minute. KWin redémarré ou premier chargement raté
         // laissait sinon le panneau aveugle (en-tête vide, page d'ouverture
@@ -8779,11 +9042,69 @@ mod tests {
             flux(11, 501, "tvqt"),
             flux(12, 900, "mpv"),
         ];
-        let retenus: Vec<u32> = flux_du_jeu(&liste, &[500, 501])
+        // fenêtre du jeu = 500 : son arbre ne contient que lui, et aucune
+        // publication n'est connue ici — les deux autres restent intacts
+        let retenus: Vec<u32> = fluxs_du_jeu(&[], 500, &liste)
             .iter()
             .map(|f| f.index)
             .collect();
         assert_eq!(retenus, vec![10]);
+    }
+
+    /// `VOLUME APP` : le flux d'une application compagne se reconnaît à son
+    /// **PID**. Gablue TV (`tvqt`) joue par un `mpv` enfant et PipeWire publie
+    /// `application.name = "mpv"` : aucune chaîne de `est_compagne` n'y figure,
+    /// donc la ligne manquait alors que la vidéo sonnait (vécu gen1 29/11/2026).
+    #[test]
+    fn volume_app_par_pid() {
+        let mut tv = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let mut enfant = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let flux = |index: u32, pid: i32, nom: &str| audio::Flux {
+            index,
+            pid,
+            nom: nom.to_string(),
+            pourcent: 80,
+            mute: false,
+        };
+        let fenetre = Fenetre {
+            caption: "Gablue TV".to_string(),
+            class: "gablue-tv".to_string(),
+            pid: tv.id() as i32,
+            ..Fenetre::default()
+        };
+        let liste = vec![
+            flux(1, std::process::id() as i32, "plasmashell"),
+            flux(2, tv.id() as i32, "mpv"),
+            flux(3, enfant.id() as i32, "mpv"),
+        ];
+        assert_eq!(flux_app(&liste, &fenetre).map(|f| f.index), Some(2));
+        // un enfant de la fenêtre (tvqt → mpv) lui appartient aussi
+        let par_enfant = Fenetre {
+            pid: enfant.id() as i32,
+            ..Fenetre::default()
+        };
+        assert_eq!(flux_app(&liste, &par_enfant).map(|f| f.index), Some(3));
+        // repli par nom quand la fenêtre de l'app n'est pas connue
+        let inconnue = Fenetre {
+            pid: pid_mort(),
+            ..Fenetre::default()
+        };
+        assert_eq!(
+            flux_app(&[flux(4, 900, "VacuumTube")], &inconnue).map(|f| f.index),
+            Some(4)
+        );
+        // un flux étranger n'est pas pris pour l'app
+        assert!(flux_app(&[flux(5, std::process::id() as i32, "plasmashell")], &inconnue).is_none());
+        for p in [&mut tv, &mut enfant] {
+            let _ = p.kill();
+            let _ = p.wait();
+        }
     }
 
     fn pid_mort() -> i32 {
@@ -8791,6 +9112,61 @@ mod tests {
         let pid = enfant.id() as i32;
         enfant.wait().unwrap();
         pid
+    }
+
+    /// Un groupe `setsid` : deux processus **frères** dans une session neuve,
+    /// distincte de celle du banc — la situation réelle d'une session de jeu,
+    /// où le lanceur, le jeu et les outils partagent une même session sans
+    /// descendre les uns des autres.
+    struct Groupe {
+        /// PID publié (le premier `sleep`), candidat « jeu »
+        pere: i32,
+        /// PID d'un processus étranger, même session, hors de son arbre
+        etranger: i32,
+        /// meneur de session (le shell, remplacé par `sleep` via `exec`)
+        enfant: std::process::Child,
+    }
+
+    impl Groupe {
+        fn arreter(mut self) {
+            let _ = self.enfant.kill();
+            let _ = self.enfant.wait();
+            // SAFETY : on tue des processus de notre propre groupe de test
+            unsafe {
+                libc::kill(self.pere, libc::SIGKILL);
+                libc::kill(self.etranger, libc::SIGKILL);
+            }
+        }
+    }
+
+    fn groupe_setsid() -> Groupe {
+        use std::io::BufRead;
+        let mut enfant = std::process::Command::new("/usr/bin/setsid")
+            .args([
+                "/bin/sh",
+                "-c",
+                "sleep 30 & echo $!; sleep 30 & echo $!; exec sleep 30",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lignes = std::io::BufReader::new(enfant.stdout.take().unwrap()).lines();
+        let lire_pid = |lignes: &mut std::io::Lines<std::io::BufReader<std::process::ChildStdout>>| {
+            lignes
+                .next()
+                .expect("pid annoncé")
+                .unwrap()
+                .trim()
+                .parse::<i32>()
+                .unwrap()
+        };
+        let pere = lire_pid(&mut lignes);
+        let etranger = lire_pid(&mut lignes);
+        Groupe {
+            pere,
+            etranger,
+            enfant,
+        }
     }
 
     /// Une fenêtre réelle sans titre (Project Midas) n'est pas « aucune
@@ -9098,6 +9474,159 @@ mod tests {
         let _ = std::fs::remove_dir_all(&runtime);
     }
 
+    /// Le même jeu publié deux fois (glauncher écrit `slug=`, gwine/lgplaunch
+    /// écrivent `paquet=`) se reconnaît dans les deux sens : paquet d'abord,
+    /// slug ensuite, PID en dernier recours.
+    #[test]
+    fn meme_jeu_par_paquet_puis_slug_puis_pid() {
+        let paquet = JeuActif {
+            slug: "celeste".to_string(),
+            paquet: "/jeux/Celeste.wgp".to_string(),
+            pids: vec![10],
+            ..JeuActif::default()
+        };
+        assert!(meme_jeu(
+            &paquet,
+            &JeuActif {
+                slug: "autre".to_string(),
+                paquet: "/jeux/Celeste.wgp".to_string(),
+                pids: vec![20],
+                ..JeuActif::default()
+            }
+        ));
+        assert!(
+            meme_jeu(
+                &paquet,
+                &JeuActif {
+                    slug: "celeste".to_string(),
+                    ..JeuActif::default()
+                }
+            ),
+            "même slug (publication glauncher sans paquet)"
+        );
+        assert!(
+            meme_jeu(
+                &paquet,
+                &JeuActif {
+                    pids: vec![30, 10],
+                    ..JeuActif::default()
+                }
+            ),
+            "repli sur les PID"
+        );
+        assert!(!meme_jeu(
+            &paquet,
+            &JeuActif {
+                slug: "zelda".to_string(),
+                paquet: "/jeux/Zelda.wgp".to_string(),
+                pids: vec![40],
+                ..JeuActif::default()
+            }
+        ));
+    }
+
+    /// Vécu gen1 29/11/2026 (DQ7 via gwine) : le processus qui émet le son est
+    /// reparenté à systemd, il n'est ni publié ni descendant des PID du
+    /// lanceur. Seul le lien par environnement le rattache au jeu ; sans lui
+    /// `VOLUME JEU` et `BASCULE` restaient vides alors que le flux existait.
+    #[test]
+    fn flux_du_jeu_reparente_par_wine() {
+        // lanceur publié + un processus étranger **dans sa session** (la
+        // musique du launcher, en console, vit avec le jeu)
+        let groupe = groupe_setsid();
+        // `echo pret` avant l'`exec` : on ne lit `/proc/<pid>/environ` qu'une
+        // fois l'`exec` fait (après `spawn`, l'environnement du fils peut
+        // encore être vide — instabilité vue une fois sur trois)
+        let mut wine = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo pret; exec sleep 30"])
+            .env("GWINE_WGP_FILE", "/jeux/DRAGON QUEST VII Reimagined.wgp")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::BufRead;
+            let mut lignes =
+                std::io::BufReader::new(wine.stdout.take().unwrap()).lines();
+            assert_eq!(lignes.next().unwrap().unwrap().trim(), "pret");
+        }
+        let jeu = JeuActif {
+            slug: "dragon-quest-vii-reimagined".to_string(),
+            nom: "DRAGON QUEST VII Reimagined".to_string(),
+            paquet: "/jeux/DRAGON QUEST VII Reimagined.wgp".to_string(),
+            pids: vec![groupe.pere],
+            ..JeuActif::default()
+        };
+        let flux = |index: u32, pid: i32, nom: &str| audio::Flux {
+            index,
+            pid,
+            nom: nom.to_string(),
+            pourcent: 100,
+            mute: false,
+        };
+        // l'app compagne en tête : elle doit être écartée au profit du jeu
+        let liste = vec![
+            flux(225, wine.id() as i32, "VacuumTube"),
+            flux(224, wine.id() as i32, "DRAGON QUEST VII Reimagined"),
+            flux(226, groupe.etranger, "mpv"),
+        ];
+        let trouve =
+            flux_jeu_actif(&[jeu.clone()], &jeu, &liste).expect("flux du jeu reparenté");
+        assert_eq!(
+            trouve.index, 224,
+            "le flux du jeu, ni l'app compagne ni la musique du lanceur"
+        );
+
+        // le processus étranger partage la session du lanceur : le lien par
+        // session ne doit PAS le rattacher au jeu (sinon la musique du menu
+        // passerait pour le son du jeu)
+        assert!(
+            flux_jeu_actif(
+                &[jeu.clone()],
+                &jeu,
+                &[flux(227, groupe.etranger, "gwine")]
+            )
+            .is_none(),
+            "un flux de la même session que le lanceur n'est pas le jeu"
+        );
+        // et un flux du lanceur publié (lien par PID) reste reconnu
+        assert_eq!(
+            flux_jeu_actif(
+                &[jeu.clone()],
+                &jeu,
+                &[flux(228, groupe.pere, "gwine")]
+            )
+            .map(|f| f.index),
+            Some(228)
+        );
+        let _ = wine.kill();
+        let _ = wine.wait();
+        groupe.arreter();
+    }
+
+    /// Le lien par **session** ne vaut que pour la fenêtre active : en session
+    /// console, glauncher, le jeu et les outils partagent la même session. Une
+    /// liste (fenêtres, flux) doit s'en tenir aux liens PID / descendance /
+    /// environnement — sinon `BASCULE` désigne glauncher comme jeu (mesuré au
+    /// banc gen1 le 29/11/2026 : `BASCULE jeu=Some("glauncher")`).
+    #[test]
+    fn lien_par_session_reserve_a_la_fenetre_active() {
+        let groupe = groupe_setsid();
+        let jeu = JeuActif {
+            slug: "celeste".to_string(),
+            pids: vec![groupe.pere],
+            ..JeuActif::default()
+        };
+        assert!(
+            jeu_de(&[jeu.clone()], groupe.etranger).is_some(),
+            "fenêtre active : la session rattache (repli historique)"
+        );
+        assert!(
+            jeu_de_liens(&[jeu], groupe.etranger, false).is_none(),
+            "liste : la session ne rattache pas un processus étranger"
+        );
+        groupe.arreter();
+    }
+
     /// gwine lancé sur un `.exe` seul ne publie pas de paquet : le nom sert de
     /// base, l'overlay montre le nom du programme et cherche son icône dans le
     /// cache (rien d'inventé si elle n'y est pas).
@@ -9283,6 +9812,37 @@ mod tests {
         assert!(!Entree::Titre("IMAGE").selectionnable());
     }
 
+    /// Les libellés des deux lignes contextuelles : la fermeture dit ce
+    /// qu'elle ferme, la bascule dit où elle va (demandé le 29/11/2026).
+    #[test]
+    fn libelles_contextuels() {
+        assert_eq!(libelle_fermer(true), "FERMER LE JEU");
+        assert_eq!(libelle_fermer(false), "FERMER L'APPLICATION");
+        assert_eq!(libelle_bascule(false), "BASCULER SUR L'APPLICATION");
+        assert_eq!(libelle_bascule(true), "BASCULER SUR LE JEU");
+    }
+
+    /// GLAUNCHER disparaît de la page APPLIS pendant une partie (écran noir
+    /// sinon, signalé le 29/11/2026), revient une seule fois — et l'appel est
+    /// idempotent, sinon la ligne était réinsérée à chaque passe.
+    #[test]
+    fn glauncher_masque_pendant_une_partie() {
+        let base = || {
+            vec![
+                Entree::Fenetre,
+                Entree::Appli("GLAUNCHER"),
+                Entree::Appli("YOUTUBE"),
+            ]
+        };
+        let mut liste = base();
+        assert!(applis_selon_jeu(&mut liste, true), "retirée au lancement");
+        assert!(!liste.contains(&Entree::Appli("GLAUNCHER")));
+        assert!(!applis_selon_jeu(&mut liste, true), "idempotent");
+        assert!(applis_selon_jeu(&mut liste, false), "remise à la fin du jeu");
+        assert_eq!(liste, base(), "une seule fois, à sa place");
+        assert!(!applis_selon_jeu(&mut liste, false), "idempotent");
+    }
+
     /// Présence conditionnelle sur l'accueil : bascule seulement avec une app
     /// compagne, `SAUVER REPLAY` seulement avec le buffer, les volumes du jeu
     /// et de l'app seulement avec leur flux. `FERMER` et `PLEIN ECRAN` ne sont
@@ -9303,9 +9863,21 @@ mod tests {
             ..Dispo::default()
         });
         assert!(!console.contains(&Entree::Fenetre), "en-tête non cliquable");
-        assert_eq!(console.first(), Some(&Entree::Action("FERMER")));
+        assert_eq!(
+            console.first(),
+            Some(&Entree::Action("FERMER L'APPLICATION")),
+            "sans jeu devant : la ligne dit ce qu'elle ferme"
+        );
         assert_eq!(console.get(1), Some(&Entree::Basculer));
         assert_eq!(console.get(2), Some(&Entree::Volume));
+
+        // fenêtre active = un jeu publié : la même ligne dit « FERMER LE JEU »
+        let console_jeu = accueil_items(Dispo {
+            console: true,
+            fenetre_jeu: true,
+            ..Dispo::default()
+        });
+        assert_eq!(console_jeu.first(), Some(&Entree::Action("FERMER LE JEU")));
 
         // Au BUREAU, aucune ligne `BASCULER` même avec un jeu et une app
         // compagne : le geste vit en mode jeu (console), ou par Home+L2/R2.
@@ -9361,7 +9933,10 @@ mod tests {
             bascule: true,
             ..Dispo::default()
         });
-        assert_eq!(console.first(), Some(&Entree::Action("FERMER")));
+        assert_eq!(
+            console.first(),
+            Some(&Entree::Action("FERMER L'APPLICATION"))
+        );
         let i = curseur_console(true, &console).expect("volume présent en console");
         assert_eq!(console.get(i), Some(&Entree::Volume));
         assert!(i > 0, "le curseur ne tombe jamais sur FERMER");
@@ -9428,6 +10003,7 @@ mod tests {
             jeu: false,
             app: false,
             bascule: false,
+            fenetre_jeu: false,
             console: true,
         };
         let menu = liste_accueil(true, true, false, dispo_console);
@@ -9436,7 +10012,10 @@ mod tests {
         assert!(!menu.contains(&Entree::Volume));
         // le panneau, lui, garde la sienne
         let panneau = liste_accueil(false, true, false, dispo_console);
-        assert_eq!(panneau.first(), Some(&Entree::Action("FERMER")));
+        assert_eq!(
+            panneau.first(),
+            Some(&Entree::Action("FERMER L'APPLICATION"))
+        );
         assert!(panneau.contains(&Entree::Volume));
     }
 

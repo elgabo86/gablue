@@ -283,14 +283,27 @@ marcheraient dessus). Un seul jeu à la fois : c'est le modèle du launcher
 (`running: Option<String>`), il n'y a donc jamais de choix entre deux jeux.
 
 **Le son suit la fenêtre** : en allant vers l'app, les flux du jeu passent en
-**sourdine** (`pactl set-sink-input-mute`, tous ceux dont le PID est celui de la
-fenêtre ou un descendant) ; au retour ils sont rendus et les deux s'entendent.
+**sourdine** (`pactl set-sink-input-mute`, ceux du PID de la fenêtre ou d'un
+descendant, **et** ceux rattachés au paquet par l'environnement — un jeu Wine
+reparente son processus audio). C'est aussi ce qui se passe quand une appli est
+ouverte depuis la page APPLIS (demandé le 29/11/2026 : le son du jeu ne se
+coupait pas) ; au retour ils sont rendus et les deux s'entendent.
 Muet et pas volume à 0 : le jeu garde son réglage. Les applications compagnes
 sont exclues du filtre par leur nom (`est_compagne`) — leur son ne doit jamais
 être coupé par la bascule, même si leur flux est lancé par un enfant du jeu. Si
 l'app est fermée alors que le jeu est en sourdine, `refresh_bascule` rend le son
 sans attendre un geste : sans ça le jeu restait muet, le sélecteur n'existant
 que tant qu'une app est ouverte.
+
+**La bascule ne ferme plus le panneau** (29/11/2026) : L2/R2 comme la ligne
+laissent l'overlay ouvert, on enchaîne jeu ⇄ app sans repayer un Home. Le
+libellé de la ligne nomme sa **cible** — `BASCULER SUR L'APPLICATION` quand le
+jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus — et la ligne
+n'existe que si **jeu ET app** tournent (sans jeu, l'action n'a pas de cible :
+c'est le combo L2/R2 qui va et vient avec glauncher). Elle descend à l'échelle 2
+(27 caractères ne tiennent pas à 3). **Sans jeu et avec une app**, L2/R2 dans
+le panneau active l'app (panneau ouvert) — il ne faisait rien auparavant,
+`basculer` exigeant un jeu (signalé le 29/11/2026).
 
 **Home+L2 / Home+R2 hors panneau** (déclencheur → `bascule <sens>` sur l'IPC du
 résident) : même bascule sans ouvrir le menu — R2 vers l'app, L2 vers le jeu.
@@ -306,7 +319,9 @@ fenêtre active — app au premier plan = aucun jeu reconnu, et la bascule cycla
 les fenêtres au lieu de passer à l'app.
 
 **Bascule : mode jeu uniquement** : quand un jeu tourne **et** qu'une app
-compagne est ouverte, `BASCULER` suit `FERMER` et précède les volumes en
+compagne est ouverte, `BASCULER` suit `FERMER LE JEU` (le libellé de fermeture
+dit sa cible depuis le 29/11/2026 : `FERMER LE JEU` si la fenêtre active est un
+jeu publié, `FERMER L'APPLICATION` sinon) et précède les volumes en
 **console** (25/11/2026). Au **bureau la ligne n'existe pas** (retirée le
 27/11/2026, déjà demandé — elle revenait dès qu'une app compagne tournait) :
 KWin fait Alt-Tab, et le geste reste accessible sans panneau par Home+L2/R2 —
@@ -315,7 +330,9 @@ il n'y a plus de pages `JEU` / `FENETRES` : la ligne vit dans
 (à l'ouverture), jamais avant : `lister.js` prend jusqu'à 400 ms. Sans jeu
 mais avec une app compagne, le combo va et vient entre l'app et
 **glauncher** — pas de cyclage de fenêtres au hasard (valable au bureau, où
-la ligne du panneau n'est plus proposée).
+la ligne du panneau n'est plus proposée) ; la liste des fenêtres est relue à
+cet instant, `self.fenetres` n'étant remplie que par la page FENETRES (sinon
+glauncher n'y était jamais et la bascule cyclait, 29/11/2026).
 
 **Captures d'écran : format et qualité** (page CAPTURE, `FORMAT PHOTO` /
 `QUALITE PHOTO`) sont écrits dans `~/.config/gablue/recorder.conf`
@@ -373,7 +390,8 @@ dessiner. Les gestes (accueil, donc à un appui d'ouverture) et les réglages
   1920×1080 : seize lignes, pied de page visible, aucun défilement ; quatorze
   depuis le retrait de `FERMER` et `PLEIN ECRAN`, le 25/11/2026).
 - **Ordre de l'accueil** (27/11/2026) : fenêtre active (bureau) ou
-  `FERMER` + `BASCULER` (console), volumes, `CAPTURE ECRAN`,
+  `FERMER LE JEU`/`FERMER L'APPLICATION` + `BASCULER SUR …` (console), volumes,
+  `CAPTURE ECRAN`,
   `ENREGISTRER UNE VIDEO`, `SAUVER REPLAY` (si le buffer tourne) **puis**
   l'interrupteur du replay — la sauvegarde d'abord : c'est elle qu'on vient
   chercher buffer en marche —, dont le **libellé suit l'état** :

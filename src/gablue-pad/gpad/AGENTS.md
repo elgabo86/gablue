@@ -25,8 +25,8 @@ l'accueil ; chaque ligne de réglage se manipule **au gauche/droite**, appliqué
 | Section / ligne | Curseur | Effet |
 |---|---|---|
 | `ACCUEIL` / `VOLUME GENERAL` | 21 crans, 0..100 % | ±5 % par cran (`pactl`, sink par défaut) ; **A = muet / non muet** (le niveau est conservé) |
-| `ACCUEIL` / `VOLUME JEU` | idem, sur le flux du jeu | visible seulement si le jeu émet du son : flux dont `application.process.id` appartient aux PID du paquet (lanceur + descendants), donc indépendant du général |
-| `ACCUEIL` / `VOLUME APP` | idem, sur l'application compagne | visible seulement si une vidéo à côté émet du son (`VacuumTube`, `Jellyfin`, `tvqt`/`gablue-tv`, `YouTube` — `audio::est_compagne`) |
+| `ACCUEIL` / `VOLUME JEU` | idem, sur le flux du jeu | visible seulement si le jeu émet du son : flux rattaché au jeu par **les mêmes liens que sa fenêtre** (`jeu_de` : PID publié, descendant, environnement `GWINE_WGP_FILE`/`LGPACK_FILE`, session — cette dernière coupée ici : en console tout le poste la partage), donc indépendant du général |
+| `ACCUEIL` / `VOLUME APP` | idem, sur l'application compagne | visible seulement si une vidéo à côté émet du son : flux **du PID de la fenêtre de l'app** (ou d'un descendant), à défaut de nom reconnu (`VacuumTube`, `Jellyfin`, `tvqt`/`gablue-tv`, `YouTube` — `audio::est_compagne`). Le PID est indispensable : `tvqt` joue par un `mpv` enfant et son flux s'appelle « mpv » (vécu 29/11/2026) |
 | `AFFICHAGE` / `MANGOHUD` | 3 positions, `MASQUE` **à gauche** → `PAR DEFAUT` → `HORIZONTAL` | `mangohud.sh set-vue` — **même source que le dialogue « MangoHud… » de Gablue Manager** (`~/.config/MangoHud/MangoHud.conf`), voir plus bas |
 | `AFFICHAGE` / `FPS` | 7 positions, `30` → `48` → `60` → `90` → `120` → `165` → `INF` | `mangohud.sh set-fps` ; une limite **hors crans** (MangoJuice, dialogue « MangoHud… » de Gablue Manager) est affichée **telle quelle** et le curseur se pose sur le cran le plus proche — le premier gauche/droite repart de la vraie valeur (`refresh_mangohud` → `fps_reel`) |
 | `AFFICHAGE` / `VRR` | **interrupteur** (A) | VRR **automatique** (Adaptive Sync de KWin) sur toutes les sorties capables ↔ désactivé : `vrr.sh toggle` → `kscreen-doctor output.<nom>.vrrpolicy.automatic\|never` |
@@ -168,7 +168,6 @@ et trois catégories de réglages (chevron au bord droit) :
 BUREAU
 [en-tête fenêtre active]   (bouton : ouvre la page FENETRE)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (les deux derniers : si le flux existe)
-BASCULER   (seulement si une app compagne est ouverte)
 MODE SOURIS · CLAVIER VIRTUEL
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸  FPS MAX · MANGOHUD · VRR · PRIORITE ACTIVE · STYLE
@@ -176,8 +175,8 @@ OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS RE
                         — IMAGE —  FORMAT PHOTO · QUALITE PHOTO
 
 CONSOLE (GablueGaming)
-FERMER
-BASCULER   (seulement si une app compagne est ouverte)
+FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active)
+BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU   (seulement jeu ET app ouverts)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
 MODE SOURIS · CLAVIER VIRTUEL
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
@@ -298,6 +297,21 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
   desktopFileName contient un motif de `motifs_appli`, puis active son UUID
   (`activer_par_uuid`, le script KWin de la page Fenêtres). Statut `YOUTUBE:
   ACTIVE`.
+- **`GLAUNCHER` disparaît de la liste tant qu'un jeu tourne** (`maj_applis`,
+  relue à chaque passe du panneau visible, `lire_jeux_actifs`). Ouvrir la
+  bibliothèque par-dessus un jeu plein écran laissait un **écran noir**
+  (signalé le 29/11/2026) ; l'appui est en plus refusé si la ligne était encore
+  affichée le temps d'une passe (`GLAUNCHER: JEU EN COURS`).
+- **Une seule application compagne à la fois en session console** : avant
+  d'activer ou de lancer une appli, `fermer-applis <nom>` ferme les autres
+  (ES-DE, VacuumTube, Gablue TV, Jellyfin) en **épargnant** celle qu'on ouvre
+  (argument `sauf` du script). Plusieurs apps pouvaient tourner ensemble en mode
+  jeu (signalé le 29/11/2026). Au bureau, rien n'est fermé : plusieurs apps y
+  sont normales.
+- **Une appli ouverte depuis cette page coupe le son du jeu** (`couper_jeu_si_actif`) :
+  sans ça les deux sonnaient ensemble, alors que `BASCULER` le faisait déjà
+  (signalé le 29/11/2026). Le son est rendu quand l'app compagne disparaît
+  (`refresh_bascule`, sans attendre un geste).
 - **Le panneau se ferme dès qu'on a choisi une appli** (`request_close` après
   l'activation comme après le lancement) : c'est un menu de lancement, il n'a
   rien à rester par-dessus le jeu ou l'appli qu'on vient d'ouvrir. Une entrée
@@ -834,14 +848,27 @@ lieu de la page APPLICATIONS (vécu 18/11/2026).
 **L2/R2 dans le panneau ouvert** : si une application compagne est ouverte à
 côté du jeu (`bascule_app`, relue à chaque appui), la gâchette **bascule jeu ⇄
 app** au lieu de faire défiler les fenêtres — c'est le geste du quotidien
-(regarder une vidéo à côté du jeu), et il referme le panneau comme la ligne
-`BASCULER`. Sans jeu mais avec une app compagne, la bascule va et vient
-entre l'app et **glauncher** (25/11/2026 : revenir à la bibliothèque au lieu
-de cycler des fenêtres au hasard). Sans app compagne, le cyclage reprend son
-cours. Vérifié au banc
+(regarder une vidéo à côté du jeu). **Le panneau reste ouvert** (demandé le
+29/11/2026 : la bascule ne doit pas coûter un nouveau Home), et le libellé de
+la ligne `BASCULER` suit la cible. **Sans jeu mais avec une app compagne**, la
+gâchette active l'app (elle passe devant, panneau toujours ouvert) — elle ne
+faisait rien avant, `basculer` exigeant un jeu (signalé le 29/11/2026). Le
+combo hors panneau, lui, va et vient entre l'app et **glauncher**
+(25/11/2026 : revenir à la bibliothèque au lieu de cycler des fenêtres au
+hasard) — la liste des fenêtres est **relue à cet instant**, `self.fenetres`
+n'étant remplie que par la page FENETRES (sans ça, glauncher n'y était jamais
+et la bascule cyclait, signalé le 29/11/2026). Sans app compagne, le cyclage
+reprend son cours. Vérifié au banc
 (manette virtuelle `evgrab/vpad`, KWin virtuel) : `GPAD_BASCULE_DEMO=1` +
-R2 → script `kwin-activer-…` chargé et panneau fermé ; sans la démo, R2 →
-`CYCLE 1 ok=true`.
+R2 → script `kwin-activer-…` chargé et panneau **toujours ouvert** ; sans la
+démo, R2 → `CYCLE 1 ok=true`.
+
+**La ligne `BASCULER` (console) nomme sa cible** : `BASCULER SUR L'APPLICATION`
+quand le jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus
+(demandé le 29/11/2026). Elle n'existe que si **jeu ET app** sont ouverts (sans
+jeu, l'action n'a pas de cible ; le geste reste le combo L2/R2). À 27
+caractères elle ne tient pas à l'échelle 3 (18 au plus) : la ligne descend à
+l'échelle 2 plutôt que d'être tronquée.
 
 **VRR coupé pendant l'overlay** (25/11/2026) : sous Adaptive Sync le panneau
 scintille (signalé). À l'ouverture, `suspendre_vrr` lit `vrr.sh get` et, si le
@@ -929,6 +956,26 @@ sur l'accueil (24/11/2026), les flux sont aussi relus à **chaque ouverture**
 (`a_rafraichir`, après la première image) : il n'y a plus d'entrée de catégorie
 pour les rafraîchir. Le libellé « VOLUME
 GENERAL » évite la confusion avec les deux autres.
+
+Deux rattachements distincts, et c'est le **PID** qui tranche (vécu gen1
+29/11/2026, deux parties d'affilée) :
+- **jeu** : `flux_jeu_actif` passe par `jeu_de_liens`, les mêmes liens que la
+  fenêtre (PID publié, descendant, environnement `GWINE_WGP_FILE`/`LGPACK_FILE`).
+  Sans ça, un jeu Wine reparenté (DQ7 : le flux est `DQ7R-Win64-Shipping.exe`,
+  `ppid=1`, session à lui) n'avait **aucune ligne `VOLUME JEU`** alors que le
+  flux existait ; `WIN pid=6576` + `SON jeu=None`, mesuré.
+- **app compagne** : `flux_app` cherche le flux **du PID de la fenêtre de
+  l'app** (ou d'un descendant), et ne retombe sur `est_compagne(nom)` que si la
+  fenêtre n'est pas connue. `tvqt` joue par un `mpv` enfant et PipeWire publie
+  `application.name = "mpv"` : aucun motif de `est_compagne` n'y figure, donc
+  `VOLUME APP` manquait alors que la vidéo sonnait (signalé le 29/11/2026).
+
+Le lien par **session** de `jeu_de` n'est jamais utilisé dans ces deux
+chemins (`par_session = false`) : en session console, KWin, glauncher, les
+outils et le jeu partagent la même session — la musique du menu aurait été
+prise pour le son du jeu, et `BASCULE` désignait glauncher comme jeu (mesuré au
+banc : `BASCULE jeu=Some("glauncher")`). Il ne vaut que pour la **fenêtre
+active**, où il n'y a qu'une candidate.
 
 ## Enregistrement et replay : deux pistes indépendantes
 
