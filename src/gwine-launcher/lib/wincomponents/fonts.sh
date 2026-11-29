@@ -54,7 +54,7 @@ install_corefonts() {
     local fonts_missing=0
     
     for font in andale arial arialb comic courier georgia impact times trebuchet verdana webdings; do
-        local cache_file="$WINCOMPONENTS_CACHE/corefont_${font}/$(basename "${COMPONENT_URLS[corefont_${font}]}")"
+        local cache_file; cache_file=$(component_cache_file "corefont_${font}")
         if [ -f "$cache_file" ]; then
             local count
             extract_corefont "$font" "$cache_file" "$fonts_dir"

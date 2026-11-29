@@ -37,6 +37,18 @@ verify_component_file() {
     fi
 }
 
+# Chemin du fichier en cache d'un composant : TOUJOURS basé sur la PREMIÈRE URL
+# (les suivantes sont des miroirs). Ne jamais faire `basename` de la valeur
+# COMPONENT_URLS entière : avec plusieurs URLs le chemin n'existe pas et le
+# composant est sauté EN SILENCE (vécu 29/11/2026 : vcrun 2022 ignoré, préfixe
+# sans MFC ni enregistrement, alors que « déjà en cache » s'affichait).
+component_cache_file() {
+    local name="$1"
+    local urls="${COMPONENT_URLS[$name]}"
+    local primary="${urls%% *}"
+    echo "$WINCOMPONENTS_CACHE/$name/$(basename "$primary")"
+}
+
 download_component() {
     local name="$1"
     local urls="${COMPONENT_URLS[$name]}"

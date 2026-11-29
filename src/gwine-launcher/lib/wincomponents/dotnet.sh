@@ -16,7 +16,7 @@ install_dotnet() {
     local component_name cache_file
     if [ "$arch" = "x86" ] || [ "$arch" = "both" ]; then
         component_name="dotnetdesktop${version}_x86"
-        cache_file="$WINCOMPONENTS_CACHE/$component_name/$(basename "${COMPONENT_URLS[$component_name]}")"
+        cache_file=$(component_cache_file "$component_name")
 
         if [ -f "$cache_file" ]; then
             echo "  - Installation .NET $version x86..."
@@ -27,7 +27,7 @@ install_dotnet() {
 
     if [ "$WINEARCH" = "win64" ] && { [ "$arch" = "x64" ] || [ "$arch" = "both" ]; }; then
         component_name="dotnetdesktop${version}_x64"
-        cache_file="$WINCOMPONENTS_CACHE/$component_name/$(basename "${COMPONENT_URLS[$component_name]}")"
+        cache_file=$(component_cache_file "$component_name")
 
         if [ -f "$cache_file" ]; then
             echo "  - Installation .NET $version x64..."

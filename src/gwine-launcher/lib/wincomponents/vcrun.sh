@@ -100,6 +100,36 @@ _install_vcrun_from_cabs() {
     return 0
 }
 
+# Écrit les clés de détection `HKLM\...\VisualStudio\14.0\VC\Runtimes\{x64,x86}`
+# que lisent les installateurs — et les bootstrap UE5, qui comparent Major /
+# Minor / Bld / Rbld au lieu de `Installed`. La copie de DLL ne les pose pas :
+# sans elles, un jeu UE5 propose d'installer le redist à CHAQUE lancement, même
+# avec toutes les DLL en place (vécu 29/11/2026, Elliot : préfixe à 14.42 alors
+# que le jeu exige plus récent → dialogue « Would you like to install them now? »).
+# Échec non fatal : l'extraction pose quand même les DLL, seule la détection
+# manquerait.
+_vcrun_register() {
+    local version="$1" bits="$2" cache_file="$3"
+
+    WINCOMPONENTS_INSTALLER_TIMEOUT=300 \
+        run_installer_quiet "VC++ $version $bits (registre)" "$cache_file" \
+        /install /quiet /norestart
+}
+
+# Version enregistrée pour une architecture (« 14.52.37029.00 ») ou vide.
+# À interroger APRÈS coup, hors de la foulée de l'installateur : Wine n'écrit
+# son registre sur disque qu'à l'extinction de ses clients, donc une lecture
+# immédiate retombe sur le fichier précédent et croit les clés absentes
+# (constaté 29/11/2026 : faux « clés de détection absentes » alors que la
+# version était bonne).
+_vcrun_registered_version() {
+    local bits="$1" view="" key
+    [ "$bits" = "x86" ] && view="Wow6432Node\\"
+    key="HKLM\\SOFTWARE\\${view}Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\$bits"
+    WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg query "$key" /v Version 2>/dev/null \
+        | sed -n 's/.*REG_SZ[[:space:]]*//p' | tr -d '\r' | head -1
+}
+
 install_vcrun() {
     local version="$1"
     local arch="${2:-both}"
@@ -115,9 +145,16 @@ install_vcrun() {
     local component_name cache_file
     if [ "$arch" = "x86" ] || [ "$arch" = "both" ]; then
         component_name="vcrun${version}_x86"
-        cache_file="$WINCOMPONENTS_CACHE/$component_name/$(basename "${COMPONENT_URLS[$component_name]}")"
+        cache_file=$(component_cache_file "$component_name")
         
         if [ -f "$cache_file" ]; then
+            if [ "$version" = "2022" ]; then
+                echo "  - Enregistrement VC++ $version x86 (clés de détection)..."
+                # Code retour ignoré : le redist sort 1 quand il est déjà
+                # installé. L'état réel des clés est contrôlé en fin d'install
+                # (install_all_wincomponents), registre Wine écrit sur disque.
+                _vcrun_register "$version" x86 "$cache_file" >/dev/null 2>&1 || true
+            fi
             echo "  - Extraction des DLL VC++ $version x86..."
             _install_vcrun_from_cabs "$version" x86 "$cache_file" "$win32_sys" \
                 || WINCOMPONENTS_FAILED+=("$component_name")
@@ -126,9 +163,16 @@ install_vcrun() {
     
     if [ "$WINEARCH" = "win64" ] && { [ "$arch" = "x64" ] || [ "$arch" = "both" ]; }; then
         component_name="vcrun${version}_x64"
-        cache_file="$WINCOMPONENTS_CACHE/$component_name/$(basename "${COMPONENT_URLS[$component_name]}")"
+        cache_file=$(component_cache_file "$component_name")
         
         if [ -f "$cache_file" ]; then
+            if [ "$version" = "2022" ]; then
+                echo "  - Enregistrement VC++ $version x64 (clés de détection)..."
+                # Code retour ignoré : le redist sort 1 quand il est déjà
+                # installé. L'état réel des clés est contrôlé en fin d'install
+                # (install_all_wincomponents), registre Wine écrit sur disque.
+                _vcrun_register "$version" x64 "$cache_file" >/dev/null 2>&1 || true
+            fi
             echo "  - Extraction des DLL VC++ $version x64..."
             _install_vcrun_from_cabs "$version" x64 "$cache_file" "$win64_sys" \
                 || WINCOMPONENTS_FAILED+=("$component_name")

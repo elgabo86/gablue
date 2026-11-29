@@ -33,10 +33,18 @@ COMPONENT_SHA256[vcrun2013_x86]="89f4e593ea5541d1c53f983923124f9fd061a1c0c967339
 COMPONENT_URLS[vcrun2013_x64]="https://download.microsoft.com/download/0/5/6/056dcda9-d667-4e27-8001-8a0c6971d6b1/vcredist_x64.exe"
 COMPONENT_SHA256[vcrun2013_x64]="20e2645b7cd5873b1fa3462b99a665ac8d6e14aae83ded9d875fea35ffdd7d7e"
 
-COMPONENT_URLS[vcrun2022_x86]="https://aka.ms/vs/17/release/vc_redist.x86.exe"
-COMPONENT_SHA256[vcrun2022_x86]="0c09f2611660441084ce0df425c51c11e147e6447963c3690f97e0b25c55ed64"
-COMPONENT_URLS[vcrun2022_x64]="https://aka.ms/vs/17/release/vc_redist.x64.exe"
-COMPONENT_SHA256[vcrun2022_x64]="cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b"
+# Redist 14.x (VC++ 2015-2022). URL **versionnée** en source principale : alias
+# `aka.ms` + hash figé se contredisent au premier republication Microsoft
+# (téléchargement refusé au checksum sur une machine neuve, cache jamais
+# rafraîchi), constaté 29/11/2026 : `aka.ms/vs/17` servait encore la 14.44
+# (oct. 2025) alors que `aka.ms/vc14` publie un build du 23/10/2026.
+# Bump = changer l'URL versionnée ET son hash, à la main ; l'alias reste en
+# miroir de secours. Layout des cabs inchangé (`<dll>.dll_x86/_amd64`, MFC
+# incluse) — vérifié sur le build d'octobre 2026.
+COMPONENT_URLS[vcrun2022_x86]="https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/7B0117E6E20E9E349029C000A8A2715A52CF37C15B6BB697B2908E8BC7066CDF/VC_redist.x86.exe https://aka.ms/vc14/vc_redist.x86.exe"
+COMPONENT_SHA256[vcrun2022_x86]="7b0117e6e20e9e349029c000a8a2715a52cf37c15b6bb697b2908e8bc7066cdf"
+COMPONENT_URLS[vcrun2022_x64]="https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9/VC_redist.x64.exe https://aka.ms/vc14/vc_redist.x64.exe"
+COMPONENT_SHA256[vcrun2022_x64]="9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9"
 
 COMPONENT_URLS[dotnetdesktop6_x86]="https://download.visualstudio.microsoft.com/download/pr/cdc314df-4a4c-4709-868d-b974f336f77f/acd5ab7637e456c8a3aa667661324f6d/windowsdesktop-runtime-6.0.36-win-x86.exe"
 COMPONENT_SHA256[dotnetdesktop6_x86]="4e77bd970df0a06528ee88d33e4a8c9fb85beedbdd7219b017083acf0c3aa39e"
