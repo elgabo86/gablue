@@ -216,7 +216,10 @@ Les débits, eux, restent ce qu'ils sont — c'est juste une information :
   replay) survit. Avant le 27/11/2026, `-1` posait `arret` : le démon entier
   sortait, la socket et le replay disparaissaient, et le clip restait anonyme —
   vécu en session jeu (« le record s'arrête tout seul », clip absent de la
-  galerie).
+  galerie). **Constaté sur gen1 le 29/11/2026** : un même jeu alterne `AR30` et
+  `XR30` en cours de partie, ce qui compte comme un changement de format et
+  remet l'anneau à zéro à chaque alternance (même layout mémoire → un simple
+  réajustement de `cap.fourcc` suffirait ; idée, pas fait).
 - **Un enregistrement lancé DANS un jeu s'arrête quand ce jeu disparaît**
   (27/11/2026, demandé) : `record.start` retient les `pids=` de `running.txt`
   (cache du launcher — `GLAUNCHER_CACHE`, puis `~/.local/share/glauncher` — ou
@@ -313,6 +316,21 @@ besoin de connaître la socket ni d'envoyer `reload` — écrire le fichier suff
 Le rechargement est **différé** tant qu'un mp4 est ouvert (changer de codec
 finaliserait l'enregistrement en cours) ; `status` expose `pending` pour que
 l'overlay le dise. `reload` et SIGHUP forcent la même relecture.
+
+- **Un `reload` ne doit pas perdre la résolution de l'écran** : `resolution=source`
+  laisse 0x0 dans la config, et la taille réelle n'était posée qu'au démarrage.
+  Après la première relecture de `recorder.conf` (le moindre réglage écrit par
+  `gpad`/Gablue Manager), le barème calculait `0 × écran` et tombait sur le
+  **plancher de 2 Mbit/s** : 1920x1080@144 encodé dix fois trop léger, replay
+  sauvegardé à **0,86 Mbit/s** (constaté sur gen1 le 29/11/2026, journal :
+  `cible 2 Mbit/s` à chaque ouverture suivant un `config relue (reload)`).
+  `config_res_source` repose la taille de la capture après chaque reload **et**
+  après une réouverture de capture ; le barème lit en plus la taille de
+  **l'encodeur** (celle d'après `scale_vaapi`), qui ne peut pas être périmée.
+  Banc sur gen1 (1920x1080@144, qualite 3, cible attendue 24 Mbit/s) : image non
+  corrigée **24 → 2 Mbit/s** après un `reload`, binaire corrigé **24 → 24** ;
+  fichier réel 20,5 Mbit/s (enregistrement) et 19,0 (replay remuxé) là où le
+  replay de la veille pesait 0,86 Mbit/s.
 
 Les variables d'environnement (`RECORD_DIR`, `RECORD_RES`, `RECORD_FPS`,
 `RECORD_AUDIO`, `REPLAY_SEC`) restent prioritaires pour le banc.
@@ -437,13 +455,17 @@ avec le dépôt **fedora-multimedia** pour `ffmpeg-devel` 9.0.2, c'est-à-dire
 podman run -d --name gablue-rec-build -v ~/.cache/opencode/gablue-rec-bench:/w:z \
     -w /w registry.fedoraproject.org/fedora:45 sleep infinity
 podman exec gablue-rec-build dnf5 -y install gcc make pkgconf-pkg-config \
-    libdrm-devel libcap-devel
+    libdrm-devel libcap-devel pulseaudio-libs-devel libva-devel
 podman exec gablue-rec-build dnf5 -y config-manager addrepo \
     --from-repofile=https://negativo17.org/repos/fedora-multimedia.repo
 podman exec gablue-rec-build dnf5 -y install --enable-repo='*fedora-multimedia*' \
     --allowerasing ffmpeg-devel
 # puis : make  (dans une copie montée dans /w)
 ```
+
+Le `Makefile` lie `libpulse-simple` et `libva` : sans leurs `-devel`, `pkg-config`
+échoue et `pulse/error.h` coupe la compilation (constaté 29/11/2026) — mêmes
+paquets que `files/scripts/build-rec`, à garder alignés.
 
 En image : étape dédiée `gablue-rec-build` (`files/scripts/build-rec`),
 `COPY --from` de `gpad-rec` et `grec` — l'étape finale n'a **pas** les `-devel`

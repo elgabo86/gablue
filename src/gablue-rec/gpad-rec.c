@@ -769,6 +769,20 @@ static void curseur_melange(struct etat *e, AVFrame *vf)
 
 /* ---------------------------------------------------------------- encodeur */
 
+/* `resolution=source` laisse 0x0 dans la config : le barème de débit et le VPP
+ * ont besoin de la taille RÉELLE, connue seulement après `capture_ouvre`. Un
+ * `reload` relisait `recorder.conf`, remettait 0x0 et ne repassait jamais par la
+ * taille de l'écran : le débit tombait au plancher (2 Mbit/s au lieu de 24 en
+ * 1920x1080@144) et tout ce qui suivait était encodé dix fois trop léger —
+ * constaté sur gen1 le 29/11/2026, replay sauvegardé à 0,86 Mbit/s. */
+static void config_res_source(struct etat *e)
+{
+    if (!e->cfg.res_w || !e->cfg.res_h || e->cfg.res_w > e->cap.w || e->cfg.res_h > e->cap.h) {
+        e->cfg.res_w = e->cap.w;
+        e->cfg.res_h = e->cap.h;
+    }
+}
+
 /* Barème : débit de base à 1080p60 en H.264 (le cas de référence), puis
  * mise à l'échelle par pixels et par fps. Le HEVC prend 28 % de moins. */
 static void debit_du_niveau(struct etat *e, int64_t *vbr, int64_t *maxr, int *qp)
@@ -782,7 +796,11 @@ static void debit_du_niveau(struct etat *e, int64_t *vbr, int64_t *maxr, int *qp
     *maxr = base[q][1];
     *qp = 20;
     if (!*vbr) return;                       /* niveau 5 : CQP */
-    double px = (double)e->cfg.res_w * e->cfg.res_h / (1920.0 * 1080.0);
+    /* La taille qui compte est celle de l'ENCODEUR (après le scale_vaapi) :
+     * c'est la seule qui ne peut pas être périmée après un reload. */
+    int w = e->enc ? e->enc->width : 0, h = e->enc ? e->enc->height : 0;
+    if (w <= 0 || h <= 0) { w = e->cfg.res_w; h = e->cfg.res_h; }
+    double px = (double)w * h / (1920.0 * 1080.0);
     double fr = e->fps_enc / 60.0;
     if (fr < 0.5) fr = 0.5;
     double k = px * fr;
@@ -1477,6 +1495,7 @@ static void *thread_video(void *arg)
         if (e->reload_demande && !e->rec_actif) {
             config_lit_fichier(&e->cfg);
             config_finalise(&e->cfg);
+            config_res_source(e);
             e->reload_demande = 0;
             e->redemarrer = 1;
             logx("config relue (reload)");
@@ -1591,6 +1610,7 @@ static void *thread_video(void *arg)
                 break;
             }
             logx("scanout changé : clip finalisé, capture réouverte (%dx%d)", e->cap.w, e->cap.h);
+            config_res_source(e);
             dernier_fb = 0;
             grille = 0;
             nb_pts = 0;
@@ -2136,7 +2156,7 @@ int main(int argc, char **argv)
 
     if (capture_ouvre(&e.cap, card) < 0) return 1;
     /* pas d'upscale : si l'écran est plus petit que 1080p, on capture natif */
-    if (!e.cfg.res_w || e.cfg.res_w > e.cap.w) { e.cfg.res_w = e.cap.w; e.cfg.res_h = e.cap.h; }
+    config_res_source(&e);
 
     struct audio au;
     memset(&au, 0, sizeof au);
