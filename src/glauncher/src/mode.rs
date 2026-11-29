@@ -5,8 +5,11 @@
 //! `DesktopNames` de `wayland-sessions/gablue-gaming.desktop` : le mode vient
 //! donc de l'environnement et jamais d'une option à écrire deux fois.
 //!
-//! Lancé depuis le bureau, le launcher garde le comportement historique :
-//! fenêtre plein écran ordinaire, « retour » deux fois ferme la fenêtre.
+//! Lancé depuis le bureau, le launcher est une fenêtre **ordinaire** : plein
+//! écran, il enfermerait l'utilisateur derrière lui (barre des tâches et
+//! Alt+Tab inatteignables, constaté 29/11/2026) — c'est `Mode::Desktop` qui
+//! décide de la fenêtre dans `main.rs`, pas seulement de la sortie. « retour »
+//! deux fois ferme la fenêtre.
 //! En session console, il ne se ferme pas : c'est la session elle-même, et
 //! sa sortie passe par le menu système de l'overlay manette (`gpad`).
 

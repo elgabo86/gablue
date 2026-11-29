@@ -26,7 +26,7 @@ use iced::widget::canvas::{Canvas, Frame, Geometry, Image, Path, Program, Stroke
 use iced::widget::image::Handle;
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
-use crate::app::{FOOTER_BAND, Message, PAGE_PADDING_Y};
+use crate::app::{FOOTER_BAND, Message};
 
 const SPRITE: &[u8] = include_bytes!("../assets/sparkle.png");
 
@@ -183,6 +183,7 @@ impl Sparkles {
         scroll: f32,
         fade: f32,
         breath: Option<Breath>,
+        top: f32,
     ) -> Element<'_, Message> {
         Canvas::new(Field {
             sprite: self.sprite.clone(),
@@ -190,6 +191,7 @@ impl Sparkles {
             scroll,
             fade,
             breath,
+            top,
         })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -204,6 +206,10 @@ struct Field {
     scroll: f32,
     fade: f32,
     breath: Option<Breath>,
+    /// Y du haut de la liste : le bandeau d'un partage ou la recherche la
+    /// surmonte, et le cadre d'accent doit suivre (le canvas, lui, couvre
+    /// toute la fenêtre).
+    top: f32,
 }
 
 impl Program<Message> for Field {
@@ -239,7 +245,7 @@ impl Program<Message> for Field {
         // disparaîtrait pendant les 0,9 s du fondu) : c'est la respiration
         // seule qui s'arrête.
         if let Some(breath) = &self.breath {
-            draw_breath(&mut frame, breath, bounds);
+            draw_breath(&mut frame, breath, bounds, self.top);
         }
 
         let count = ((width * height) / (1920.0 * 1080.0) * 132.0).clamp(40.0, 150.0);
@@ -327,12 +333,12 @@ pub fn breath_factor(time: f32, pulse: bool) -> f32 {
 /// et l'étoile sont grossis par la carte, ce qui laisse le cadre au-dessus de
 /// l'image (une géométrie dessinée après l'arbre). Le cadre entoure la cover,
 /// pas le titre (demandé le 20/11).
-fn draw_breath(shapes: &mut Frame, breath: &Breath, bounds: Rectangle) {
+fn draw_breath(shapes: &mut Frame, breath: &Breath, bounds: Rectangle, top: f32) {
     // Le canvas couvre toute la fenêtre alors que la liste est découpée par sa
     // zone défilante : on découpe nous-mêmes à la même bande, sinon le cadre
     // d'une vignette sortie de la liste (ou glissée sous le pied de page)
     // resterait dessiné par-dessus la marge.
-    let band = list_band(bounds);
+    let band = list_band(bounds, top);
     if band.height <= 1.0 {
         return;
     }
@@ -365,13 +371,10 @@ fn draw_breath(shapes: &mut Frame, breath: &Breath, bounds: Rectangle) {
 }
 
 /// Bande occupée par la liste : le canvas, lui, couvre toute la fenêtre.
-fn list_band(bounds: Rectangle) -> Rectangle {
+fn list_band(bounds: Rectangle, top: f32) -> Rectangle {
     Rectangle::new(
-        Point::new(0.0, PAGE_PADDING_Y),
-        Size::new(
-            bounds.width,
-            (bounds.height - PAGE_PADDING_Y - FOOTER_BAND).max(0.0),
-        ),
+        Point::new(0.0, top),
+        Size::new(bounds.width, (bounds.height - top - FOOTER_BAND).max(0.0)),
     )
 }
 

@@ -3,7 +3,10 @@
 # Emplacement : --config, $GLAUNCHER_CONFIG, ./config.toml (dev), sinon
 # ~/.config/glauncher/config.toml. Toutes les clés sont optionnelles.
 
-# Plein écran (le mode normal sur Gablue). --windowed force la fenêtre.
+# Plein écran : la SESSION CONSOLE (mode jeu). Sur le bureau, le launcher
+# s'ouvre en fenêtre ordinaire — plein écran il passe devant la barre des
+# tâches et on ne peut plus rejoindre ses autres fenêtres. F11 bascule à tout
+# moment ; --windowed force la fenêtre.
 fullscreen = true
 
 # Nombre MAXIMAL de colonnes de la grille : la grille s'étale pour remplir la

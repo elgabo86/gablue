@@ -320,9 +320,15 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
+    // Plein écran = la SESSION CONSOLE seulement. Sur le bureau Plasma, une
+    // fenêtre plein écran enferme l'utilisateur : la barre des tâches est
+    // derrière elle et on ne peut plus rejoindre ses autres fenêtres
+    // (constaté 29/11/2026). `--windowed` reste une demande explicite de
+    // fenêtre, et `F11` bascule plein écran ↔ fenêtre à tout moment.
+    let session = mode::Mode::detect();
     let window = window::Settings {
         size: iced::Size::new(1280.0, 720.0),
-        fullscreen: config.fullscreen,
+        fullscreen: config.fullscreen && session.is_console(),
         // TOUJOURS décorées, même en plein écran : sous Wayland les
         // décorations sont négociées à la création (winit demande client-side
         // quand `decorations` est faux, et `toggle_decorations` ne peut plus
@@ -351,7 +357,7 @@ fn main() -> iced::Result {
                 notice.clone(),
                 options.play,
                 options.picker,
-                mode::Mode::detect(),
+                session,
             )
         },
         app::App::update,

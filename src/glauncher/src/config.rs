@@ -35,7 +35,9 @@ impl ViewMode {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Démarre en plein écran (le mode normal sur Gablue).
+    /// Démarre en plein écran — en **session console** seulement : sur le
+    /// bureau, la fenêtre s'ouvre en fenêtre ordinaire (sinon elle passe
+    /// devant la barre des tâches et enferme l'utilisateur).
     pub fullscreen: bool,
     /// Nombre de colonnes de la grille de jeux.
     pub columns: usize,

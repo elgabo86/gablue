@@ -32,6 +32,15 @@ système au-delà de `unsquashfs` (icône dans un `.wgp`), `qdbus6`/`qdbus` (ple
   sans barre de titre (20/11). En plein écran KWin n'en dessine pas, donc le
   drapeau fixe convient aux deux modes ; `Message::ToggleFullscreen` ne fait
   que changer de `window::Mode`.
+- **Plein écran = session console seulement** : `main.rs` ouvre la fenêtre avec
+  `fullscreen: config.fullscreen && mode.is_console()`, et `App::fullscreen` est
+  initialisé sur la fenêtre RÉELLE (sinon le premier `F11` ne ferait rien). Sur
+  le bureau, le launcher s'ouvre en **fenêtre** (1280×720, décorée) : plein
+  écran, il passait devant la barre des tâches et l'utilisateur ne pouvait plus
+  rejoindre ses autres fenêtres (constaté 29/11/2026, « basculer sur les autres
+  fenêtres »). `--windowed` et `F11` restent les leviers explicites. Vérifié
+  sous un `kwin_wayland --virtual` (aucune fenêtre chez l'utilisateur) :
+  `fullScreen=false` en mode desktop, `true` en mode console.
 - Réglages : le launcher lit `~/.config/glauncher/config.toml` et ne l'écrit
   **le launcher, lui, n'écrit QUE trois clés** — `game_dirs`, `music` et
   `music_volume` —, chacune en préservant commentaires, ordre et clés inconnues
@@ -469,6 +478,15 @@ cycle de portée du menu Tri saute la valeur quand aucun partage n'est monté.
   `scan_dirs()` mais **pas** dans la clé de l'index (`index_path` ne regarde que
   `game_dirs`) : un montage qui change à chaque session ne doit pas créer une
   base neuve.
+- **Le cadre d'accent part du haut RÉEL de la liste** (`list_top`) : marge de
+  page plus les blocs posés au-dessus d'elle — bandeau de partage (`SHARE_BANNER`)
+  et champ de recherche (`SEARCH_BANNER`), deux hauteurs **fixes** pour cette
+  raison. Le canvas des particules couvre la fenêtre entière et calculait la
+  géométrie depuis `PAGE_PADDING_Y` seul : dès qu'un bandeau poussait la
+  grille, le cadre tombait **au-dessus** des covers (constaté 29/11/2026, « le
+  focus bleu est décalé sur le dessus du cover »). La même valeur sert à la
+  respiration (`breath_pulses`) et à la bande de découpe du canvas ; le défaut
+  valait aussi pour la recherche, qui pousse la liste de la même façon.
 - **Banc / diagnostic** : `glauncher --shares` liste les partages joignables
   (mDNS + SSH réels) et quitte ; `GLAUNCHER_SHARE_DEMO=1` ouvre le menu au
   démarrage. `cargo test -- --ignored` lance le seul test qui monte vraiment un
@@ -550,8 +568,9 @@ cycle de portée du menu Tri saute la valeur quand aucun partage n'est monté.
   `files/system/all/usr/share/wayland-sessions/gablue-gaming.desktop`, session
   KWin nue **sans plasmashell**) et `XDG_CURRENT_DESKTOP` en repli.
   `GLAUNCHER_MODE=console|desktop` ne sert qu'au banc d'essai. Aucun drapeau
-  de ligne de commande à écrire deux fois : le même binaire lancé depuis le
-  bureau garde son comportement historique.
+  de ligne de commande à écrire deux fois : le mode décide de la **fenêtre**
+  (plein écran en console, fenêtre ordinaire sur le bureau) et de la sortie
+  (Échap/retour fonctionnent sur le bureau, pas en console).
 - **En session console, le launcher ne se ferme pas** : « retour » (manette) et
   `Échap`/`q` sont **inertes** — le launcher EST la session, donc le fermer
   laisserait un écran noir. La sortie passe par le **menu système de `gpad`**

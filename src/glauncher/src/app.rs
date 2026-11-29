@@ -100,6 +100,25 @@ pub(crate) const PAGE_PADDING_Y: f32 = 18.0;
 /// Bande du pied de page : le canvas des particules n'est pas découpé par la
 /// zone défilante, donc il découpe lui-même à cette bande.
 pub(crate) const FOOTER_BAND: f32 = 56.0;
+/// Hauteur du bandeau d'un partage réseau, écart sous lui compris : une
+/// hauteur FIXE, parce que la géométrie du cadre de sélection part du haut de
+/// la liste, qui descend d'autant quand le bandeau est là. La mesurer au texte
+/// (elle ne l'était pas) laissait le cadre du canvas plus haut que la case
+/// (constaté 29/11/2026 : « le focus bleu est décalé sur le dessus du cover »).
+const SHARE_BANNER: f32 = 44.0;
+/// Hauteur du champ de recherche, écart compris : même raison que
+/// [`SHARE_BANNER`] — le champ pousse aussi la liste vers le bas.
+const SEARCH_BANNER: f32 = 42.0;
+
+/// Y du haut de la liste dans la fenêtre : marge de page, plus les blocs posés
+/// au-dessus d'elle (bandeau de partage, champ de recherche). Une seule
+/// formule, partagée par la mise en page du `scrollable` et par la géométrie du
+/// cadre d'accent et de la respiration — sinon le cadre se décale.
+fn list_top(share: bool, search: bool) -> f32 {
+    PAGE_PADDING_Y
+        + if share { SHARE_BANNER } else { 0.0 }
+        + if search { SEARCH_BANNER } else { 0.0 }
+}
 /// Colonnes du menu de choix d'image.
 const PICKER_COLUMNS: usize = 5;
 
@@ -889,6 +908,9 @@ struct Layout {
     gap: f32,
     inset: f32,
     scroll: f32,
+    /// Y du haut de la liste dans la fenêtre (`list_top`) : la liste ne part
+    /// pas du bord quand un bandeau de partage ou la recherche la surmonte.
+    top: f32,
 }
 
 /// Changement de taille des vignettes (`+`/`−`, L2/R2) : la nouvelle
@@ -1797,7 +1819,10 @@ impl App {
             .collect();
         playtime::migrate(&playtime_paths, &playtime_games);
         let playtime = playtime::load(&playtime_paths);
-        let fullscreen = config.fullscreen;
+        // doit refléter la FENÊTRE réelle, pas le fichier : sur le bureau elle
+        // s'ouvre en fenêtre même avec `fullscreen = true` (voir `main.rs`),
+        // sinon le premier F11 ne ferait rien
+        let fullscreen = config.fullscreen && mode.is_console();
         // dernier type de vue et dernier tri choisis : ils survivent à la
         // fermeture (le fichier d'état est dans le cache, jamais dans
         // `config.toml` qui appartient à gablue-manager)
@@ -5363,6 +5388,7 @@ impl App {
             gap: self.gap(),
             inset: self.cell_inset(),
             scroll: self.scroll_drawn(),
+            top: self.list_top(),
         }
     }
 
@@ -5387,6 +5413,7 @@ impl App {
             gap: now.gap,
             inset: now.inset,
             scroll: now.scroll,
+            top: now.top,
         }
     }
 
@@ -5403,7 +5430,7 @@ impl App {
         let card = Rectangle::new(
             Point::new(
                 PAGE_PADDING_X + column * (layout.cell + layout.gap) + layout.inset,
-                PAGE_PADDING_Y + row * (height + 2.0 * layout.inset + layout.gap) + layout.inset
+                layout.top + row * (height + 2.0 * layout.inset + layout.gap) + layout.inset
                     - layout.scroll,
             ),
             Size::new(layout.cell - 2.0 * layout.inset, height),
@@ -5447,6 +5474,13 @@ impl App {
         self.config.sparkles && matches!(self.config.view, ViewMode::Grid)
     }
 
+    /// Y du haut de la liste (voir [`list_top`]) : bandeau de partage et champ
+    /// de recherche la poussent vers le bas, et la géométrie des vignettes
+    /// comme le cadre du canvas doivent partir de là.
+    fn list_top(&self) -> f32 {
+        list_top(self.share_nom.is_some(), self.search_open || !self.search.is_empty())
+    }
+
     /// Facteur de respiration de la vignette sélectionnée (`1.0` au repos).
     /// Calculé une seule fois par image et partagé par la carte (`Pose`) et par
     /// le cadre du canvas, qui doivent grossir **exactement** ensemble.
@@ -5479,7 +5513,7 @@ impl App {
         // une respiration qui mord le pied de page reste moche : la vignette
         // se pose alors sans bouger. Sous le voile du lancement, elle s'arrête
         // aussi (la cover ne « flotte » pas dans un écran noir).
-        art.y >= PAGE_PADDING_Y - 0.5
+        art.y >= self.list_top() - 0.5
             && art.y + art.height <= self.viewport.1 - FOOTER_BAND
             && self.fade <= sparkles::VEIL_CLEAR
     }
@@ -7286,7 +7320,7 @@ impl App {
         // Une seule des deux est dessinée à la fois.
         let dust: Element<'_, Message> = if self.config.sparkles && self.page.is_none() {
             self.sparkles
-                .view(self.scroll_drawn(), self.fade, self.breathing())
+                .view(self.scroll_drawn(), self.fade, self.breathing(), self.list_top())
         } else {
             container(Row::new()).width(Fill).height(Fill).into()
         };
@@ -7324,7 +7358,7 @@ impl App {
         // on lance un jeu depuis sa page, et sans elle l'effet ne se voyait que
         // depuis la grille — donc jamais (constaté 20/11).
         let page_dust: Element<'_, Message> = if self.config.sparkles && self.page.is_some() {
-            self.sparkles.view(self.scroll_drawn(), self.fade, None)
+            self.sparkles.view(self.scroll_drawn(), self.fade, None, PAGE_PADDING_Y)
         } else {
             container(Row::new()).width(Fill).height(Fill).into()
         };
@@ -7812,9 +7846,13 @@ impl App {
             ]
             .spacing(10)
             .align_y(Alignment::Center);
+            // hauteur FIXE (voir SHARE_BANNER) : la géométrie du cadre
+            // d'accent se cale dessus, elle ne peut pas suivre la hauteur
+            // mesurée d'une ligne de texte
             pile = pile.push(
-                container(bandeau)
+                container(container(bandeau).width(Fill).height(Fill).align_y(Alignment::Center))
                     .width(Fill)
+                    .height(Length::Fixed(SHARE_BANNER))
                     .padding(Padding {
                         top: 0.0,
                         right: 12.0,
@@ -7834,6 +7872,7 @@ impl App {
             .color(if vide { MUTED } else { TEXT });
             let champ = container(ligne)
                 .width(Fill)
+                .height(Fill)
                 .padding([6.0, 10.0])
                 .style(|_| container::Style {
                     background: Some(Background::Color(CELL_BG)),
@@ -7844,9 +7883,11 @@ impl App {
                     },
                     ..container::Style::default()
                 });
+            // hauteur FIXE, même raison que le bandeau de partage
             pile = pile.push(
                 container(champ)
                     .width(Fill)
+                    .height(Length::Fixed(SEARCH_BANNER))
                     .center_x(Fill)
                     .padding(Padding {
                         top: 0.0,
@@ -9525,7 +9566,7 @@ impl App {
                 ..container::Style::default()
             });
         let poussiere: Element<'_, Message> = if self.config.sparkles {
-            self.sparkles.view(self.scroll_drawn(), self.fade, None)
+            self.sparkles.view(self.scroll_drawn(), self.fade, None, PAGE_PADDING_Y)
         } else {
             container(Row::new()).width(Fill).height(Fill).into()
         };
@@ -12141,6 +12182,22 @@ fn plural(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le cadre d'accent du canvas part du haut RÉEL de la liste : le bandeau
+    /// d'un partage réseau et le champ de recherche la poussent vers le bas,
+    /// et oublier cette hauteur décalait le cadre au-dessus des covers
+    /// (constaté le 29/11/2026 : « le focus bleu est décalé sur le dessus du
+    /// cover »).
+    #[test]
+    fn haut_de_liste_suit_les_blocs_au_dessus() {
+        assert_eq!(list_top(false, false), PAGE_PADDING_Y);
+        assert_eq!(list_top(true, false), PAGE_PADDING_Y + SHARE_BANNER);
+        assert_eq!(list_top(false, true), PAGE_PADDING_Y + SEARCH_BANNER);
+        assert_eq!(
+            list_top(true, true),
+            PAGE_PADDING_Y + SHARE_BANNER + SEARCH_BANNER
+        );
+    }
 
     /// La résolution forcée n'apparaît que si gamescope est activé, et juste
     /// après sa ligne (on vient de l'activer, c'est là qu'on la cherche) ;
