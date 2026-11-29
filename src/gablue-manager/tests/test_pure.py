@@ -1698,6 +1698,21 @@ class UpdatesTest(unittest.TestCase):
             "unknown",
         )
 
+    def test_gwine_lines_without_versions(self):
+        # `cache` et un runner absent n'ont pas de version : la ligne doit
+        # rester lisible (« à télécharger »), pas « absent → à jour ? ».
+        state = {"domains": {"gwine": {
+            "state": "updates",
+            "components": [
+                {"key": "cache", "current": "", "latest": ""},
+                {"key": "runner", "current": "", "latest": "1.3.0"},
+            ],
+        }}}
+        text = "\n".join(updates.summary_lines(state))
+        self.assertIn("Composants manquants à télécharger", text)
+        self.assertIn("Runner gwine absent → 1.3.0", text)
+        self.assertNotIn("à jour ?", text)
+
     def test_check_gwine_logs_unknown(self):
         # « vérification impossible » sans trace ne se diagnostiquait pas :
         # le code retour et la fin de sortie partent dans journald.

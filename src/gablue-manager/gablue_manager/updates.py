@@ -643,9 +643,18 @@ def summary_lines(state: dict | None) -> list[str]:
                     name = GWINE_LABELS.get(
                         component["key"], component["key"]
                     )
-                    current = component.get("current") or "absent"
-                    latest = component.get("latest") or "à jour ?"
-                    parts.append(f"{name} {current} → {latest}")
+                    current = component.get("current") or ""
+                    latest = component.get("latest") or ""
+                    if current and latest:
+                        parts.append(f"{name} {current} → {latest}")
+                    elif latest:
+                        parts.append(f"{name} absent → {latest}")
+                    else:
+                        # `cache` (Mono/Gecko, wincomponents, dossier extrait
+                        # partiel) ne porte aucune version : « Composants
+                        # manquants absent → à jour ? » ne voulait rien dire
+                        # (constaté 29/11/2026).
+                        parts.append(f"{name} à télécharger")
                 lines.append(f"{label} : " + ", ".join(parts))
         elif status == "uptodate":
             lines.append(f"{label} : à jour")
