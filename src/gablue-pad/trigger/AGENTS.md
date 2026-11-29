@@ -22,7 +22,9 @@ les deux. **L3** (`BTN_THUMBL`) tenu pendant Home marque le combo et supprime
 **notre seule réaction** : aucun panneau au relâchement, aucun menu système au
 maintien. Rien n'est filtré — Home et L3 partent au jeu comme avant (lecture
 sans grab, aucun grab n'est pris). Sous l'option `shortcuts`, comme les autres
-combos Home+bouton : `shortcuts=off` rend Home+L3 identique à Home seul.
+combos Home+bouton : `shortcuts=off` rend Home+L3 identique à Home seul. Depuis
+le 29/11/2026 la règle vaut pour **toute** autre touche, pas seulement L3 — voir
+« Home accompagné d'une autre touche : rien ».
 
 Les mesures qui ferment le sujet « que le jeu ne voie rien sur un appui
 simple » (16/11/2026, à revérifier si le noyau évolue) :
@@ -105,6 +107,42 @@ chaque changement de manettes** (jamais à chaque appui : le script coûte des
 dizaines de ms) et les passe à l'overlay en `--gate` / `--gate-target`. Démon
 absent : l'overlay reste utilisable, il n'isole simplement pas la manette.
 
+## Home accompagné d'une autre touche : rien (29/11/2026)
+
+Décision utilisateur : une touche pressée avec Home ne doit **jamais** ouvrir le
+panneau ni le menu système. Avant, tout bouton sans combo — Croix, Rond,
+Triangle, L1, R1 — retombait sur « Home seul » et le panneau s'ouvrait au
+relâchement : un geste qui ne veut pas dire « menu » faisait un menu, une fois
+sur deux selon l'ordre des appuis.
+
+- **Deux sens couverts**, l'ordre des appuis n'étant pas garanti : touche
+  pressée **pendant** que Home est tenu (branche fourre-tout, en fin de chaîne
+  `else if`), et touche **déjà tenue** quand Home arrive
+  (`autre_touche_tenue()` au `value 1` de `BTN_MODE`).
+- **Horodatage obligatoire** (`TOUCHE_FRAICHE_MS` = 3 s) : quand l'overlay ou
+  `gpad-mouse` tient le grab, le relâchement d'une touche ne nous parvient pas ;
+  elle resterait « tenue » à vie et Home ne marcherait plus jamais. Une touche
+  vue il y a plus de 3 s ne compte donc plus comme tenue.
+- **Pavé tactile et stylets ignorés** (`BTN_TOUCH`, `BTN_TOOL_*`, `BTN_STYLUS…`) :
+  une DualSense en émet à l'énumération (vécu au clavier visuel,
+  `NOTIFY_SETTLE`) ; ils ne doivent pas annuler un Home.
+- **`shortcuts=off` rend Home+touche identique à Home** (panneau au
+  relâchement), comme Home+L3 : l'option coupe la règle avec les autres combos.
+- Journalisé (`COMBO Home+touche 0x130 -> pas de panneau`) : c'est la trace qui
+  rend la règle vérifiable au banc. Le tableau des touches tenues est remis à
+  zéro à chaque changement de manettes (`oublier_touches`).
+
+Banc : `run-home-muet-test.sh`, 7 scénarios, vpad + **faux résident Python** qui
+journalise ce qu'il reçoit sur son socket (aucune fenêtre, aucun Wayland, HOME
+et `XDG_RUNTIME_DIR` isolés) : Home seul → `IPC open` (témoin) ; Home+Croix
+pressée pendant ; Croix tenue avant Home ; Home+Croix maintenu 1,6 s (ni
+panneau ni `--console`) ; Home+L3 ; `shortcuts=off` → panneau ; Home+gauche →
+l'enregistreur est bien appelé (la branche fourre-tout n'avale pas les combos
+mappés). **Piège du banc** (29/11/2026) : `vpad` se retrouve dans `/sys` par son
+nom, donc un vpad resté vivant d'un run précédent faisait lire SON node —
+nom **unique par lancement** (`banc muet $$`) et vérification qu'aucun
+processus du bac à sable ne survit (le banc sort en échec sinon).
+
 ## Combos Home + D-pad
 
 Tous ne partent que si **Home est tenu** et qu'aucun panneau n'est ouvert
@@ -127,11 +165,12 @@ système », et le panneau qui revient au relâchement d'un maintien) :
   c'est le menu système, et lui seul, même si un relâchement a été manqué ;
 - l'appui est oublié quand l'overlay jetable sort (`on_chld`) ou quand la
   manette disparaît (rescan) — un appui dont le relâchement est parti au grab
-  ne doit pas rester « tenu » à vie.
+  ne doit pas rester « tenu » à vie ;
+- **Home accompagné d'une autre touche ne fait rien** (29/11/2026, ci-dessous).
 
-Banc (`reg-home.sh`, vpad) : `fermé`, `fermé-long`, `panneau ouvert puis
-maintien`, `doublon` (appui répété à 0,3 s puis à 1,4 s) → **un seul**
-`CONSOLE items=`, **aucun** `IPC open` après le maintien.
+Banc (`run-home-test.sh` pour le cycle Home→overlay→retour,
+`run-home-muet-test.sh` pour la règle ci-dessous) : vpad sans manette physique
+et sans Wayland.
 
 **Deux lecteurs, un seul exécutant** : quand le panneau est ouvert, le résident
 tient le grab et voit le combo le premier ; il le relâche, et ce déclencheur
@@ -153,6 +192,7 @@ se filme jamais dans le clip.
 | Home + R2 | **bascule jeu ⇄ application compagne** sans ouvrir le panneau (vers l'app) ; au bureau, fenêtre **suivante** de la pile |
 | Home + L2 | même bascule en sens inverse (vers le jeu) ; au bureau, fenêtre **précédente** |
 | Home + L3 | **rien de notre côté** : Home part au jeu (menu/overlay du jeu), le panneau ne s'ouvre pas et le maintien n'ouvre pas le menu système |
+| Home + **toute autre touche** | **rien** (ni panneau, ni menu système) — Croix, Rond, Triangle, L1, R1… Voir « Home accompagné » |
 
 Les deux gâchettes lisent `BTN_TR2`/`BTN_TL2` — le bouton **numérique** que le
 noyau émet au seuil, pas `ABS_RZ`/`ABS_Z` : aucun seuil à choisir, et les

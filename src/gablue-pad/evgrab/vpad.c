@@ -53,6 +53,7 @@ static volatile sig_atomic_t pending_combo2; /* 1 = Home+R3, 2 = Home+carré */
 static volatile sig_atomic_t pending_combo_l3; /* Home+L3 (BTN_THUMBL) */
 static volatile sig_atomic_t pending_gachette; /* -1 = L2, 1 = R2 */
 static volatile sig_atomic_t pending_home_state; /* 1 = appui, 2 = relâche */
+static volatile sig_atomic_t pending_south;   /* -1 rien, 0 relâche, 1 appui (Croix tenu) */
 static volatile sig_atomic_t pending_up_key;  /* BTN_NORTH : un pas vers le haut */
 static volatile sig_atomic_t stream;   /* SIGQUIT : flux continu 20 Hz */
 static void on_usr1(int s) { (void)s; pending_accept = 1; }
@@ -85,6 +86,9 @@ static void on_rtmin21(int s) { (void)s; pending_home_state = 2; }
 static void on_rtmin22(int s) { (void)s; pending_up_key = 1; }
 /* Home+L3 : Home part au jeu, le nôtre ne doit rien ouvrir */
 static void on_rtmin23(int s) { (void)s; pending_combo_l3 = 1; }
+/* Croix tenue / relâchée (BTN_SOUTH) : Home+Croix dans les DEUX ordres d'appui */
+static void on_rtmin24(int s) { (void)s; pending_south = 1; }
+static void on_rtmin25(int s) { (void)s; pending_south = 0; }
 static void on_quit(int s) { (void)s; stream = !stream; }
 static void on_term(int s) { (void)s; stop = 1; }
 
@@ -218,6 +222,7 @@ static int resolve_nodes(char *evout, size_t evlen, char *jsout, size_t jslen)
 
 int main(void)
 {
+    pending_south = -1; /* aucun état Croix en attente au démarrage */
     const char *nom = getenv("VPAD_NOM");
     if (nom && *nom)
         g_nom_pad = nom;
@@ -337,6 +342,10 @@ int main(void)
     sigaction(SIGRTMIN + 22, &sa, NULL);
     sa.sa_handler = on_rtmin23;
     sigaction(SIGRTMIN + 23, &sa, NULL);
+    sa.sa_handler = on_rtmin24;
+    sigaction(SIGRTMIN + 24, &sa, NULL);
+    sa.sa_handler = on_rtmin25;
+    sigaction(SIGRTMIN + 25, &sa, NULL);
     sa.sa_handler = on_term;
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
@@ -501,6 +510,14 @@ int main(void)
             emit(EV_KEY, BTN_NORTH, 0);
             emit(EV_SYN, SYN_REPORT, 0);
             printf("UP_EMIS\n");
+            fflush(stdout);
+        }
+        if (pending_south >= 0) {
+            int v = pending_south;
+            pending_south = -1;
+            emit(EV_KEY, BTN_SOUTH, v);
+            emit(EV_SYN, SYN_REPORT, 0);
+            printf("SOUTH_STATE %d\n", v);
             fflush(stdout);
         }
         if (pending_stick) {

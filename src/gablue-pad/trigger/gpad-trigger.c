@@ -624,6 +624,86 @@ static long ms_since(const struct timespec *t)
     return (n.tv_sec - t->tv_sec) * 1000L + (n.tv_nsec - t->tv_nsec) / 1000000L;
 }
 
+/* --- Home + une autre touche ne doit RIEN ouvrir (29/11/2026) --------------
+ * Décision utilisateur : appuyer sur Home accompagne d'une autre touche ne doit
+ * ni ouvrir le panneau au relachement, ni lancer le menu systeme au maintien.
+ * Avant, toute touche sans combo (Croix, Rond, Triangle, L1, R1...) retombait
+ * sur le cas « Home seul » : un geste qui ne veut pas dire « menu » ouvrait le
+ * menu, et le panneau apparaissait une fois sur deux selon l'ordre des appuis.
+ *
+ * Deux sens a couvrir, l'ordre des appuis n'etant pas garanti : une touche
+ * pressee pendant que Home est tenu (branche fourre-tout de la boucle), et une
+ * touche DEJA tenue quand Home arrive (lue ici au `value 1` de BTN_MODE).
+ *
+ * L'horodatage n'est pas decoratif : quand l'overlay ou gpad-mouse tient le
+ * grab, le relachement d'une touche ne nous parvient pas et elle resterait
+ * « tenue » a vie — Home ne marcherait plus jamais. Une touche vue il y a plus
+ * de TOUCHE_FRAICHE_MS ne compte donc plus comme tenue ; une vraie, elle,
+ * precede Home de quelques dizaines de millisecondes. */
+#define TOUCHE_FRAICHE_MS 3000
+static long long touche_at[KEY_CNT];
+
+static long long maintenant_ms(void)
+{
+    struct timespec n;
+    clock_gettime(CLOCK_MONOTONIC, &n);
+    return (long long)n.tv_sec * 1000LL + n.tv_nsec / 1000000LL;
+}
+
+/* Pave tactile et stylets : ni combo ni appui volontaire. Une DualSense en
+ * emet a l'enumeration (vecu au clavier visuel, NOTIFY_SETTLE) : ils ne doivent
+ * jamais annuler un Home. */
+static int touche_utile(int code)
+{
+    if (code < 0 || code >= KEY_CNT)
+        return 0;
+    switch (code) {
+    case BTN_TOUCH:
+    case BTN_TOOL_FINGER:
+    case BTN_TOOL_DOUBLETAP:
+    case BTN_TOOL_TRIPLETAP:
+    case BTN_TOOL_QUADTAP:
+    case BTN_TOOL_QUINTTAP:
+    case BTN_STYLUS:
+    case BTN_STYLUS2:
+        return 0;
+    }
+    return 1;
+}
+
+static void touche_etat(int code, int valeur)
+{
+    if (!touche_utile(code))
+        return;
+    if (valeur == 0)
+        touche_at[code] = 0;
+    else if (valeur == 1)
+        touche_at[code] = maintenant_ms();
+}
+
+/* Une touche (hors Home) est-elle tenue maintenant ? `code_vu` recoit son code
+ * pour le journal. */
+static int autre_touche_tenue(int *code_vu)
+{
+    long long now = maintenant_ms();
+    for (int c = 0; c < KEY_CNT; c++) {
+        if (c == BTN_MODE || !touche_at[c])
+            continue;
+        if (now - touche_at[c] > TOUCHE_FRAICHE_MS)
+            continue;
+        if (code_vu)
+            *code_vu = c;
+        return 1;
+    }
+    return 0;
+}
+
+/* Manette partie ou liste rescannee : les touches vues n'ont plus de sens. */
+static void oublier_touches(void)
+{
+    memset(touche_at, 0, sizeof touche_at);
+}
+
 static void run_cmd(const char *cmd)
 {
     pid_t p = fork();
@@ -1066,6 +1146,10 @@ int main(int argc, char **argv)
                 for (int i = 0; i < nf; i++)
                     close(fds[i]);
                 nf = 0;
+                /* Les touches vues appartenaient aux manettes precedentes :
+                 * une touche tenue au depart d'une manette ne doit pas
+                 * annuler les Home suivants. */
+                oublier_touches();
                 for (int i = 0; i < n; i++) {
                     int fd = open(found[i], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
                     if (fd < 0)
@@ -1129,6 +1213,10 @@ int main(int argc, char **argv)
             struct input_event ev;
             ssize_t got;
             while ((got = read(fds[i], &ev, sizeof ev)) == (ssize_t)sizeof ev) {
+                /* État des touches AVANT toute décision : une touche peut
+                 * arriver dans la même lecture que Home (même trame). */
+                if (ev.type == EV_KEY)
+                    touche_etat(ev.code, ev.value);
                 if (ev.type == EV_KEY && ev.code == BTN_MODE) {
                     if (ev.value == 1) {
                         /* Rapport dupliqué : `value 1` déjà en cours. On garde
@@ -1139,17 +1227,30 @@ int main(int argc, char **argv)
                         /* L3 déjà tenu = Home+L3 : le geste « Home pour le
                          * jeu ». Aucun panneau au relâchement, aucun menu
                          * système au maintien — mais Home et L3 partent
-                         * quand même au jeu, la lecture n'étant pas grabée. */
-                        combo_done = (opt_shortcuts && l3_down) ? 1 : 0;
+                         * quand même au jeu, la lecture n'étant pas grabée.
+                         * Même règle pour TOUTE autre touche déjà tenue : un
+                         * Home accompagné n'ouvre rien (voir le bloc
+                         * « Home + une autre touche » plus haut). */
+                        combo_done = 0;
+                        if (opt_shortcuts) {
+                            int autre = 0;
+                            if (l3_down) {
+                                combo_done = 1;
+                                fprintf(stderr,
+                                        "[gpad-trigger] COMBO Home+L3 -> Home"
+                                        " laisse au jeu (pas de panneau)\n");
+                                fflush(stderr);
+                            } else if (autre_touche_tenue(&autre)) {
+                                combo_done = 1;
+                                fprintf(stderr,
+                                        "[gpad-trigger] COMBO Home+touche"
+                                        " 0x%x -> pas de panneau\n", autre);
+                                fflush(stderr);
+                            }
+                        }
                         console_done = 0;
                         clock_gettime(CLOCK_MONOTONIC, &home_at);
                         snprintf(home_node, sizeof home_node, "%s", paths[i]);
-                        if (combo_done) {
-                            fprintf(stderr,
-                                    "[gpad-trigger] COMBO Home+L3 -> Home"
-                                    " laisse au jeu (pas de panneau)\n");
-                            fflush(stderr);
-                        }
                     } else if (ev.value == 0) {
                         /* Relâchement d'un appui qu'on n'a PAS vu (l'overlay
                          * ou la console tenait le grab et l'a consommé) : ne
@@ -1258,6 +1359,19 @@ int main(int argc, char **argv)
                                 launch_vue(argv, argc, first_free, home_node, "fps");
                             }
                         }
+                    }
+                } else if (ev.type == EV_KEY && ev.value == 1) {
+                    /* Toute autre touche pendant Home : ce n'est pas « Home
+                     * seul », donc ni panneau au relâchement ni menu système
+                     * au maintien. Home est de toute façon parti au jeu
+                     * (lecture sans grab) ; nous, on ne fait rien. */
+                    if (opt_shortcuts && home_down && !combo_done && child < 0 &&
+                        touche_utile(ev.code)) {
+                        combo_done = 1;
+                        fprintf(stderr,
+                                "[gpad-trigger] COMBO Home+touche 0x%x ->"
+                                " pas de panneau\n", ev.code);
+                        fflush(stderr);
                     }
                 }
             }
