@@ -120,7 +120,11 @@ impl Scope {
             "tous" => Some(Scope::Tous),
             "dossiers" => Some(Scope::Dossiers),
             "disques" => Some(Scope::Disques),
-            "partage" => Some(Scope::Partage),
+            // `partage` n'est **jamais** relu : un partage se monte à la main
+            // par le menu, et un launcher ne doit pas s'ouvrir sur un partage
+            // (constaté 29/11/2026 : écran vide, la portée survivait au
+            // montage). Un fichier d'état d'une version qui l'écrivait
+            // retombe donc simplement sur « toute la bibliothèque ».
             _ => None,
         }
     }
@@ -223,7 +227,11 @@ pub fn save(path: &Path, state: State) {
         text.push_str(&format!("annee={year}\n"));
     }
     text.push_str(&format!("liste_taille={}\n", state.list_size.min(2)));
-    if state.scope != Scope::Tous {
+    // `Partage` n'est **jamais** écrit : cette portée meurt avec son montage,
+    // et la réécrire ferait démarrer le launcher sur un partage absent (écran
+    // vide, constaté 29/11/2026) — un partage s'ouvre par le menu, jamais au
+    // démarrage.
+    if matches!(state.scope, Scope::Dossiers | Scope::Disques) {
         text.push_str(&format!("portee={}\n", state.scope.key()));
     }
 
@@ -290,6 +298,35 @@ mod tests {
         let state = load(&path);
         assert_eq!(state.view, Some(ViewMode::Mosaic));
         assert_eq!(state.sort, SortBy::Name, "tri inconnu = défaut");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Un partage ne survit JAMAIS au fichier d'état : ni relu, ni écrit. Un
+    /// launcher qui démarre sur un partage absent n'affiche **aucun jeu**
+    /// (signalé le 29/11/2026, « il ne faut pas qu'il démarre sur un partage,
+    /// jamais ») : cette portée meurt avec son montage, elle s'ouvre par le
+    /// menu et à la main.
+    #[test]
+    fn le_partage_ne_survit_pas_au_redemarrage() {
+        let path = bac_sable("partage");
+        // fichier écrit par une version qui retenait la portée
+        std::fs::write(&path, "vue=grille\ntri=nom\nportee=partage\n").unwrap();
+        assert_eq!(load(&path).scope, Scope::Tous, "portée partage relue");
+
+        // une session passée dans un partage ne l'écrit pas non plus
+        save(
+            &path,
+            State {
+                view: Some(ViewMode::Grid),
+                sort: SortBy::Name,
+                year: None,
+                scope: Scope::Partage,
+                list_size: 1,
+            },
+        );
+        let texte = std::fs::read_to_string(&path).unwrap();
+        assert!(!texte.contains("portee"), "partage écrit : {texte}");
+        assert_eq!(load(&path).scope, Scope::Tous);
         let _ = std::fs::remove_file(&path);
     }
 }

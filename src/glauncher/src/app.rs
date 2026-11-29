@@ -9490,7 +9490,7 @@ impl App {
                 )
             } else {
                 (
-                    "Croix = ouvrir · Carré = corbeille · Triangle = captur./vidéos · Rond = fermer"
+                    "Croix = Ouvrir · Carré = Corbeille · Triangle = Captur./vidéos · Rond = Fermer"
                         .to_string(),
                     vec![
                         (&self.glyphs.confirm, "Ouvrir"),
@@ -9502,9 +9502,9 @@ impl App {
             };
 
         let filtre = match galerie.filtre {
-            None => "tout",
-            Some(gallery::Genre::Image) => "captures",
-            Some(gallery::Genre::Video) => "vidéos",
+            None => "Tout",
+            Some(gallery::Genre::Image) => "Captures",
+            Some(gallery::Genre::Video) => "Vidéos",
         };
         let panel = container(
             column![

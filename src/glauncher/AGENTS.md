@@ -304,12 +304,14 @@ même launcher).
   **cache réel du launcher** (`GLAUNCHER_CACHE`, `cache_dir` de sa config,
   sinon `~/.local/share/glauncher`) — `~/.cache/glauncher` n'a jamais existé.
   Le nom est **dans la galerie**, jamais gravé dans les pixels.
-- **Filtre** : `Triangle` cycle tout → captures → vidéos (`GalleryFilter`,
-  aussi `Tab`). C'est lui qui rend les captures accessibles quand une
-  bibliothèque de milliers de vidéos les enterre en fin de tri (constaté le
-  23/11). **Taille fixe** : pas de zoom dans la galerie — un cran de zoom sur
-  une grille plein écran n'apportait rien (retiré le 23/11, `galerie_geometrie`
-  ne prend plus de paramètre).
+- **Filtre** : `Triangle` cycle Tout → Captures → Vidéos (`GalleryFilter`,
+  aussi `Tab`). Le libellé est affiché **capitalisé** à côté de « Galerie »,
+  comme les aides de commande (demandé le 29/11/2026) : une minuscule isolée
+  dans un en-tête se lisait comme une faute. C'est lui qui rend les captures
+  accessibles quand une bibliothèque de milliers de vidéos les enterre en fin
+  de tri (constaté le 23/11). **Taille fixe** : pas de zoom dans la galerie —
+  un cran de zoom sur une grille plein écran n'apportait rien (retiré le
+  23/11, `galerie_geometrie` ne prend plus de paramètre).
 - **Confirmation d'effacement** : `Carré` ouvre un **panneau centré**
   (`gallery_confirm_view`) — nom/date/poids et deux glyphes, Croix = corbeille,
   Rond = annuler. Tant qu'il est ouvert, aucun autre bouton n'agit ; la tuile
@@ -442,8 +444,12 @@ démonte. **Les jeux d'un partage n'appartiennent pas à « Toute la
 bibliothèque »** : la portée `Tous` les écarte (`apply_filter`), ils ne
 sortent que par `Scope::Partage` — sinon un poste branché mélangerait ses
 centaines de paquets à ceux du poste, et la recherche les trouverait sans
-qu'on ait rien demandé. Portée retenue : `Scope::Partage` (`state.txt` `portee=partage`), le
-cycle de portée du menu Tri saute la valeur quand aucun partage n'est monté.
+qu'on ait rien demandé. **La portée `Partage` n'est jamais écrite dans
+`state.txt` ni relue** (`state::parse`/`save` l'écartent) : elle meurt avec son
+montage, et un launcher qui redémarre sur cette portée n'a **aucun jeu** à
+montrer (constaté le 29/11/2026, « il ne faut pas qu'il démarre sur un partage,
+jamais ») — un partage s'ouvre par le menu, à la main. Le cycle de portée du
+menu Tri saute la valeur quand aucun partage n'est monté.
 
 - **Transport : `sshfs`, pas le HTTP du partage.** Mesuré le 28/11/2026 sur le
   même pack : 94 Mo/s dans les deux cas, mais HTTP paie un aller-retour par bloc
