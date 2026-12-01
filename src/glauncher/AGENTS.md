@@ -1049,7 +1049,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   redescend. Jamais de noir complet : on ne change pas d'écran, on réordonne
   le même. Tri et filtre remettent la sélection et le défilement au début
   (`apply_swap`), la vue conserve la vignette courante. Tout passe par lui —
-  `V`, menu « Type de liste », menu « Tri », menu « Année » —, sinon le
+  `V`, menu « Menu », menu « Tri », menu « Année » —, sinon le
   changement apparaîtrait d'un coup. **La réindexation aussi** :
   `Message::Refreshed` compare les chemins de la nouvelle liste à ceux à
   l'écran (`meme_liste`) ; si elle change (paquet ajouté, disque branché ou
@@ -1603,7 +1603,11 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   1,5 s (`QUIT_WINDOW`) : le premier affiche « appuie encore sur retour pour
   quitter » et n'agit pas, une autre action annule l'invite — pas d'éjection
   sur une pression malheureuse en jouant ; dans le menu d'image il annule.
-  **`BTN_START` bascule grille → liste → mosaïque** et `BTN_NORTH` (Y/Triangle)
+  **`BTN_START` ouvre le menu** (titre « Menu » : les trois types de liste,
+  `Réglages…`, `Galerie…`, `Partages réseau…`) — le cycle rapide grille →
+  liste → mosaïque reste au clavier (`V`/Tab, `Message::ToggleView`) ; le
+  menu s'appelait « Type de liste » alors qu'il porte aussi les réglages et la
+  galerie (signalé le 01/12/2026). `BTN_NORTH` (Y/Triangle)
   ouvre le menu du tri — Start et Triangle ont été **échangés** le 22/11
   (Start est le geste fréquent, et son glyphe est explicite). `BTN_WEST`
   (X/Carré) ouvre aussi le tri. **Le bouton qui a ouvert un menu le referme**
@@ -1649,7 +1653,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
 - **Vue et tri retenus** : le dernier type de vue et le dernier ordre de tri
   sont écrits dans `<cache>/state.txt` (`vue=grille|liste|mosaique`,
   `tri=nom|recents|favoris`, `.part` + renommage) à chaque changement — `V`,
-  menu « Type de liste » et menu « Tri » compris. `view` de `config.toml` ne sert plus que de
+  menu « Menu » et menu « Tri » compris. `view` de `config.toml` ne sert plus que de
   valeur par défaut au tout premier lancement. Le launcher n'écrit dans
   `config.toml` que `game_dirs`, `music` et `music_volume` (ses trois réglages) ;
   tout le reste du fichier appartient à `gablue-manager`.

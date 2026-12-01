@@ -10023,11 +10023,13 @@ impl App {
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 2)),
         );
 
-        let panel =
-            container(column![text("Type de liste").size(18).color(TEXT), rows].spacing(12))
-                .padding(18)
-                .width(Length::Fixed(300.0))
-                .style(|_| picker_panel_style());
+        // titre : ce menu porte les trois vues, MAIS aussi les réglages, la
+        // galerie et les partages réseau — « Type de liste » ne décrivait
+        // qu'un tiers de son contenu (signalé le 01/12/2026)
+        let panel = container(column![text("Menu").size(18).color(TEXT), rows].spacing(12))
+            .padding(18)
+            .width(Length::Fixed(300.0))
+            .style(|_| picker_panel_style());
 
         container(panel)
             .width(Fill)
