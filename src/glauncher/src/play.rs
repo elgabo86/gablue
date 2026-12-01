@@ -145,6 +145,12 @@ impl Lecteur {
         matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
+    /// PID de `mpv` : le launcher s'en sert pour le ranger sous l'écran noir
+    /// le temps de son animation d'ouverture (voir `kwin::rideau_lecteur`).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Pause / reprise (`cycle pause`), puis la barre de progression.
     pub fn pause(&mut self) {
         self.envoie("{\"command\":[\"cycle\",\"pause\"]}");

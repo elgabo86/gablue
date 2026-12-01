@@ -90,6 +90,10 @@ enum Order {
     Stop,
     /// Nouveau volume en pourcentage (Réglages du launcher), à chaud.
     Volume(u8),
+    /// Contrôle immédiat des autres flux audio (perte ou reprise du focus) :
+    /// la musique ne doit pas attendre son tour de 2 s pour se taire quand une
+    /// autre fenêtre passe devant.
+    Check,
 }
 
 impl Music {
@@ -117,6 +121,13 @@ impl Music {
     /// par-dessus son propre son.
     pub fn fade_out(&self) {
         let _ = self.commands.send(Order::Stop);
+    }
+
+    /// Contrôle immédiat des autres flux : une fenêtre vient de passer devant
+    /// (ou le launcher revient au premier plan). Le fil de lecture réévalue
+    /// « un autre flux joue-t-il ? » au prochain pas au lieu d'attendre les 2 s.
+    pub fn check(&self) {
+        let _ = self.commands.send(Order::Check);
     }
 
     /// Change le volume **sans redémarrer la piste** : `mpv` reste en place,
@@ -191,6 +202,10 @@ fn runner(track: PathBuf, commands: std::sync::mpsc::Receiver<Order>, volume: u8
         match order {
             Ok(Order::Play) => veut = true,
             Ok(Order::Stop) => veut = false,
+            // contrôle demandé (perte de focus) : il part au prochain pas, pas
+            // dans 2 s — la vidéo qui vient de s'ouvrir ne doit pas cohabiter
+            // avec la musique
+            Ok(Order::Check) => prochain_controle = std::time::Instant::now(),
             Ok(Order::Volume(pourcent)) => {
                 volume = pourcent.min(100) as f32;
                 // la rampe part du plus fort des deux : baisser de 60 à 0 doit

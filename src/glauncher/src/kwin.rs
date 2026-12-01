@@ -258,6 +258,127 @@ fn unload(name: &str) {
     ]);
 }
 
+/* ---------- rideau du film (galerie) ---------- */
+
+/// Nom du dernier script de rideau chargé (déchargé au film suivant).
+static RIDEAU: Mutex<Option<String>> = Mutex::new(None);
+
+/// Délai avant de révéler le film : KWin anime l'apparition d'une fenêtre
+/// normale (effet `scale` : échelle 0,8 + fondu, 200 ms par défaut).
+const RIDEAU_DELAI_MS: u32 = 400;
+
+/// Garde la fenêtre de `mpv` **sous** l'écran noir du launcher le temps que
+/// KWin ait fini son animation d'ouverture, puis la révèle d'un coup.
+///
+/// Sans ça, le film « arrive en zoomant » par-dessus le noir : `mpv` ouvre une
+/// fenêtre **normale**, et les effets `scale`/`fade` de KWin s'appliquent à
+/// toute fenêtre normale (vécu le 23/11, toujours visible le 01/12/2026). Le
+/// voile du launcher ne couvrait rien, la fenêtre de `mpv` étant au-dessus.
+/// `keepBelow` la range dans la couche du dessous (`Window::belongsToLayer`),
+/// sans changer son plein écran ; à la révélation elle redevient la fenêtre
+/// active plein écran, donc au premier plan.
+///
+/// Le script vit un peu plus de `RIDEAU_DELAI_MS` et se décharge lui-même par
+/// `callDBus` : un film ne laisse pas un script derrière lui.
+pub fn rideau_lecteur(cache: &Path, pid: u32) {
+    if std::fs::create_dir_all(cache).is_err() {
+        return;
+    }
+    let compteur = RELOAD.fetch_add(1, Ordering::Relaxed) + 1;
+    let name = format!("glauncher-film-{}-{compteur}", std::process::id());
+    let script = cache.join("kwin-film.js");
+    if std::fs::write(&script, rideau_body(pid, &name)).is_err() {
+        return;
+    }
+    let chargement = dbus(&[
+        "org.kde.KWin",
+        "/Scripting",
+        "org.kde.kwin.Scripting.loadScript",
+        &script.display().to_string(),
+        &name,
+    ]);
+    let Ok(id) = chargement else {
+        eprintln!("glauncher : rideau du film impossible (KWin injoignable)");
+        return;
+    };
+    if id.trim() == "-1" || id.trim().is_empty() {
+        eprintln!("glauncher : KWin a refusé le script du film ({name})");
+        return;
+    }
+    let _ = dbus(&["org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.start"]);
+    if let Err(error) = dbus(&[
+        "org.kde.KWin",
+        &format!("/Scripting/Script{}", id.trim()),
+        "org.kde.kwin.Script.run",
+    ]) {
+        eprintln!("glauncher : rideau du film impossible : {error}");
+        unload(&name);
+        return;
+    }
+    // le film précédent est terminé : son script n'a plus rien à faire
+    let previous = RIDEAU.lock().ok().and_then(|mut slot| slot.replace(name));
+    if let Some(previous) = previous {
+        unload(&previous);
+    }
+}
+
+/// Script de rideau (voir [`rideau_lecteur`]).
+fn rideau_body(pid: u32, name: &str) -> String {
+    format!(
+        r#"// généré par glauncher — le film n'apparaît qu'une fois ouvert (ne pas éditer)
+const PID = {pid};
+const NOM = "{name}";
+const DELAI = {delai};
+
+function cible(w) {{
+    return w && w.deleted !== true && Number(w.pid) === PID;
+}}
+
+function cacher(w) {{
+    if (cible(w) && !w.keepBelow) w.keepBelow = true;
+}}
+
+function liste() {{
+    return workspace.windowList ? workspace.windowList() : workspace.clientList();
+}}
+
+function finir() {{
+    callDBus("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting",
+             "unloadScript", NOM);
+}}
+
+function reveler() {{
+    const l = liste();
+    for (let i = 0; i < l.length; i++) {{
+        const w = l[i];
+        if (!cible(w)) continue;
+        w.keepBelow = false;
+        workspace.activeWindow = w;
+        console.info("glauncher : film révélé");
+    }}
+    finir();
+}}
+
+const l = liste();
+for (let i = 0; i < l.length; i++) cacher(l[i]);
+const added = workspace.windowAdded ? workspace.windowAdded : workspace.clientAdded;
+if (added && added.connect) added.connect(cacher);
+
+// révélation après l'animation d'ouverture de KWin
+const t = new QTimer();
+t.interval = DELAI;
+t.timeout.connect(function () {{ t.stop(); reveler(); }});
+t.start();
+// garde-fou : si la fenêtre n'est jamais arrivée, le script part quand même
+const garde = new QTimer();
+garde.interval = DELAI + 4000;
+garde.timeout.connect(function () {{ garde.stop(); finir(); }});
+garde.start();
+"#,
+        delai = RIDEAU_DELAI_MS
+    )
+}
+
 /// Écrit et lance le script pour ces PID.
 fn apply(cache: &Path, pids: &[u32]) -> Result<(), String> {
     std::fs::create_dir_all(cache).map_err(|err| format!("{} : {err}", cache.display()))?;
@@ -690,6 +811,20 @@ fn join(pids: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Le rideau du film : `keepBelow` sur le PID de `mpv`, révélation après
+    /// le délai, et déchargement du script (aucun script oublié dans KWin).
+    #[test]
+    fn rideau_du_film() {
+        let body = rideau_body(4242, "glauncher-film-1-1");
+        assert!(body.contains("const PID = 4242;"));
+        assert!(body.contains("w.keepBelow = true"), "rangé sous l'écran noir");
+        assert!(body.contains("w.keepBelow = false"), "puis révélé");
+        assert!(body.contains("workspace.activeWindow = w"));
+        assert!(body.contains("unloadScript"), "le script se décharge");
+        assert!(body.contains(&format!("DELAI = {RIDEAU_DELAI_MS}")));
+        assert!(body.contains("windowAdded"), "fenêtre arrivée après le script");
+    }
 
     #[test]
     fn script_liste_les_pid() {

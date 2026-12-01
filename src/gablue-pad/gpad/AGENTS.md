@@ -175,8 +175,10 @@ OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS RE
                         — IMAGE —  FORMAT PHOTO · QUALITE PHOTO
 
 CONSOLE (GablueGaming)
-FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active)
-BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU   (seulement jeu ET app ouverts)
+FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
+                                        c'est un LANCEUR de jeux : glauncher, ES-DE)
+BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU   (dès qu'une app compagne est
+                                                    ouverte : jeu ET app, ou app seule)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
 MODE SOURIS · CLAVIER VIRTUEL
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
@@ -710,7 +712,16 @@ fenêtre, et sans fenêtre active l'accueil n'a plus de ligne sans cible.
   le **titre de page** sous l'en-tête.
 
 Bouger dans la liste (ou changer de page) **désarme** : on ne ferme jamais par
-inadvertance après avoir navigué. Le panneau ne se ferme pas après le kill.
+inadvertance après avoir navigué. **Le panneau se retire après le kill**
+(demandé le 01/12/2026) : la cible n'existe plus, il n'a rien à montrer — et
+un échec du kill (PID inconnu, `EPERM`) le laisse ouvert pour lire le statut.
+
+**Un lanceur de jeux n'est pas une cible** : quand la fenêtre active est
+`glauncher` ou ES-DE (`fenetre_lanceur`, mêmes motifs que la page APPLIS), la
+ligne de fermeture de l'accueil console **disparaît** — `FERMER L'APPLICATION`
+y annonçait qu'on allait fermer notre propre bibliothèque (constaté le
+01/12/2026). Au bureau, la page FENETRE garde son `FERMER` : c'est un choix
+explicite.
 
 **L'arbre, pas le seul pid** (`descendants()` lit en profondeur les
 `children` de **tous les threads** de chaque processus, `/proc/<pid>/task/*/children`) :
@@ -872,10 +883,12 @@ démo, R2 → `CYCLE 1 ok=true`.
 
 **La ligne `BASCULER` (console) nomme sa cible** : `BASCULER SUR L'APPLICATION`
 quand le jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus
-(demandé le 29/11/2026). Elle n'existe que si **jeu ET app** sont ouverts (sans
-jeu, l'action n'a pas de cible ; le geste reste le combo L2/R2). À 27
-caractères elle ne tient pas à l'échelle 3 (18 au plus) : la ligne descend à
-l'échelle 2 plutôt que d'être tronquée.
+(demandé le 29/11/2026). Elle existe dès qu'une **app compagne** est ouverte :
+jeu + app (bascule dans les deux sens), ou **app seule** — sans jeu la seule
+cible est l'app, et le libellé ne promet jamais un jeu absent
+(`libelle_bascule_pour`, 01/12/2026). À 27 caractères elle ne tient pas à
+l'échelle 3 (18 au plus) : la ligne descend à l'échelle 2 plutôt que d'être
+tronquée.
 
 **VRR coupé pendant l'overlay** (25/11/2026) : sous Adaptive Sync le panneau
 scintille (signalé). À l'ouverture, `suspendre_vrr` lit `vrr.sh get` et, si le
@@ -1137,6 +1150,19 @@ ouvertures/fermetures d'affilée le montrent chaque fois en place à 2081
 panneau était à 87 % de sa course à 90 ms alors qu'il n'était qu'à moitié opaque
 — on ne voyait que la fin du mouvement, d'où « il apparaît sur place » (constaté
 le 18/11/2026, après une première version qui fondait pendant le glissement).
+
+**KWin n'anime plus la surface** (01/12/2026) : la portée layer-shell vaut
+`utility`, plus `gpad`. KWin traduit la portée en **type de fenêtre**
+(`scopeToType`, `layershellv1window.cpp` : nom inconnu → `WindowType::Normal`),
+et ses effets d'apparition ne prennent que certaines catégories — `scale`
+(échelle 0,8 + opacité 0, 200 ms) et `fade` animent `normalWindow || dialog`,
+`fadingpopups` les popups/OSD/splash/barres. Le panneau, « normal », recevait
+donc **zoom + fondu de KWin par-dessus notre glissement** à chaque ouverture
+(constaté : « ça zoome au lieu de glisser »). `utility` n'est animé par aucun
+des trois. L'empilement ne bouge pas : `LayerShellV1Window::belongsToLayer`
+suit la **couche du protocole** (overlay), jamais le type de fenêtre. À
+revérifier après une montée de version de KWin (les listes d'effets peuvent
+changer).
 
 `appliquer_opacite()` s'applique donc **au panneau aussi** : la garde
 `if !self.side` qui l'en excluait datait du temps où il ne fondait pas (le fondu

@@ -332,7 +332,12 @@ même launcher).
 - **Vignettes** (`src/gallery.rs`) : fabriquées sur un fil de fond, une par une
   (`gallery::spawn`), pas sur le fil de l'interface — iced décode en plus sur un
   seul thread, et une capture 4K pèse 5 à 15 Mo. Réduction à 320 px en JPEG
-  qualité 80 ; pour une vidéo, `ffmpeg` extrait une image à 0,5 s (déjà présent
+  qualité 80 **d'après le contenu** (`ImageReader::with_guessed_format`) : le
+  format se devine aux octets, jamais au suffixe — `gpad-shot` écrit du JPEG
+  dans un fichier nommé `screenshot_*.png` (défaut `shot_format = jpeg`), et
+  `image::open` refusait alors de décoder : tuile noire dans la galerie
+  (constaté le 01/12/2026, test `vignette_d_un_jpeg_nomme_png`) ; pour une
+  vidéo, `ffmpeg` extrait une image à 0,5 s (déjà présent
   pour le son de capture). Cache `<cache>/gallery/<hash>.jpg`, clé = chemin +
   mtime (un fichier remplacé est refait). **À la demande** : seules les
   vignettes de la fenêtre visible (+ un rang de marge) sont demandées
@@ -395,9 +400,18 @@ même launcher).
   entière pour la voir — jugé trop long (23/11). Gauche/droite passe à la capture
   précédente/suivante. Une vidéo → **voile noir séparé** (`video_veil`, sans
   l'« hyperespace » des étoiles qu'on voyait filer ~1 s), `mpv` lancé tout de
-  suite, et le voile ne se lève que 400 ms après (`video_lift_at`) : il couvre
-  l'animation d'ouverture de la fenêtre de mpv, qui sinon « venait de bas à
-  droite » (constaté le 23/11).
+  suite, et le voile ne se lève que 400 ms après (`video_lift_at`). Le voile
+  seul ne suffisait pas : la fenêtre de `mpv` passe **au-dessus** de celle du
+  launcher, et KWin anime l'apparition de toute fenêtre normale (effet `scale`,
+  échelle 0,8 + fondu) — le film « arrivait en zoomant » par-dessus le noir
+  (constaté le 23/11, encore le 01/12/2026). `kwin::rideau_lecteur` charge donc
+  un petit script qui pose `keepBelow` sur la fenêtre de `mpv` (couche du
+  dessous, l'écran noir du launcher la couvre, animation comprise), puis la
+  révèle à 400 ms (`keepBelow = false` + fenêtre active) : basculement de
+  couche, aucun effet. Le script se décharge lui-même (`callDBus`
+  `unloadScript`) et n'est posé que si le launcher est **plein écran** — en
+  fenêtre, le voile ne couvrirait rien. Sans KWin joignable, comportement
+  d'avant.
 - **Lecture vidéo** (`src/play.rs`) : `mpv --no-config --fullscreen --osc=no`
   avec une socket IPC. La **musique de fond s'efface au lancement du film**
   (`music.fade_out()` en même temps que le voile, `resume()` à la fin, à la
@@ -920,8 +934,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `mpv` est exclu par son **PID**, jamais par son nom ; sous PipeWire ce PID
   se lit sur le **client** (`pactl list clients`, le flux `mpv` ne publie pas
   `application.process.id` — constaté le 22/11, sans quoi la musique se taisait
-  toute seule). Contrôle toutes les 2 s (`AUDIO_CHECK`), `LC_ALL=C` pour
-  `pactl`, `GLAUNCHER_MUSIC_DEBUG=1` trace `veut`/`bloque`.
+  toute seule). Contrôle toutes les 2 s (`AUDIO_CHECK`), **et tout de suite à
+  chaque changement de focus** (`Music::check` sur `Message::Active`, 01/12/2026) :
+  une fenêtre qui passe devant (YouTube, Gablue TV, jeu) ne laissait sinon
+  jusqu'à 2 s de musique par-dessus son début, plus la rampe de sortie. Au
+  retour dans le launcher le contrôle repart aussi, donc la musique revient si
+  plus rien ne joue. `LC_ALL=C` pour `pactl`, `GLAUNCHER_MUSIC_DEBUG=1` trace
+  `veut`/`bloque`.
   **Boucle** : `--ab-loop-a=0.133 --ab-loop-b=115.289`, soit la première note →
   fin de la **48ᵉ mesure** (le morceau est calé sur 100 BPM, mesure de 2,4 s, et
   ses 48 mesures font 115,2 s) : intro jouée en entier au démarrage, puis chaque

@@ -724,8 +724,19 @@ pub fn miniature(item: &Item, cache: &Path) -> Option<Vec<u8>> {
 }
 
 /// Capture d'écran : décodage complet puis réduction (JPEG qualité 80).
+///
+/// Le format se devine par les **octets**, jamais par l'extension : `gpad-shot`
+/// écrit du JPEG dans un fichier nommé `screenshot_*.png` (défaut
+/// `shot_format = jpeg`), et `image::open` — qui se fie au suffixe — refusait
+/// alors de le décoder : la tuile restait noire (constaté le 01/12/2026).
 fn reduire(source: &Path, cible: &Path) -> bool {
-    let Ok(image) = image::open(source) else {
+    let Ok(lecteur) = image::ImageReader::open(source) else {
+        return false;
+    };
+    let Ok(lecteur) = lecteur.with_guessed_format() else {
+        return false;
+    };
+    let Ok(image) = lecteur.decode() else {
         return false;
     };
     let largeur = image.width();
@@ -980,6 +991,26 @@ mod tests {
         v.extend_from_slice(texte.as_bytes());
         v.extend_from_slice(&[0xff, 0xda, 0x00, 0x02, 0xff, 0xd9]);
         v
+    }
+
+    /// Une capture de `gpad-shot` est un **JPEG dans un fichier `.png`**
+    /// (défaut `shot_format = jpeg`) : la vignette doit se faire d'après le
+    /// contenu, sinon la tuile reste noire (vécu le 01/12/2026).
+    #[test]
+    fn vignette_d_un_jpeg_nomme_png() {
+        let dir = bac("thumb-jpeg-png");
+        let source = dir.join("screenshot_20261201_120000.png");
+        let pixels = image::RgbImage::from_pixel(64, 36, image::Rgb([200, 40, 40]));
+        let fichier = std::io::BufWriter::new(std::fs::File::create(&source).unwrap());
+        let encodeur = image::codecs::jpeg::JpegEncoder::new_with_quality(fichier, 85);
+        pixels.write_with_encoder(encodeur).unwrap();
+        let cible = dir.join("vignette.jpg");
+        assert!(
+            reduire(&source, &cible),
+            "le contenu fait foi, jamais le suffixe"
+        );
+        let relue = image::open(&cible).unwrap();
+        assert!(relue.width() <= THUMB_WIDTH && relue.width() > 0);
     }
 
     #[test]

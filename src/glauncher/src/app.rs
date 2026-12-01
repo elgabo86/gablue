@@ -35,6 +35,7 @@ use crate::folders;
 use crate::gallery;
 use crate::gamepad::{PadButton, PadEvent, PadKind};
 use crate::index::{Index, Refresh};
+use crate::kwin;
 use crate::launch;
 use crate::library::{self, ArtworkCache, Game, Kind};
 use crate::marquee;
@@ -2695,6 +2696,15 @@ impl App {
                     self.back_press = None;
                     self.quit_hint = false;
                 }
+                // une autre fenêtre passe devant (YouTube, Gablue TV, jeu) : le
+                // contrôle « un autre flux audio ? » est relancé TOUT DE SUITE
+                // au lieu d'attendre son tour (2 s de musique par-dessus le
+                // début d'une vidéo, constaté le 01/12/2026) — au retour dans
+                // le launcher, il est relancé aussi, et la musique reprend si
+                // plus rien ne joue
+                if let Some(music) = &self.music {
+                    music.check();
+                }
                 Task::none()
             }
             Message::Resized(size) => {
@@ -5263,6 +5273,12 @@ impl App {
                         "glauncher : lecture de {nom} demandée en {} ms",
                         started.elapsed().as_millis()
                     );
+                    // le film est rangé sous l'écran noir le temps que KWin
+                    // finisse d'animer son ouverture — seulement quand le
+                    // launcher est plein écran, sinon le voile ne couvre rien
+                    if self.fullscreen {
+                        kwin::rideau_lecteur(&self.config.cache_dir(), lecteur.pid());
+                    }
                     self.lecteur = Some(lecteur);
                     self.video_lift_at = Some(now + Duration::from_millis(400));
                     self.status = Some((format!("lecture : {nom}"), false));

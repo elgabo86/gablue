@@ -877,7 +877,13 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     // gardent leur place sous lui ; aucune ligne `BASCULER`, quel que soit
     // l'état des fenêtres.
     let mut items = if dispo.console {
-        let mut v = vec![Entree::Action(libelle_fermer(dispo.fenetre_jeu))];
+        let mut v = Vec::new();
+        // jamais de fermeture quand la fenêtre active est un lanceur de jeux :
+        // ce n'est pas une cible de partie, et `FERMER L'APPLICATION` y
+        // annonçait qu'on allait fermer la bibliothèque (vécu 01/12/2026)
+        if !dispo.fenetre_lanceur {
+            v.push(Entree::Action(libelle_fermer(dispo.fenetre_jeu)));
+        }
         if dispo.bascule {
             v.push(Entree::Basculer);
         }
@@ -931,6 +937,19 @@ fn lanceur_de_jeu(nom: &str) -> bool {
     matches!(nom, "GLAUNCHER" | "EMULATIONSTATION")
 }
 
+/// La fenêtre active est-elle un **lanceur de jeux** (glauncher, ES-DE) ?
+/// Mêmes motifs que la page APPLIS (`motifs_appli`), sur la classe et le nom
+/// `.desktop` seulement : un titre de jeu peut contenir n'importe quoi.
+fn fenetre_lanceur(class: &str, desktop: &str) -> bool {
+    let class = class.to_lowercase();
+    let desktop = desktop.to_lowercase();
+    ["GLAUNCHER", "EMULATIONSTATION"].iter().any(|nom| {
+        motifs_appli(nom)
+            .iter()
+            .any(|m| class.contains(m) || desktop.contains(m))
+    })
+}
+
 /// Insère ou retire les **lanceurs de jeux** de la liste des applis selon
 /// qu'un jeu tourne. Renvoie `true` si la liste a changé.
 ///
@@ -973,6 +992,13 @@ fn libelle_bascule(sur_app: bool) -> &'static str {
     } else {
         "BASCULER SUR L'APPLICATION"
     }
+}
+
+/// Libellé de la ligne `BASCULER` du panneau : sans jeu publié, la seule
+/// cible est l'application compagne — promettre « le jeu » serait faux
+/// (ligne proposée sans jeu depuis le 01/12/2026).
+fn libelle_bascule_pour(sur_app: bool, jeu: bool) -> &'static str {
+    libelle_bascule(sur_app && jeu)
 }
 
 /// Menu système (Home maintenu, `--console`) : la veille d'abord — c'est la
@@ -1072,6 +1098,10 @@ struct Dispo {
     /// la fenêtre active **est un jeu** (publication du lanceur) : la ligne
     /// `FERMER` de l'accueil console dit alors ce qu'elle ferme
     fenetre_jeu: bool,
+    /// la fenêtre active est un **lanceur de jeux** (glauncher, ES-DE) : notre
+    /// propre bibliothèque, pas une cible — l'accueil console ne propose pas
+    /// de la fermer (constaté le 01/12/2026)
+    fenetre_lanceur: bool,
     /// session console (`GablueGaming`, KWin nu) : le menu propose de revenir
     /// au bureau au lieu d'y passer, et la page FENETRE n'offre pas la bascule
     /// de plein écran (tout y est plein écran)
@@ -3461,12 +3491,15 @@ impl App {
     /// émulateur lancé par ES-DE (enfant du frontend), sous-processus d'une
     /// AppImage, WebEngine d'une appli flatpak — reparentés à systemd, ils
     /// continuent de tourner sans fenêtre.
-    fn fermer_fenetre(&mut self) {
+    ///
+    /// Rend `true` si le kill a été envoyé : l'appelant retire alors le
+    /// panneau, sa cible n'existant plus (demandé le 01/12/2026).
+    fn fermer_fenetre(&mut self) -> bool {
         let pid = self.win.pid;
         self.arme = None;
         if pid <= 1 {
             self.status = "FERMER: PID INCONNU".to_string();
-            return;
+            return false;
         }
         let enfants = descendants(pid);
         // Enfants d'abord : tuer le parent en premier les orphelinerait
@@ -3488,6 +3521,7 @@ impl App {
             format!("FERMER: ECHEC ({})", std::io::Error::last_os_error())
         };
         println!("KILL {pid} enfants={tues} rc={rc}");
+        rc == 0
     }
 
     /// Volume du sink par défaut, appliqué en direct (5 % par cran).
@@ -3933,8 +3967,9 @@ impl App {
             replay: self.replay_active,
             jeu: self.son_jeu.is_some(),
             app: self.son_app.is_some(),
-            bascule: self.bascule_jeu.is_some() && self.bascule_app.is_some(),
+            bascule: self.bascule_app.is_some(),
             fenetre_jeu: self.jeu.is_some(),
+            fenetre_lanceur: fenetre_lanceur(&self.win.class, &self.win.desktop),
             console: self.session_console,
         }
     }
@@ -3976,6 +4011,10 @@ impl App {
     /// ouverte mais muette a aussi une fenêtre, et on peut vouloir y
     /// retourner.
     fn refresh_bascule(&mut self) {
+        // lignes de l'accueil qui dépendent de ces deux fenêtres : si l'une
+        // apparaît ou disparaît panneau ouvert, la liste doit suivre (le
+        // sélecteur n'existe que tant que l'app tourne, 01/12/2026)
+        let avant = (self.bascule_jeu.is_some(), self.bascule_app.is_some());
         self.bascule_app = None;
         self.bascule_jeu = None;
         self.bascule_sur_app = false;
@@ -4044,6 +4083,12 @@ impl App {
             self.bascule_jeu.as_ref().map(|f| f.titre().to_string()),
             self.bascule_sur_app
         );
+        if avant != (self.bascule_jeu.is_some(), self.bascule_app.is_some()) {
+            // une app ouverte/fermée change la tête de l'accueil (et son
+            // libellé) : reconstruire, comme les volumes et le replay
+            self.maj_accueil();
+            self.dirty = true;
+        }
     }
 
     /// Passe du jeu à l'application compagne, ou l'inverse — **sans refermer
@@ -4522,7 +4567,12 @@ impl App {
                 },
                 "PLEIN ECRAN" => self.basculer_plein_ecran(),
                 "FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION" => {
-                    self.fermer_fenetre()
+                    // la cible n'existe plus : le panneau se retire au lieu de
+                    // rester par-dessus le bureau (demandé le 01/12/2026) ; un
+                    // échec du kill le laisse ouvert pour lire le statut
+                    if self.fermer_fenetre() {
+                        self.request_close();
+                    }
                 }
                 "TOUT FERMER" => {
                     // killthemall : jeux Windows/Wine/émulateurs de l'utilisateur.
@@ -4825,11 +4875,22 @@ impl App {
             return;
         };
         let surface = compositor.create_surface(&self.qh, ());
+        // Portée « utility », pas notre nom : KWin traduit la portée d'une
+        // surface layer-shell en **type de fenêtre** (`scopeToType`), et un nom
+        // inconnu donne `Normal`. Or les effets d'ouverture (`scale` : échelle
+        // 0.8 + fondu, `fade`) s'appliquent à toute fenêtre `normalWindow` ou
+        // `dialog` : à chaque ouverture KWin animait donc le panneau par-dessus
+        // notre glissement (constaté : « zoom/fondu » au lieu de la glissade
+        // depuis la droite, 01/12/2026). `utility` n'est animé par aucun des
+        // trois effets d'apparition (`scale`, `fade`, `fadingpopups` : ce
+        // dernier ne prend que popups/OSD/splash/barres).
+        // L'empilement n'est PAS touché : `LayerShellV1Window::belongsToLayer`
+        // suit la couche du protocole (overlay), jamais le type de fenêtre.
         let layer = layer_shell.get_layer_surface(
             &surface,
             sortie,
             zwlr_layer_shell_v1::Layer::Overlay,
-            "gpad".to_string(),
+            "utility".to_string(),
             &self.qh,
             (),
         );
@@ -5734,7 +5795,10 @@ impl App {
                 // (demandé le 29/11/2026) — long, il descend d'un cran plutôt
                 // que d'être tronqué
                 Entree::Basculer => {
-                    let libelle = libelle_bascule(self.bascule_sur_app);
+                    // sans jeu, la seule cible est l'app compagne : le libellé
+                    // ne doit pas promettre un jeu absent (01/12/2026)
+                    let libelle =
+                        libelle_bascule_pour(self.bascule_sur_app, self.bascule_jeu.is_some());
                     let dispo = inner - 36;
                     let echelle = if cv.largeur(libelle, 3) > dispo { 2 } else { 3 };
                     cv.text_fit(px0 + pad + 36, y, libelle, echelle, color, dispo);
@@ -9956,6 +10020,19 @@ mod tests {
         assert!(!lanceur_de_jeu("JELLYFIN"));
     }
 
+    /// La fenêtre active est-elle un lanceur ? Classe et nom `.desktop`
+    /// seulement : un titre de jeu ne décide jamais (01/12/2026).
+    #[test]
+    fn fenetre_active_lanceur() {
+        assert!(fenetre_lanceur("glauncher", "glauncher"));
+        assert!(fenetre_lanceur("esde", "esde"));
+        assert!(fenetre_lanceur("org.kde.es-de", ""));
+        assert!(!fenetre_lanceur("gwine", "gwine"));
+        assert!(!fenetre_lanceur("rocks.shy.VacuumTube", ""));
+        // un titre qui parle d'ES-DE ne suffit pas : seule la classe compte
+        assert!(!fenetre_lanceur("steam_proton", "steam"));
+    }
+
     /// Présence conditionnelle sur l'accueil : bascule seulement avec une app
     /// compagne, `SAUVER REPLAY` seulement avec le buffer, les volumes du jeu
     /// et de l'app seulement avec leur flux. `FERMER` et `PLEIN ECRAN` ne sont
@@ -10000,6 +10077,41 @@ mod tests {
         });
         assert!(!bureau_bascule.contains(&Entree::Basculer));
         assert_eq!(bureau_bascule.len(), bureau.len());
+
+        // CONSOLE, app compagne SANS jeu : la ligne existe quand même, et son
+        // libellé nomme l'application (demandé le 01/12/2026)
+        let console_app = accueil_items(Dispo {
+            console: true,
+            app: true,
+            bascule: true,
+            ..Dispo::default()
+        });
+        assert!(console_app.contains(&Entree::Basculer));
+        assert_eq!(
+            libelle_bascule_pour(false, false),
+            "BASCULER SUR L'APPLICATION"
+        );
+        // app devant, sans jeu : la cible reste l'application, jamais un jeu
+        assert_eq!(
+            libelle_bascule_pour(true, false),
+            "BASCULER SUR L'APPLICATION"
+        );
+        // jeu + app, app devant : on retourne au jeu
+        assert_eq!(libelle_bascule_pour(true, true), "BASCULER SUR LE JEU");
+
+        // fenêtre active = un LANCEUR de jeux (glauncher, ES-DE) : notre propre
+        // bibliothèque, l'accueil console ne propose pas de la fermer
+        let console_lanceur = accueil_items(Dispo {
+            console: true,
+            fenetre_lanceur: true,
+            ..Dispo::default()
+        });
+        assert!(!console_lanceur.iter().any(|e| matches!(
+            e,
+            Entree::Action("FERMER") | Entree::Action("FERMER LE JEU")
+                | Entree::Action("FERMER L'APPLICATION")
+        )));
+        assert_eq!(console_lanceur.first(), Some(&Entree::Volume));
 
         assert!(!bureau.contains(&Entree::Action("SAUVER REPLAY")));
         assert!(!bureau.contains(&Entree::VolumeJeu));
@@ -10117,6 +10229,7 @@ mod tests {
             app: false,
             bascule: false,
             fenetre_jeu: false,
+            fenetre_lanceur: false,
             console: true,
         };
         let menu = liste_accueil(true, true, false, dispo_console);

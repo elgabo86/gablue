@@ -299,12 +299,13 @@ que tant qu'une app est ouverte.
 **La bascule ne ferme plus le panneau** (29/11/2026) : L2/R2 comme la ligne
 laissent l'overlay ouvert, on enchaîne jeu ⇄ app sans repayer un Home. Le
 libellé de la ligne nomme sa **cible** — `BASCULER SUR L'APPLICATION` quand le
-jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus — et la ligne
-n'existe que si **jeu ET app** tournent (sans jeu, l'action n'a pas de cible :
-c'est le combo L2/R2 qui va et vient avec glauncher). Elle descend à l'échelle 2
-(27 caractères ne tiennent pas à 3). **Sans jeu et avec une app**, L2/R2 dans
-le panneau active l'app (panneau ouvert) — il ne faisait rien auparavant,
-`basculer` exigeant un jeu (signalé le 29/11/2026).
+jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus. Elle existe dès
+qu'une **app compagne** est ouverte : jeu ET app, ou **app seule** (sans jeu la
+seule cible est l'app, et le libellé ne promet jamais un jeu absent —
+`libelle_bascule_pour`, 01/12/2026). Elle descend à l'échelle 2 (27 caractères
+ne tiennent pas à 3). **Sans jeu et avec une app**, L2/R2 dans le panneau
+active l'app (panneau ouvert) — il ne faisait rien auparavant, `basculer`
+exigeant un jeu (signalé le 29/11/2026).
 
 **Home+L2 / Home+R2 hors panneau** (déclencheur → `bascule <sens>` sur l'IPC du
 résident) : même bascule sans ouvrir le menu — R2 vers l'app, L2 vers le jeu.
@@ -322,8 +323,10 @@ les fenêtres au lieu de passer à l'app.
 **Bascule : mode jeu uniquement** : quand un jeu tourne **et** qu'une app
 compagne est ouverte, `BASCULER` suit `FERMER LE JEU` (le libellé de fermeture
 dit sa cible depuis le 29/11/2026 : `FERMER LE JEU` si la fenêtre active est un
-jeu publié, `FERMER L'APPLICATION` sinon) et précède les volumes en
-**console** (25/11/2026). Au **bureau la ligne n'existe pas** (retirée le
+jeu publié, `FERMER L'APPLICATION` sinon — et **aucune ligne de fermeture** si
+la fenêtre active est un lanceur de jeux, glauncher ou ES-DE : fermer notre
+propre bibliothèque n'est pas une action de partie, 01/12/2026) et précède les
+volumes en **console** (25/11/2026). Au **bureau la ligne n'existe pas** (retirée le
 27/11/2026, déjà demandé — elle revenait dès qu'une app compagne tournait) :
 KWin fait Alt-Tab, et le geste reste accessible sans panneau par Home+L2/R2 —
 il n'y a plus de pages `JEU` / `FENETRES` : la ligne vit dans
