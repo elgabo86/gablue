@@ -1335,6 +1335,15 @@ fn visuel_apercu(chemin: &Path) -> Option<image::Handle> {
     std::fs::read(chemin).ok().map(image::Handle::from_bytes)
 }
 
+/// Couche qu'on quitte en fondu (`sortie_fade` puis retrait au sommet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sortie {
+    /// Retour à la grille de la galerie.
+    Apercu,
+    /// Retour à la liste des jeux.
+    Galerie,
+}
+
 /// Page « Réglages » du launcher (hors jeu) : la liste des dossiers de jeux.
 ///
 /// Le retrait est **armé** avant d'agir : retirer `~/Games` de la liste n'est
@@ -1547,6 +1556,14 @@ pub struct App {
     /// Signature des couches visibles au message précédent : tout changement
     /// (ouverture, remplacement, fermeture) relance `overlay_fade`.
     overlay_vu: u64,
+    /// Fondu de **sortie** (0 → 1 en 0,18 s) : le voile noir monte sur la
+    /// couche qu'on quitte, et la fermeture a lieu au sommet. Sans lui, sortir
+    /// de la galerie ou d'un aperçu basculait d'un coup (constaté le
+    /// 01/12/2026) ; monter le voile sur la liste déjà affichée ferait un
+    /// clignotement noir, d'où la fermeture différée.
+    sortie_fade: f32,
+    /// Ce qu'il faut retirer quand le voile de sortie est opaque.
+    sortie: Option<Sortie>,
     glyphs: Glyphs,
     window: Option<window::Id>,
     fullscreen: bool,
@@ -1863,6 +1880,8 @@ impl App {
             quit_hint: false,
             overlay_fade: 0.0,
             overlay_vu: 0,
+            sortie_fade: 0.0,
+            sortie: None,
             glyphs: Glyphs::for_kind(PadKind::Xbox),
             window: None,
             fullscreen,
@@ -2176,6 +2195,9 @@ impl App {
             || self.a_lancer_video.is_some()
             // fondu d'apparition des menus / galerie
             || self.overlay_fade > 0.001
+            // fondu de sortie (aperçu, galerie) : le voile monte tant qu'une
+            // fermeture attend son sommet
+            || self.sortie.is_some()
     }
 
     /// Téléchargements en cours (ou tout juste finis) : la roue de chargement
@@ -2696,6 +2718,12 @@ impl App {
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
+        // une fermeture en fondu attend son sommet (0,18 s) : le reste des
+        // messages est ignoré, sinon un second appui ou un clic agirait sur
+        // une couche déjà en train de partir
+        if self.sortie.is_some() && !matches!(message, Message::Tick) {
+            return Task::none();
+        }
         match message {
             Message::Window(id) => {
                 self.window = Some(id);
@@ -3353,14 +3381,7 @@ impl App {
                 Task::none()
             }
             Message::GalleryClose => {
-                // une capture ou une vidéo a pu passer à la corbeille : le
-                // bouton « Galerie » de la page doit suivre
-                self.rafraichir_comptes_galerie(true);
-                self.galerie = None;
-                self.apercu = None;
-                self.video_veil = 0.0;
-                self.video_veil_target = 0.0;
-                self.video_lift_at = None;
+                self.demander_sortie(Sortie::Galerie);
                 Task::none()
             }
             Message::GalleryNav(delta) => {
@@ -3600,7 +3621,7 @@ impl App {
                 Task::none()
             }
             Message::ApercuClose => {
-                self.apercu = None;
+                self.demander_sortie(Sortie::Apercu);
                 Task::none()
             }
             Message::ApercuCopy => {
@@ -5145,6 +5166,47 @@ impl App {
     }
 
     /// Une image d'animation : fondu au noir et défilement vers la sélection.
+    /// Demande la fermeture d'une couche en fondu : le voile noir monte sur ce
+    /// qu'on quitte (0,18 s) et la couche est retirée **au sommet** (`tick`).
+    /// Une couche déjà absente ne fait rien ; une demande pendant le fondu est
+    /// ignorée (on ne relance pas le voile).
+    fn demander_sortie(&mut self, cible: Sortie) {
+        let present = match cible {
+            Sortie::Apercu => self.apercu.is_some(),
+            Sortie::Galerie => self.galerie.is_some(),
+        };
+        if !present || self.sortie.is_some() {
+            return;
+        }
+        self.sortie = Some(cible);
+        self.sortie_fade = 0.0;
+    }
+
+    /// Retrait effectif de la couche, une fois le voile de sortie opaque.
+    fn fermer_sortie(&mut self) {
+        let Some(cible) = self.sortie.take() else {
+            return;
+        };
+        match cible {
+            Sortie::Apercu => self.apercu = None,
+            Sortie::Galerie => {
+                // une capture ou une vidéo a pu passer à la corbeille : le
+                // bouton « Galerie » de la page doit suivre
+                self.rafraichir_comptes_galerie(true);
+                self.galerie = None;
+                self.apercu = None;
+                self.video_veil = 0.0;
+                self.video_veil_target = 0.0;
+                self.video_lift_at = None;
+            }
+        }
+        // le voile s'efface AVEC la couche : la liste n'apparaît jamais sous
+        // un écran noir resté affiché une image de plus
+        self.sortie_fade = 0.0;
+        self.overlay_fade = 0.0;
+        self.overlay_vu = self.overlay_signature();
+    }
+
     fn tick(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         let now = std::time::Instant::now();
@@ -5357,6 +5419,15 @@ impl App {
         // menus et entrée en galerie : voile noir qui se dissipe (0,18 s)
         if self.overlay_fade > 0.0 {
             self.overlay_fade = (self.overlay_fade - dt / FONDU_MENUS).max(0.0);
+        }
+        // sortie d'une couche (aperçu, galerie) : le voile MONTE sur ce qu'on
+        // quitte, et la couche part au sommet — le retour à la liste est ainsi
+        // fondu, jamais coupé (demandé le 01/12/2026)
+        if self.sortie.is_some() {
+            self.sortie_fade = (self.sortie_fade + dt / FONDU_MENUS).min(1.0);
+            if self.sortie_fade >= 1.0 {
+                self.fermer_sortie();
+            }
         }
 
         // Bascule de liste : montée vers le fond, échange au sommet, descente.
@@ -7513,7 +7584,9 @@ impl App {
             .height(Fill)
             .style(move |_| container::Style {
                 background: Some(Background::Color(Color {
-                    a: self.overlay_fade,
+                    // sortie : le même voile, mais qui MONTE au lieu de se
+                    // dissiper (une seule couche, donc aucun clignotement)
+                    a: self.overlay_fade.max(self.sortie_fade),
                     ..Color::BLACK
                 })),
                 ..container::Style::default()

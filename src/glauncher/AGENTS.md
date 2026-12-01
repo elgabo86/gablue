@@ -1074,8 +1074,19 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   pas d'opacité de sous-arbre : ce voile est le seul fondu global possible
   sans repeindre chaque couleur de panneau. Il existe **toujours** dans la
   pile (opacité nulle au repos), comme le voile de lancement. L'aperçu d'une
-  photo et le panneau d'effacement en sont exclus : ils ont leur propre
-  transition et un noir plein écran clignoterait pour rien.
+  photo et le panneau d'effacement en sont exclus à l'**entrée** : ils ont
+  leur propre transition et un noir plein écran clignoterait pour rien.
+- **Sortie de la galerie et de l'aperçu : fondu aussi** (demandé le
+  01/12/2026 — sans lui, Rond basculait d'un coup sur la grille ou la liste).
+  Même voile, sens inverse : `sortie_fade` monte de 0 à 1 en 0,18 s **sur la
+  couche qu'on quitte**, et la fermeture n'a lieu qu'au **sommet**
+  (`demander_sortie` / `fermer_sortie` : `Message::ApercuClose` et
+  `Message::GalleryClose` ne retirent plus rien tout de suite). Lever le voile
+  sur la couche déjà retirée aurait noirci la liste une image de plus. Au
+  sommet, `sortie_fade` **et** `overlay_fade` repassent à 0 avec le retrait,
+  donc la scène d'arrivée n'est jamais vue à travers un reste de noir.
+  Pendant les 0,18 s, tous les autres messages sont ignorés sauf `Tick` (un
+  second appui ne peut pas agir sur une couche en partance).
 - **Visuels arrivés en retard sur une page ouverte** (héros, logo, cover) : un
   compteur par visuel (`page_hero`, `page_logo`, `page_cover`, 0,30 s —
   `PAGE_ASSET_SECONDS`), remis à 1 à l'ouverture si l'image est déjà là
