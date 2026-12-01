@@ -1321,6 +1321,18 @@ struct Apercu {
     /// par le minuteur de la galerie (8 Hz) : à ce rythme il fallait une
     /// seconde entière pour la voir — « trop long » (constaté le 23/11).
     entree: f32,
+    /// Image de l'aperçu, chargée **par son contenu**. `Handle::from_path`
+    /// passe par `image::open`, qui se fie au suffixe : le JPEG que
+    /// `gpad-shot` écrit dans `screenshot_*.png` n'était pas décodé et
+    /// l'aperçu restait tout noir (constaté le 01/12/2026). `None` = capture
+    /// illisible, le pied de page le dit.
+    visuel: Option<image::Handle>,
+}
+
+/// Charge une image d'aperçu sans jamais regarder son extension : les octets
+/// partent à iced, qui les décode par `image::load_from_memory` (contenu).
+fn visuel_apercu(chemin: &Path) -> Option<image::Handle> {
+    std::fs::read(chemin).ok().map(image::Handle::from_bytes)
 }
 
 /// Page « Réglages » du launcher (hors jeu) : la liste des dossiers de jeux.
@@ -3405,14 +3417,23 @@ impl App {
                     gallery::Genre::Image => {
                         // l'image est là TOUT DE SUITE ; seule une petite
                         // mise à l'échelle (60 Hz) accompagne l'ouverture
+                        let visuel = visuel_apercu(&item.path);
+                        // un message de la liste (corbeille, tri…) n'a rien à
+                        // faire sur une image plein écran : la ligne de statut
+                        // de l'aperçu ne parle que de l'image ouverte
+                        self.status = if visuel.is_some() {
+                            None
+                        } else {
+                            Some((
+                                format!("capture illisible : {}", item.path.display()),
+                                true,
+                            ))
+                        };
                         self.apercu = Some(Apercu {
                             index,
                             entree: 1.0,
+                            visuel,
                         });
-                        // un message de la liste (corbeille, tri…) n'a rien à
-                        // faire sur une image plein écran : la ligne de statut
-                        // de l'aperçu ne parle que du geste qu'on y fait
-                        self.status = None;
                         Task::none()
                     }
                     gallery::Genre::Video => {
@@ -3565,8 +3586,17 @@ impl App {
                 // l'image suivante arrive tout de suite, avec sa propre
                 // petite entrée (on ne refait pas le fondu complet)
                 apercu.entree = 1.0;
+                // relue par son contenu, comme à l'ouverture
+                let suivant = galerie.items.get(apercu.index);
+                apercu.visuel = suivant.and_then(|item| visuel_apercu(&item.path));
                 // le statut portait sur l'image précédente
-                self.status = None;
+                self.status = match suivant {
+                    Some(item) if apercu.visuel.is_none() => Some((
+                        format!("capture illisible : {}", item.path.display()),
+                        true,
+                    )),
+                    _ => None,
+                };
                 Task::none()
             }
             Message::ApercuClose => {
@@ -9674,14 +9704,20 @@ impl App {
         };
         // l'image PLEINE (pas la vignette) : c'est une capture, on la regarde
         // l'image arrive pleine, elle ne « monte » pas en fondu : une entrée
-        // de 0,16 s (légère mise à l'échelle) suffit à faire une transition
-        let image: Element<'_, Message> = image(image::Handle::from_path(&item.path))
-            .width(Fill)
-            .height(Fill)
-            .content_fit(ContentFit::Contain)
-            .opacity(1.0 - 0.30 * apercu.entree)
-            .into();
-        let image: Element<'_, Message> = Pose::new(image)
+        // de 0,16 s (légère mise à l'échelle) suffit à faire une transition.
+        // Le handle vient de `Apercu.visuel` (octets, décodage par contenu) :
+        // `Handle::from_path` décodait avec `image::open`, qui se fie au
+        // suffixe et laissait donc l'écran noir sur le JPEG de `gpad-shot`.
+        let visuel: Element<'_, Message> = match apercu.visuel.as_ref() {
+            Some(handle) => image(handle)
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Contain)
+                .opacity(1.0 - 0.30 * apercu.entree)
+                .into(),
+            None => Row::new().into(),
+        };
+        let image: Element<'_, Message> = Pose::new(visuel)
             .scale(1.0 + 0.03 * apercu.entree)
             .into();
         let mut glyphes: Vec<(&image::Handle, &'static str)> =

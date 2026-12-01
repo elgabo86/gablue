@@ -406,7 +406,14 @@ même launcher).
   une entrée de 0,16 s (opacité 0,70 → 1 et échelle 1,03 → 1) l'accompagne,
   pilotée à **60 Hz** par `tick` (`Apercu.entree`, dans `animating`). Avant,
   elle suivait le minuteur de la galerie (8 Hz) : il fallait une seconde
-  entière pour la voir — jugé trop long (23/11). Gauche/droite passe à la capture
+  entière pour la voir — jugé trop long (23/11). **L'image de l'aperçu est
+  chargée par ses octets** (`Apercu.visuel` = `Handle::from_bytes`, iced
+  décode par `image::load_from_memory`) et **pas** par `Handle::from_path` :
+  celui-ci passe par `image::open`, qui se fie au suffixe et laissait un
+  **écran noir** sur le JPEG nommé `.png` de `gpad-shot` (constaté le
+  01/12/2026 ; la copie `-logo.png`, un vrai PNG, s'ouvrait bien — c'est ce
+  qui a mis sur la piste). Un handle impossible à lire affiche `capture
+  illisible` au pied de page. Gauche/droite passe à la capture
   précédente/suivante. Une vidéo → **voile noir séparé** (`video_veil`, sans
   l'« hyperespace » des étoiles qu'on voyait filer ~1 s), `mpv` lancé tout de
   suite, et le voile ne se lève que 400 ms après (`video_lift_at`). Le voile
