@@ -621,6 +621,20 @@ fn horodatage_maintenant() -> String {
     )
 }
 
+/// Décode une image **d'après ses octets**, jamais d'après son suffixe :
+/// `gpad-shot` écrit du JPEG dans `screenshot_*.png` (défaut
+/// `shot_format = jpeg`), et `image::open` refusait alors de la lire —
+/// vignettes noires puis « copie avec logo » muette (vécu le 01/12/2026).
+fn decoder(chemin: &Path) -> Result<image::RgbaImage, String> {
+    image::ImageReader::open(chemin)
+        .map_err(|erreur| erreur.to_string())?
+        .with_guessed_format()
+        .map_err(|erreur| erreur.to_string())?
+        .decode()
+        .map(|image| image.to_rgba8())
+        .map_err(|erreur| erreur.to_string())
+}
+
 /// Copie partageable d'une capture : le screenshot avec le **logo du jeu**
 /// incrusté en bas à droite (18 % de la largeur, marge de 2,5 %). L'original
 /// n'est jamais modifié. Le sidecar `.jeu` est recopié pour que la copie garde
@@ -637,12 +651,9 @@ pub fn copie_avec_logo(item: &Item) -> Result<PathBuf, String> {
             "aucun logo connu pour cette capture (prise hors jeu, ou visuel disparu)"
                 .to_string()
         })?;
-    let mut fond = image::open(&item.path)
-        .map_err(|erreur| format!("capture illisible : {erreur}"))?
-        .to_rgba8();
-    let marque = image::open(logo)
-        .map_err(|erreur| format!("logo illisible : {erreur}"))?
-        .to_rgba8();
+    let mut fond =
+        decoder(&item.path).map_err(|erreur| format!("capture illisible : {erreur}"))?;
+    let marque = decoder(logo).map_err(|erreur| format!("logo illisible : {erreur}"))?;
     let (largeur, hauteur) = fond.dimensions();
     if largeur == 0 || hauteur == 0 {
         return Err("capture vide".to_string());
@@ -1011,6 +1022,43 @@ mod tests {
         );
         let relue = image::open(&cible).unwrap();
         assert!(relue.width() <= THUMB_WIDTH && relue.width() > 0);
+    }
+
+    /// `Carré` dans l'aperçu : la capture est lue par son **contenu** (JPEG
+    /// dans un `.png`) et le logo du jeu est posé en bas à droite. Sans le
+    /// décodage par octets le geste ne faisait rien du tout (vécu 01/12/2026).
+    #[test]
+    fn copie_avec_logo_d_un_jpeg_nomme_png() {
+        let dir = bac("copie-logo");
+        let source = dir.join("screenshot_20261201_120000.png");
+        let pixels = image::RgbImage::from_pixel(400, 225, image::Rgb([20, 20, 20]));
+        let fichier = std::io::BufWriter::new(std::fs::File::create(&source).unwrap());
+        let encodeur = image::codecs::jpeg::JpegEncoder::new_with_quality(fichier, 85);
+        pixels.write_with_encoder(encodeur).unwrap();
+        let logo = dir.join("logo.png");
+        image::RgbaImage::from_pixel(40, 40, image::Rgba([255, 0, 0, 255]))
+            .save(&logo)
+            .unwrap();
+        let item = Item {
+            path: source.clone(),
+            genre: Genre::Image,
+            mtime: SystemTime::UNIX_EPOCH,
+            taille: 1,
+            titre: Some("Jeu".to_string()),
+            logo: Some(logo),
+        };
+        let sortie = copie_avec_logo(&item).expect("copie avec logo");
+        assert_eq!(
+            sortie.file_name().and_then(|n| n.to_str()),
+            Some("screenshot_20261201_120000-logo.png")
+        );
+        let relue = decoder(&sortie).unwrap();
+        assert_eq!(relue.dimensions(), (400, 225));
+        // coin bas droit : marge 2,5 % (12 px), logo de 72 px (18 %)
+        let (x, y) = (400 - 12 - 36, 225 - 12 - 36);
+        let pixel = *relue.get_pixel(x, y);
+        assert!(pixel[0] > 150 && pixel[1] < 90, "logo incrusté : {pixel:?}");
+        assert!(source.is_file(), "l'original n'est jamais modifié");
     }
 
     #[test]

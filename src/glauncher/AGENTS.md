@@ -328,6 +328,15 @@ même launcher).
   hauteur), écriture atomique, sidecar recopié s'il y en avait un. L'original
   n'est pas touché ;
   sans logo connu (capture hors jeu), le bouton n'est pas proposé.
+  La capture **et** le logo se décodent par leur **contenu**
+  (`ImageReader::with_guessed_format`), comme les vignettes : le JPEG nommé
+  `.png` de `gpad-shot` était refusé, et le geste ne faisait rien (vécu le
+  01/12/2026, test `copie_avec_logo_d_un_jpeg_nomme_png`). Le résultat **se
+  voit dans l'aperçu** : une ligne de statut au-dessus de l'aide dit le chemin
+  écrit (accent) ou l'échec (rouge) — le pied de page de la liste n'est pas
+  visible sur une image plein écran, donc sans elle un échec comme une
+  réussite étaient muets. Ce statut est effacé à l'ouverture de l'aperçu et au
+  passage à l'image suivante.
 
 - **Vignettes** (`src/gallery.rs`) : fabriquées sur un fil de fond, une par une
   (`gallery::spawn`), pas sur le fil de l'interface — iced décode en plus sur un

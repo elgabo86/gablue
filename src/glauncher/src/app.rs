@@ -3409,6 +3409,10 @@ impl App {
                             index,
                             entree: 1.0,
                         });
+                        // un message de la liste (corbeille, tri…) n'a rien à
+                        // faire sur une image plein écran : la ligne de statut
+                        // de l'aperçu ne parle que du geste qu'on y fait
+                        self.status = None;
                         Task::none()
                     }
                     gallery::Genre::Video => {
@@ -3561,6 +3565,8 @@ impl App {
                 // l'image suivante arrive tout de suite, avec sa propre
                 // petite entrée (on ne refait pas le fondu complet)
                 apercu.entree = 1.0;
+                // le statut portait sur l'image précédente
+                self.status = None;
                 Task::none()
             }
             Message::ApercuClose => {
@@ -9688,9 +9694,24 @@ impl App {
         } else {
             "Gauche/droite = précédente / suivante · Rond = retour · (copie avec logo : capture faite en jeu uniquement)"
         };
-        let pied = container(self.aide_menu(&glyphes, aide, false))
-            .width(Fill)
-            .padding(12);
+        // retour du geste : l'aperçu est plein écran, le pied de page de la
+        // liste n'est pas visible — sans cette ligne, une copie réussie comme
+        // un échec (« capture illisible », « aucun logo connu ») ne se voyait
+        // pas du tout (constaté le 01/12/2026 : « Carré ne fait rien »)
+        let statut: Element<'_, Message> = match &self.status {
+            Some((message, error)) => text(message.clone())
+                .size(14)
+                .color(if *error { DANGER } else { ACCENT })
+                .into(),
+            None => Row::new().into(),
+        };
+        let pied = container(
+            column![statut, self.aide_menu(&glyphes, aide, false)]
+                .spacing(8)
+                .align_x(Alignment::Center),
+        )
+        .width(Fill)
+        .padding(12);
 
         let fond = container(Row::new())
             .width(Fill)
