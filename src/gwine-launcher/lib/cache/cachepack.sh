@@ -97,6 +97,18 @@ create_cachepack() {
     else
         echo "  ✓ D7VK présent"
     fi
+
+    local has_linuwux=false
+    if [ -d "$LINUWUX_CACHE_DIR" ]; then
+        find "$LINUWUX_CACHE_DIR" -mindepth 1 -maxdepth 1 -type d -name "linuwux-*" 2>/dev/null | grep -q . && \
+            find_linuwux_so >/dev/null 2>&1 && has_linuwux=true
+    fi
+    if [ "$has_linuwux" = false ]; then
+        echo "  ⚠️  Runtime de profil CPU manquant"
+        missing_components=true
+    else
+        echo "  ✓ Runtime de profil CPU présent"
+    fi
     
     local wine_cache="$COMPONENTS_SOURCE/wine-cache"
     if [ ! -f "$wine_cache/wine-mono-11.3.0-x86.msi" ] || \

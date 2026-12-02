@@ -27,6 +27,7 @@ LIB_FILES=(
     "lib/components/d7vk.sh"
     "lib/components/mono.sh"
     "lib/components/nvapi.sh"
+    "lib/components/linuwux.sh"
     "lib/components/winetricks.sh"
     "lib/wincomponents/defs.sh"
     "lib/wincomponents/utils.sh"
@@ -59,6 +60,7 @@ LIB_FILES=(
     "lib/launcher-utils/pds.sh"
     "lib/launcher-utils/paths.sh"
     "lib/launcher-utils/conflict.sh"
+    "lib/linuwux.sh"
     "lib/launcher-utils/setup.sh"
     "lib/launcher-main.sh"
     "lib/modes/init-main.sh"
@@ -122,6 +124,59 @@ for lib_file in "${LIB_FILES[@]}"; do
     fi
 done
 
+# Embarquer les binaires runtime en base64 AVANT le code principal : les
+# fonctions d'extraction sont appelées pendant l'exécution de main, elles
+# doivent donc être définies avant lui (un bloc ajouté après `main "$@"` n'est
+# pas encore évalué à ce moment-là).
+echo "" >> "$OUTPUT_FILE"
+echo "# =============================================================================" >> "$OUTPUT_FILE"
+echo "# Binaires runtime embarqués (shims overlayfs, profil CPU)" >> "$OUTPUT_FILE"
+echo "# =============================================================================" >> "$OUTPUT_FILE"
+echo "" >> "$OUTPUT_FILE"
+
+echo "  → Embedding composefs_statfs_shim.so (64-bit)"
+echo "GWINE_SHIM64_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/composefs_statfs_shim.so")'" >> "$OUTPUT_FILE"
+
+echo "  → Embedding composefs_statfs_shim32.so (32-bit)"
+echo "GWINE_SHIM32_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/composefs_statfs_shim32.so")'" >> "$OUTPUT_FILE"
+
+echo "  → Embedding LinUwUx.so (profil CPU)"
+echo "GWINE_LINUWUX_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/LinUwUx.so")'" >> "$OUTPUT_FILE"
+echo "GWINE_LINUWUX_ID='$(sha256sum "$SCRIPT_DIR/lib/LinUwUx.so" | cut -c1-12)'" >> "$OUTPUT_FILE"
+
+cat >> "$OUTPUT_FILE" << 'RUNTIME_EXTRACT'
+
+# Extraction des shims overlayfs au runtime
+_gwine_extract_shims() {
+    mkdir -p "$GWINE_LIB_DIR/lib64" "$GWINE_LIB_DIR/lib"
+    local shim64="$GWINE_LIB_DIR/lib64/composefs_statfs_shim.so"
+    local shim32="$GWINE_LIB_DIR/lib/composefs_statfs_shim.so"
+    if [ -n "${GWINE_SHIM64_DATA:-}" ] && [ ! -f "$shim64" ]; then
+        echo "$GWINE_SHIM64_DATA" | base64 -d > "$shim64" 2>/dev/null
+    fi
+    if [ -n "${GWINE_SHIM32_DATA:-}" ] && [ ! -f "$shim32" ]; then
+        echo "$GWINE_SHIM32_DATA" | base64 -d > "$shim32" 2>/dev/null
+    fi
+}
+
+# Extraction du runtime profil CPU au runtime (écriture atomique : un
+# .so tronqué ne doit jamais rester en place)
+_gwine_extract_linuwux() {
+    mkdir -p "$GWINE_DIR/linuwux"
+    local so="${LINUWUX_SO:-$GWINE_DIR/linuwux/LinUwUx.so}"
+    local tmp="$so.part" size
+    size=$(stat -c %s "$so" 2>/dev/null || echo 0)
+    [ "$size" -gt 10000 ] && return 0
+    [ -n "${GWINE_LINUWUX_DATA:-}" ] || return 1
+    if echo "$GWINE_LINUWUX_DATA" | base64 -d > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$so"
+    else
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    fi
+}
+RUNTIME_EXTRACT
+
 # Ajouter le contenu du fichier principal gwine (sans les source et sans le shebang)
 echo ""
 echo "  → Ajout du code principal"
@@ -140,35 +195,6 @@ awk '
 
 # Rendre exécutable
 chmod +x "$OUTPUT_FILE"
-
-# Embarquer les shims overlayfs en base64
-echo "" >> "$OUTPUT_FILE"
-echo "# =============================================================================" >> "$OUTPUT_FILE"
-echo "# Overlayfs statfs shim (binaires embarqués)" >> "$OUTPUT_FILE"
-echo "# =============================================================================" >> "$OUTPUT_FILE"
-echo "" >> "$OUTPUT_FILE"
-
-echo "  → Embedding composefs_statfs_shim.so (64-bit)"
-echo "GWINE_SHIM64_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/composefs_statfs_shim.so")'" >> "$OUTPUT_FILE"
-
-echo "  → Embedding composefs_statfs_shim32.so (32-bit)"
-echo "GWINE_SHIM32_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/composefs_statfs_shim32.so")'" >> "$OUTPUT_FILE"
-
-cat >> "$OUTPUT_FILE" << 'SHIM_EXTRACT'
-
-# Extraction des shims overlayfs au runtime
-_gwine_extract_shims() {
-    mkdir -p "$GWINE_LIB_DIR/lib64" "$GWINE_LIB_DIR/lib"
-    local shim64="$GWINE_LIB_DIR/lib64/composefs_statfs_shim.so"
-    local shim32="$GWINE_LIB_DIR/lib/composefs_statfs_shim.so"
-    if [ -n "${GWINE_SHIM64_DATA:-}" ] && [ ! -f "$shim64" ]; then
-        echo "$GWINE_SHIM64_DATA" | base64 -d > "$shim64" 2>/dev/null
-    fi
-    if [ -n "${GWINE_SHIM32_DATA:-}" ] && [ ! -f "$shim32" ]; then
-        echo "$GWINE_SHIM32_DATA" | base64 -d > "$shim32" 2>/dev/null
-    fi
-}
-SHIM_EXTRACT
 
 # Calculer les tailles
 ORIG_SIZE=$(du -sh "$SCRIPT_DIR" | cut -f1)

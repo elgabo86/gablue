@@ -169,6 +169,11 @@ download_missing_components() {
         echo "Téléchargement de D7VK..."
         download_d7vk --no-confirm || echo "Warning: Échec du téléchargement de D7VK"
     fi
+
+    if ! find_linuwux_so >/dev/null 2>&1; then
+        echo "Téléchargement du runtime de profil CPU..."
+        download_linuwux --no-confirm || echo "Warning: Échec du téléchargement du runtime de profil CPU"
+    fi
 }
 
 # Indique si le cache local est incomplet (mono/gecko, dxvk ou vkd3d manquant).
@@ -391,6 +396,16 @@ components_outdated_list() {
         found=0
     fi
 
+    # Runtime de profil CPU
+    local latest_linuwux current_linuwux=""
+    latest_linuwux=$(get_latest_linuwux_version 2>/dev/null) || return 2
+    [ -n "$latest_linuwux" ] || return 2
+    current_linuwux=$(get_linuwux_cached_version)
+    if [ -z "$current_linuwux" ] || compare_versions "$latest_linuwux" "$current_linuwux"; then
+        echo "component|linuwux|${current_linuwux}|${latest_linuwux}"
+        found=0
+    fi
+
     # DXVK-NVAPI (NVIDIA uniquement)
     if is_nvidia_gpu; then
         local latest_nvapi current_nvapi="" nvapi_dir
@@ -474,6 +489,15 @@ components_update_available() {
         return 0
     fi
 
+    # Runtime de profil CPU
+    local latest_linuwux current_linuwux=""
+    latest_linuwux=$(get_latest_linuwux_version)
+    current_linuwux=$(get_linuwux_cached_version)
+    if [ -z "$latest_linuwux" ] || [ -z "$current_linuwux" ] || \
+       compare_versions "$latest_linuwux" "$current_linuwux"; then
+        return 0
+    fi
+
     # DXVK-NVAPI (NVIDIA uniquement)
     if is_nvidia_gpu; then
         local latest_nvapi current_nvapi="" nvapi_dir
@@ -495,6 +519,7 @@ auto_update_components() {
     local has_runner=false
     local has_dxvk=false
     local has_vkd3d=false
+    local has_linuwux=false
     
     # Obtenir le mode DXVK actuel (standard ou async)
     local dxvk_mode
@@ -529,6 +554,17 @@ auto_update_components() {
         fi
     fi
     
+    if find_linuwux_so >/dev/null 2>&1; then
+        has_linuwux=true
+    else
+        local linuwux_dir
+        linuwux_dir=$(find_component_dir "$LINUWUX_CACHE_DIR" "linuwux-*" 2>/dev/null || true)
+        if [ -n "$linuwux_dir" ]; then
+            echo "Runtime de profil CPU incomplet dans le cache ($(basename "$linuwux_dir")), purge..."
+            rm -rf "$linuwux_dir"
+        fi
+    fi
+
     if curl -s --max-time 5 https://github.com > /dev/null 2>&1; then
         has_network=true
     fi
@@ -600,6 +636,15 @@ auto_update_components() {
             fi
         fi
         
+        local latest_linuwux current_linuwux=""
+        latest_linuwux=$(get_latest_linuwux_version)
+        current_linuwux=$(get_linuwux_cached_version)
+        if [ -n "$latest_linuwux" ]; then
+            if [ -z "$current_linuwux" ] || compare_versions "$latest_linuwux" "$current_linuwux"; then
+                need_download=true
+            fi
+        fi
+
         if is_nvidia_gpu; then
             local latest_nvapi
             latest_nvapi=$(get_latest_dxvk_nvapi_version)
@@ -645,6 +690,14 @@ auto_update_components() {
         fi
     else
         echo "Composants à jour, utilisation des versions locales"
+    fi
+
+    # Le runtime de profil CPU n'est pas un composant du préfixe : il est
+    # récupéré dans le cache même quand aucun autre téléchargement n'est requis.
+    if [ "$has_linuwux" = false ] || [ "$need_download" = true ]; then
+        if [ "$has_network" = true ]; then
+            download_linuwux --no-confirm || true
+        fi
     fi
 }
 
@@ -770,6 +823,13 @@ prepare_full_offline_cache() {
     fi
     echo ""
     
+    echo "5. Préparation du runtime de profil CPU..."
+    if ! download_linuwux --no-confirm 2>/dev/null; then
+        echo "   ⚠️ Échec du téléchargement du runtime de profil CPU"
+        failed=true
+    fi
+    echo ""
+
     echo "6. Préparation des composants Windows..."
     if ! prepare_wincomponents_cache; then
         echo "   ⚠️ Échec du téléchargement des composants Windows"

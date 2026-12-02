@@ -156,6 +156,12 @@ setup_wine_environment() {
         fi
     fi
     
+    # Profil CPU/mémoire pour les jeux à protection stricte : runtime chargé
+    # automatiquement, avant l'exec de Wine (aucun réglage utilisateur).
+    if command -v linuwux_enable_for_exe &>/dev/null; then
+        linuwux_enable_for_exe "$exe_path"
+    fi
+
     # Configuration du cache DXVK - utiliser le chemin standard avec symlink
     # Le dossier AppData/Local/dxvk est un symlink vers ~/.cache/gwine/shader-cache/dxvk
     export DXVK_STATE_CACHE_PATH="$SHADER_CACHE_DIR/dxvk"

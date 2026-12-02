@@ -40,6 +40,7 @@ source "$SCRIPT_DIR/lib/mode-init.sh"
 source "$SCRIPT_DIR/lib/mode-update.sh"
 source "$SCRIPT_DIR/lib/mode-tools.sh"
 source "$SCRIPT_DIR/lib/dir-config.sh"
+source "$SCRIPT_DIR/lib/linuwux.sh"
 
 # =============================================================================
 # Modes de lancement

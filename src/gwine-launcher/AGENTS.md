@@ -85,6 +85,9 @@ src/gwine-launcher/
 │   ├── composefs_statfs_shim.c  # Source C du shim overlayfs statfs
 │   ├── composefs_statfs_shim.so # Shim 64-bit compilé
 │   ├── composefs_statfs_shim32.so # Shim 32-bit compilé
+│   ├── linuwux.sh           # Profil CPU/mémoire des jeux à protection stricte
+│   ├── components/linuwux.sh # Composant : téléchargement du runtime dans le cache
+│   ├── LinUwUx.so           # Runtime 64-bit (source et licence : LinUwUx.NOTICE)
 │   ├── mode-init.sh         # Redirection vers modules modes/
 │   ├── modes/               # Modules d'initialisation
 │   │   ├── init-main.sh         # init_prefix_only, init_wineprefix

@@ -63,7 +63,7 @@ lib/dir-config.sh
 - **cache/*** : Gestion du cache
   - gwine-runner.sh : Téléchargement, installation et mise à jour du runner gwine
   - dxvk-vkd3d.sh : Mise à jour DXVK, VKD3D, NVAPI, D7VK + download_vkd3d() pour téléchargement VKD3D seul (utilisé quand le mode DXVK async gère DXVK séparément). `download_updated_dxvk_vkd3d()` retourne désormais 1 si un téléchargement échoue (avant : `return 0` inconditionnel — les échecs n'atteignaient jamais le `error_exit` de `--update`)
-  - offline.sh : Préparation cache, mode offline, téléchargement Mono/Gecko avec vérification de version **et d'intégrité** (.msi validés par `validate_archive` avant usage du cache). `local_cache_incomplete()` traite comme manquant tout .msi corrompu ou dossier de composant partiellement extrait → réparation automatique au prochain `--init`/`prepare_local_cache`. `prepare_full_offline_cache()` (appelée par `--download-components`) pré-cache le runner gwine et télécharge **toujours** DXVK-NVAPI et D7VK (cache portable, indépendant du GPU de la machine qui construit le pack)
+  - offline.sh : Préparation cache, mode offline, téléchargement Mono/Gecko avec vérification de version **et d'intégrité** (.msi validés par `validate_archive` avant usage du cache). `local_cache_incomplete()` traite comme manquant tout .msi corrompu ou dossier de composant partiellement extrait → réparation automatique au prochain `--init`/`prepare_local_cache`. `prepare_full_offline_cache()` (appelée par `--download-components`) pré-cache le runner gwine et télécharge **toujours** DXVK-NVAPI, le runtime de profil CPU (`download_linuwux`) et D7VK (cache portable, indépendant du GPU de la machine qui construit le pack)
   - cachepack.sh : Création de packs cache pour déploiement offline. Empaquette le runner gwine (une **seule** archive, la plus récente — le cache peut en accumuler plusieurs, voir section pack cache), vérifie DXVK standard + GPLAsync + VKD3D + DXVK-NVAPI + D7VK + Mono/Gecko + wincomponents. Le `install-cache.sh` généré déploie uniquement gwine
 - **component.sh** : Fichier de redirection vers components/*
 - **components/*** : Gestion des composants individuels
@@ -166,6 +166,7 @@ lib/dir-config.sh
 - `DXVK_ASYNC=1` en mode dxvk-async
 - `SDL_GAMECONTROLLER_IGNORE_DEVICES` en mode xbox (IDs Sony masqués, voir xbox.sh)
 - `GWINE_NO_STATFS_SHIM=1` pour désactiver le shim overlayfs statfs
+- `GWINE_NO_LINUWUX=1` pour désactiver le runtime de profil CPU (diagnostic)
 - `GWINE_CACHE_BUNDLE_URL` pour surcharger l'URL du pack cache pré-construit (défaut : `https://github.com/elgabo86/gwine-cache/releases/download/latest`)
 - `GST_PLUGIN_SYSTEM_PATH_1_0` (plugins bundlés uniquement, pas de paths système)
 - `GST_PLUGIN_FEATURE_RANK` (nvh264dec:0,nvh265dec:0 en mode proton)
@@ -198,6 +199,19 @@ gcc -shared -fPIC -o lib/composefs_statfs_shim.so lib/composefs_statfs_shim.c -l
 podman run --rm -v "$(pwd)/lib:/src:z" docker.io/library/fedora:43 bash -c \
   "dnf install -y gcc glibc-devel.i686 && gcc -m32 -shared -fPIC -o /src/composefs_statfs_shim32.so /src/composefs_statfs_shim.c -ldl"
 ```
+
+### Runtime de profil CPU (LinUwUx)
+
+Certains jeux à protection stricte refusent de démarrer quand le CPU, la mémoire partagée Windows (`KUSER_SHARED_DATA`), l'identifiant de profil matériel ou l'horloge ne ressemblent pas à ceux d'une machine Windows. `lib/linuwux.sh` charge pour ça le runtime `LinUwUx.so` via `LD_PRELOAD`, **automatiquement, sans réglage** — c'est le comportement par défaut de chaque lancement.
+
+- **Où** : `linuwux_enable_for_exe "$exe_path"` est appelé par `setup_wine_environment()` (setup.sh), après la préparation du préfixe et avant l'exec de Wine, donc seuls le jeu et ses processus Wine héritent du runtime (pas `wineboot`, pas winetricks). `LD_PRELOAD` est déjà transmis au sandbox (`build_bwrap_env_vars`) et `$GWINE_DIR` est bindé, le `.so` reste visible.
+- **Composant (source normale)** : `components/linuwux` — `download_linuwux()` télécharge l'asset `LinUwUx.so` de la release amont (`brcly/linuwux-runtime`, tag résolu par `get_latest_linuwux_version`) dans `$COMPONENTS_DIR/linuwux/linuwux-<version>/LinUwUx.so`. Le `.so` est chargé directement depuis le cache (visible dans le sandbox : `$CACHE_DIR` est bindé), transporté par le pack offline et réparé/actualisé par `--init`/`--update`. Contrôles : binaire ELF, taille > 10 Ko, écriture `.part` + rename atomique, une seule version en cache.
+- **Filet embarqué** : `lib/LinUwUx.so` (64 bits) reste embarqué en base64 (`GWINE_LINUWUX_DATA`) dans `gwine-standalone.sh`, extrait par `_gwine_extract_linuwux()` vers `$GWINE_DIR/linuwux/LinUwUx-<id>.so`. Il ne sert que si le composant n'est pas encore en cache (premier lancement sans `--init`). Provenance, version, SHA256 et licence : `lib/LinUwUx.NOTICE`.
+- **Jeux 32 bits** : le runtime est 64 bits uniquement. `pe_machine()` lit le champ Machine de l'en-tête PE (332 = i386, 34404 = AMD64) ; un exécutable détecté i386 ne reçoit pas le `LD_PRELOAD` (aucun message `wrong ELF class`). Un exécutable non-PE (`.bat`, lanceur) est traité comme 64 bits.
+- **Prérequis noyau** : `cpuid_fault` dans `/proc/cpuinfo` et UMIP absent (`clearcpuid=514`, réglage « correctif CPUID » du manager ; sur AM4/Steam Deck le module `cpuid_fault_emulation`). Si l'un manque, une ligne sur stderr le dit et le profil CPU n'est pas appliqué.
+- **Ordre d'assemblage** : les blobs base64 et les fonctions `_gwine_extract_*` sont écrits **avant** le code principal dans `build.sh` — un bloc ajouté après `main "$@"` n'existe pas encore quand `main` s'exécute (le shim overlayfs souffrait de ce piège, corrigé en même temps).
+- **Patch du build Wine** : le patch `cpuid_fault_handler` a été **retiré** du build gwine le 02/12/2026 (il ne couvrait que `signal_x86_64.c`, donc aucun jeu 32 bits, et devait être régénéré à chaque tag Valve). Le build ne garde que `hwprofile_guid.mypatch`. `GWINE_NO_LINUWUX=1` coupe le runtime pour un diagnostic.
+- **Mise à jour** : `gwine --update` (ou `--init`) suit la dernière release amont ; rien à faire à la main. Pour rafraîchir aussi le filet embarqué : remplacer `lib/LinUwUx.so`, actualiser `lib/LinUwUx.NOTICE` (version + SHA256) et relancer `build.sh`.
 
 ### Gestion des composants
 - DXVK : double source (officiel `doitsujin/dxvk` + `bottlesdevs/components`), prend la version la plus haute (priorité officiel en cas d'égalité)

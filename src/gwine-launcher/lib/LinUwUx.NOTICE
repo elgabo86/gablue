@@ -1,0 +1,29 @@
+LinUwUx.so — binaire embarqué par le lanceur gwine
+====================================================
+
+Rôle : runtime LD_PRELOAD chargé dans le processus Wine 64 bits pour présenter
+un profil CPU et une mémoire partagée Windows cohérents aux jeux qui les
+vérifient (CPUID, KUSER_SHARED_DATA, identifiant de profil matériel, heure).
+
+Provenance
+----------
+Projet  : LinUwUx (brcly/linuwux-runtime)
+Source  : https://github.com/brcly/linuwux-runtime
+Version : v26.09.28.4
+Asset   : https://github.com/brcly/linuwux-runtime/releases/download/v26.09.28.4/LinUwUx.so
+SHA256  : 2af3cce278382872688b852403f96b7faf8776bd41daa2d75bd45e9d83b99ad9
+
+Licence
+-------
+Le runtime est distribué sous GNU AGPL-3.0 (ou ultérieure). Le code source de
+la version embarquée est l'archive du tag ci-dessus :
+https://github.com/brcly/linuwux-runtime/archive/refs/tags/v26.09.28.4.tar.gz
+
+Le binaire est embarqué tel quel (aucune modification) dans gwine-standalone.sh
+et extrait au premier lancement vers ~/.local/share/gwine/linuwux/LinUwUx-<id>.so
+(où <id> est les 12 premiers caractères du SHA256, écrit par build.sh).
+
+Mise à jour
+-----------
+Remplacer lib/LinUwUx.so par l'asset d'un tag plus récent, mettre à jour ce
+fichier (version + sha256), puis relancer build.sh.

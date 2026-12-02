@@ -436,6 +436,27 @@ get_component_version() {
             fi
             [ -n "$version" ] && echo "$version"
             ;;
+        linuwux)
+            # Runtime de profil CPU (brcly/linuwux-runtime). Une release par
+            # tag vY.M.D[.N], asset unique = LinUwUx.so (binaire brut, pas
+            # d'archive). Même mécanique que d7vk : redirection HTML de
+            # /releases/latest sans cache intermédiaire, puis flux Atom en
+            # repli — jamais l'API GitHub (quota 60 req/h).
+            version=$(curl -s --max-time 10 -H 'Cache-Control: no-store' \
+                -o /dev/null -w '%{redirect_url}' \
+                "https://github.com/brcly/linuwux-runtime/releases/latest" 2>/dev/null \
+                | grep -oE 'tag/v[0-9][0-9.]*' | head -1)
+            version="${version#tag/v}"
+            if [ -z "$version" ]; then
+                version=$(curl -s --max-time 10 -H 'Cache-Control: no-store' \
+                    "https://github.com/brcly/linuwux-runtime/releases.atom" 2>/dev/null \
+                    | grep -oE 'releases/tag/v[0-9][^"]*' \
+                    | sed 's|releases/tag/||' \
+                    | grep -E '^v[0-9]+(\.[0-9]+)*$' | head -1)
+                version="${version#v}"
+            fi
+            [ -n "$version" ] && echo "$version"
+            ;;
         *)
             return 1
             ;;
@@ -447,3 +468,4 @@ get_latest_dxvk_version() { get_component_version dxvk; }
 get_latest_vkd3d_version() { get_component_version vkd3d; }
 get_latest_dxvk_nvapi_version() { get_component_version dxvk-nvapi; }
 get_latest_d7vk_version() { get_component_version d7vk; }
+get_latest_linuwux_version() { get_component_version linuwux; }
