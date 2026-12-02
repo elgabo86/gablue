@@ -2533,18 +2533,26 @@ def clean_available() -> bool:
 # Flatpaks et Homebrew ferment la liste, leur nettoyage étant plus lourd.
 CLEAN_DOMAINS = (
     "gwine_temp", "gwine_shaders", "wgp", "lgp", "opencode",
+    "npm", "pnpm", "yarn", "bun",
     "podman", "flatpak", "brew",
 )
 
 # Caches purement régénérables : composants et shaders gwine, amorçage des
-# extras WGP/LGP, paquets npm des plugins OpenCode. Jamais les sauvegardes
-# (~/.local/share/lgp-saves, ~/.local/share/opencode) ni la configuration.
+# extras WGP/LGP, paquets npm des plugins OpenCode, puis les caches des
+# gestionnaires JavaScript du compte. Jamais les sauvegardes
+# (~/.local/share/lgp-saves, ~/.local/share/opencode) ni la configuration :
+# `~/.npmrc` n'est pas dans `~/.npm`, et les binaires ou paquets installés
+# (`~/.bun/bin`, `~/.local/share/pnpm/global`) sont hors des chemins visés.
 CLEAN_CACHE_SUFFIXES = {
     "gwine_temp": ".cache/gwine/temp",
     "gwine_shaders": ".cache/gwine/shader-cache",
     "wgp": ".cache/wgp-extra",
     "lgp": ".cache/lgp-extra",
     "opencode": ".cache/opencode/npm",
+    "npm": ".npm",
+    "pnpm": ".local/share/pnpm/store",
+    "yarn": ".cache/yarn",
+    "bun": ".bun/install/cache",
 }
 
 
@@ -2659,6 +2667,10 @@ def clean_system_script(
         ("wgp", "Cache WGP"),
         ("lgp", "Cache LGP"),
         ("opencode", "Cache OpenCode"),
+        ("npm", "Cache npm"),
+        ("pnpm", "Cache pnpm"),
+        ("yarn", "Cache Yarn"),
+        ("bun", "Cache Bun"),
     ):
         if domain not in selected:
             continue
@@ -2696,7 +2708,8 @@ BREW_CLEAN_COMMANDS = (
 # tailles, `podman system df` compacté sur une ligne pour être analysable.
 REMOTE_CLEAN_PROBE = "\n".join((
     'for d in .cache/gwine/temp .cache/gwine/shader-cache .cache/wgp-extra '
-    '.cache/lgp-extra .cache/opencode/npm; do',
+    '.cache/lgp-extra .cache/opencode/npm .npm .local/share/pnpm/store '
+    '.cache/yarn .bun/install/cache; do',
     '    [ -d "$HOME/$d" ] && printf "DIR %s %s\\n" "$d" '
     '"$(du -sb "$HOME/$d" 2>/dev/null | cut -f1)"',
     'done',

@@ -557,10 +557,10 @@ class SystemTest(unittest.TestCase):
         self.assertIn("sudo -n /usr/libexec/gablue-clean flatpak", script)
         self.assertIn('"$brew" autoremove', script)
         self.assertIn('"$brew" cleanup', script)
-        # Cinq caches régénérables : un rm -rf par domaine.
+        # Neuf caches régénérables : un rm -rf par domaine.
         self.assertIn(f"rm -rf -- {cache}", script)
-        self.assertEqual(script.count("rm -rf --"), 5)
-        self.assertIn("'::gablue:step 8 8 Homebrew'", script)
+        self.assertEqual(script.count("rm -rf --"), 9)
+        self.assertIn("'::gablue:step 12 12 Homebrew'", script)
 
     def test_clean_script_selection(self):
         import unittest.mock as mock
@@ -822,6 +822,7 @@ class SystemTest(unittest.TestCase):
         """Sonde SSH : disponibilités, tailles, helper système séparé."""
         text = "\n".join((
             "DIR .cache/gwine/temp 2048",
+            "DIR .npm 4096",
             "PODMAN",
             'PODMAN_DF=[{"RawReclaimable": 100}]',
             "FLATPAK",
@@ -833,10 +834,20 @@ class SystemTest(unittest.TestCase):
         self.assertTrue(state["available"]["flatpak"])
         self.assertTrue(state["available"]["brew"])
         self.assertTrue(state["available"]["gwine_temp"])
+        self.assertTrue(state["available"]["npm"])
         self.assertTrue(state["available"]["clean_helper"])
         self.assertFalse(state["available"]["lgp"])
         self.assertEqual(state["sizes"]["podman"], 100)
         self.assertEqual(state["sizes"]["gwine_temp"], 2048)
+        self.assertEqual(state["sizes"]["npm"], 4096)
+        self.assertIn(
+            'rm -rf -- "$HOME/.npm"',
+            local.remote_clean_script("npm", state["available"]),
+        )
+        self.assertIn(
+            'rm -rf -- "$HOME/.bun/install/cache"',
+            local.remote_clean_script("bun", state["available"]),
+        )
         # Le script système des Flatpaks dépend du helper, pas de l'outil.
         with_helper = local.remote_clean_script("flatpak", state["available"])
         self.assertIn("flatpak uninstall --unused --user -y", with_helper)

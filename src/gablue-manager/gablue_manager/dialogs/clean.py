@@ -3,9 +3,10 @@
 Équivalent graphique de `ujust clean-system`, mais sans sélection multiple :
 chaque domaine se vide séparément — Podman (`system prune -a --volumes`),
 Flatpaks inutilisés (compte + système), Homebrew (autoremove + cleanup) et les
-caches régénérables (gwine temp/shaders, WGP, LGP, npm d'OpenCode). Une carte
-par domaine : nom, gain estimé, bouton « Vider », puis une confirmation qui
-rappelle ce que le geste supprime.
+caches régénérables (gwine temp/shaders, WGP, LGP, npm d'OpenCode, puis les
+caches npm, pnpm, Yarn et Bun du compte). Une carte par domaine : nom, gain
+estimé, bouton « Vider », puis une confirmation qui rappelle ce que le geste
+supprime.
 
 Les tailles se mesurent en fond (`podman system df`, `du -sb`) ; celles que
 l'outil ne sait pas donner (Flatpaks, Homebrew) sont affichées « ? ».
@@ -70,6 +71,29 @@ CHOICE_LABELS = {
         "Cache OpenCode",
         "Paquets npm des plugins et MCP d'OpenCode. Réinstallés au besoin ; "
         "les artefacts de build de ~/.cache/opencode sont conservés.",
+    ),
+    "npm": (
+        "Cache npm",
+        "Cache de téléchargement npm du compte (~/.npm : paquets, caches "
+        "npx, journaux). npm le reconstruit au besoin ; les paquets installés "
+        "dans vos projets ne sont pas touchés.",
+    ),
+    "pnpm": (
+        "Cache pnpm",
+        "Magasin de paquets pnpm (~/.local/share/pnpm/store). Les paquets "
+        "sont retéléchargés au besoin ; les projets et les outils globaux "
+        "(~/.local/share/pnpm/global) ne sont pas touchés.",
+    ),
+    "yarn": (
+        "Cache Yarn",
+        "Cache de téléchargement de Yarn classique (~/.cache/yarn). "
+        "Retéléchargé au besoin ; les projets ne sont pas touchés.",
+    ),
+    "bun": (
+        "Cache Bun",
+        "Cache de téléchargement de Bun (~/.bun/install/cache). "
+        "Retéléchargé au besoin ; les binaires et outils globaux (~/.bun/bin, "
+        "~/.bun/install/global) ne sont pas touchés.",
     ),
 }
 
