@@ -773,8 +773,30 @@ jobs:
                 echo "::error::push reported success but wrote no digest"
                 exit 1
               fi
-              cosign sign -y --key env://COSIGN_PRIVATE_KEY --new-bundle-format=false \
-                "${{ steps.registry_case.outputs.lowercase }}/${{ inputs.image_name }}@$DIGEST"
+
+              # Signature et alias : chacun sa boucle de retry. Ce sont des
+              # appels réseau DISTINCTS du push — la boucle `for attempt`
+              # ci-dessus ne les couvre pas, et sous `bash -e` un EOF ghcr.io
+              # dessus tuait le job juste après un push réussi (vécu
+              # 02/12/2026, run 46920131511 : `skopeo copy` de l'alias a rendu
+              # « trying to reuse blob … Get ghcr.io/token … EOF » → image
+              # signée poussée mais job rouge et alias absents).
+              signed=0
+              for attempt_sign in 1 2 3; do
+                if cosign sign -y --key env://COSIGN_PRIVATE_KEY --new-bundle-format=false \
+                     "${{ steps.registry_case.outputs.lowercase }}/${{ inputs.image_name }}@$DIGEST"; then
+                  signed=1
+                  break
+                fi
+                if [ "$attempt_sign" -lt 3 ]; then
+                  echo "::warning::cosign sign attempt $attempt_sign failed, retrying in 15s..."
+                  sleep 15
+                fi
+              done
+              if [ "$signed" -ne 1 ]; then
+                echo "::error::cosign sign failed after 3 attempts"
+                exit 1
+              fi
 
               # Push alias tags : skopeo copy docker://→docker:// depuis le
               # digest poussé (aligné Bazzite b97f073). Chaque alias pointe
@@ -784,9 +806,23 @@ jobs:
               # containers-storage: de skopeo l'est en rootless).
               for tag in ${{ steps.generate-tags.outputs.alias_tags }}; do
                 dest_alias="${{ steps.registry_case.outputs.lowercase }}/${{ inputs.image_name }}:$tag"
-                skopeo copy \
-                  "docker://${{ steps.registry_case.outputs.lowercase }}/${{ inputs.image_name }}@${DIGEST}" \
-                  "docker://$dest_alias"
+                copied=0
+                for attempt_alias in 1 2 3; do
+                  if skopeo copy \
+                       "docker://${{ steps.registry_case.outputs.lowercase }}/${{ inputs.image_name }}@${DIGEST}" \
+                       "docker://$dest_alias"; then
+                    copied=1
+                    break
+                  fi
+                  if [ "$attempt_alias" -lt 3 ]; then
+                    echo "::warning::alias $tag copy attempt $attempt_alias failed, retrying in 15s..."
+                    sleep 15
+                  fi
+                done
+                if [ "$copied" -ne 1 ]; then
+                  echo "::error::alias $tag copy failed after 3 attempts"
+                  exit 1
+                fi
               done
               echo "::endgroup::"
               exit 0
