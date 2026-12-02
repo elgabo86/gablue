@@ -215,9 +215,13 @@ _ATOM_UPDATED = re.compile(r"<updated>(.*?)</updated>", re.S)
 _DOTTED = re.compile(r"\d+(?:\.\d+)+")
 _ASSET_HREF = re.compile(r'href="([^"]*/releases/download/[^"]+)"')
 
+# Releases examinées quand la page du tag ne publie pas l'asset attendu.
+ATOM_LOOKBACK = 5
 
-def atom_latest(feed_url: str, title_filter: str = "") -> dict:
-    """Première release retenue d'un flux Atom → tag, version et date.
+
+def atom_entries(feed_url: str, title_filter: str = "",
+                 limit: int = 5) -> list[dict]:
+    """Releases retenues d'un flux Atom, de la plus récente à la plus ancienne.
 
     La **version** est le premier numéro pointé du titre quand il y en a un
     (« AzaharPlus 2126.2-A » → `2126.2`, « ES-DE 3.5.0 » → `3.5.0`), sinon le
@@ -226,6 +230,7 @@ def atom_latest(feed_url: str, title_filter: str = "") -> dict:
     aucune des deux parties n'a de numéro comparable (Xenia : tag = hachage).
     """
     feed = fetch_text(feed_url)
+    entries = []
     for entry in _ATOM_ENTRY.finditer(feed):
         body = entry.group(1)
         title = _ATOM_TITLE.search(body)
@@ -238,14 +243,22 @@ def atom_latest(feed_url: str, title_filter: str = "") -> dict:
         tag = match.group(1)
         dotted = _DOTTED.search(title_text)
         updated = _ATOM_UPDATED.search(body)
-        return {
+        entries.append({
             "tag": tag,
             "version": dotted.group(0) if dotted is not None else tag,
             "published": (
                 _iso_epoch(updated.group(1)) if updated is not None else None
             ),
-        }
-    return {}
+        })
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+def atom_latest(feed_url: str, title_filter: str = "") -> dict:
+    """Première release retenue d'un flux Atom (tag, version, date)."""
+    entries = atom_entries(feed_url, title_filter, limit=1)
+    return entries[0] if entries else {}
 
 
 def tag_from_atom(repo: str, title_filter: str = "") -> str:
@@ -315,38 +328,72 @@ def resolve(app: dict) -> dict:
         repo = str(release.get("repo") or "")
         if not repo:
             raise EngineError(f"{app['key']} : `repo` manquant au catalogue")
-        version, published = "", None
-        try:
-            if kind == "github":
-                entry = atom_latest(
-                    f"https://github.com/{repo}/releases.atom",
-                    str(release.get("title_filter") or ""),
+        if template:
+            # Nom d'asset construit d'avance : la première release suffit.
+            try:
+                if kind == "github":
+                    entry = atom_latest(
+                        f"https://github.com/{repo}/releases.atom",
+                        str(release.get("title_filter") or ""),
+                    )
+                else:
+                    entry = {"tag": tag_from_latest(repo)}
+            except (OSError, urllib.error.URLError) as exc:
+                raise EngineError(
+                    f"dernière release de {app['name']} introuvable ({exc})"
+                ) from exc
+            tag = str(entry.get("tag") or "")
+            if not tag:
+                raise EngineError(
+                    f"dernière release de {app['name']} introuvable"
                 )
-                tag = str(entry.get("tag") or "")
-                version = str(entry.get("version") or "")
-                published = entry.get("published")
-            else:
-                tag = tag_from_latest(repo)
+            return {"tag": tag,
+                    "version": str(entry.get("version") or tag),
+                    "name": template,
+                    "url": f"https://github.com/{repo}/releases/download/"
+                           f"{tag}/{template}",
+                    "published": entry.get("published")}
+        # Nom d'asset lu dans la page du tag : une release **sans binaire**
+        # (build amont en échec, poussée sans asset — Xenia 20261202.1,
+        # constaté le 02/12/2026) ne doit pas rendre l'application entière
+        # indéterminée alors que la précédente est installable. On redescend
+        # le flux, borné, jusqu'à la première release qui publie l'asset.
+        try:
+            entries = atom_entries(
+                f"https://github.com/{repo}/releases.atom",
+                str(release.get("title_filter") or ""),
+                limit=ATOM_LOOKBACK,
+            )
         except (OSError, urllib.error.URLError) as exc:
             raise EngineError(
                 f"dernière release de {app['name']} introuvable ({exc})"
             ) from exc
-        if not tag:
+        if not entries:
             raise EngineError(
                 f"dernière release de {app['name']} introuvable"
             )
-        if template:
-            name = template
-            url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
-        else:
-            name, url = asset_from_expanded(repo, tag, pattern)
-            if not url:
-                raise EngineError(
-                    f"aucun asset de {app['name']} ne correspond à « {pattern} » "
-                    f"(release {tag})"
-                )
-        return {"tag": tag, "version": version or tag, "name": name,
-                "url": url, "published": published}
+        checked, reason = [], ""
+        for entry in entries:
+            tag = str(entry.get("tag") or "")
+            try:
+                name, url = asset_from_expanded(repo, tag, pattern)
+            except (OSError, urllib.error.URLError) as exc:
+                reason = str(exc)
+                break
+            if url:
+                return {"tag": tag,
+                        "version": str(entry.get("version") or tag),
+                        "name": name, "url": url,
+                        "published": entry.get("published")}
+            checked.append(tag)
+        if reason:
+            raise EngineError(
+                f"assets de {app['name']} illisibles ({reason})"
+            )
+        raise EngineError(
+            f"aucun asset de {app['name']} ne correspond à « {pattern} » "
+            f"(releases {', '.join(checked)})"
+        )
 
     if kind == "gitea":
         api = str(release.get("api") or "")

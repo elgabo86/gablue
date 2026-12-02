@@ -349,6 +349,42 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(info["name"], "xenia_edge_20261127.1_linux.AppImage")
         self.assertTrue(info["url"].endswith(info["name"]))
 
+    def test_xenia_release_without_assets(self):
+        # L'amont pousse une release **sans binaire** (20261202.1, constaté le
+        # 02/12/2026) : le moteur doit redescendre le flux jusqu'à la dernière
+        # release qui publie l'asset, pas rendre l'application indéterminée.
+        feed = (
+            "<feed>"
+            "<entry><title>20261202.1: [GPU] Reset the write pointer</title>"
+            "<updated>2026-12-02T16:19:26Z</updated>"
+            '<link href="https://github.com/has207/xenia-edge/releases/tag/'
+            '20261202.1"/></entry>'
+            "<entry><title>xenia_edge 20261202.0</title>"
+            "<updated>2026-12-02T10:26:50Z</updated>"
+            '<link href="https://github.com/has207/xenia-edge/releases/tag/'
+            '20261202.0"/></entry></feed>'
+        )
+        pages = {
+            "20261202.1": (
+                '<a href="/has207/xenia-edge/archive/refs/tags/'
+                '20261202.1.zip">zip</a>'
+            ),
+            "20261202.0": (
+                '<a href="/has207/xenia-edge/releases/download/20261202.0/'
+                'xenia_edge_20261202.0_linux.AppImage">x</a>'
+            ),
+        }
+        with mock.patch.object(
+            engine, "fetch_text",
+            side_effect=lambda url, timeout=0: (
+                feed if url.endswith("releases.atom")
+                else pages[url.rsplit("/", 1)[-1]]
+            ),
+        ):
+            info = engine.resolve(engine.find_app(self.catalog, "xenia"))
+        self.assertEqual(info["tag"], "20261202.0")
+        self.assertEqual(info["name"], "xenia_edge_20261202.0_linux.AppImage")
+
     def test_eden_gitea(self):
         payload = {
             "tag_name": "v0.2.1",
