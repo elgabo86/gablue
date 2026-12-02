@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QProcess, QSize, QTimer, Qt
+from PySide6.QtCore import QEvent, QProcess, QSize, QThread, QTimer, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu,
@@ -1709,12 +1709,20 @@ class MainWindow(QMainWindow):
         des kargs en attente survivent à la fermeture de l'app, il ne doit donc
         pas vivre dans un drapeau de session.
         """
-        if self._reboot_worker is not None and self._reboot_worker.isRunning():
+        if _is_running(self._reboot_worker):
             return
         worker = RebootWorker(self)
         self._reboot_worker = worker
         worker.done.connect(self._reboot_state)
+        # Comme les autres sondes : destruction seulement après `finished`,
+        # et pointeur rendu libre pour la passe suivante.
+        worker.finished.connect(lambda w=worker: self._reboot_finished(w))
         worker.start()
+
+    def _reboot_finished(self, worker) -> None:
+        if self._reboot_worker is worker:
+            self._reboot_worker = None
+        worker.deleteLater()
 
     def _reboot_state(self, reasons: list) -> None:
         self._reboot_reasons = [str(reason) for reason in reasons or []]
@@ -3062,7 +3070,7 @@ class MainWindow(QMainWindow):
         """Sondes de fond encore vivantes (toutes classes confondues)."""
         workers = [
             self._checker, self._updates_worker, self._apps_worker,
-            self._avahi_worker, self._hardware_worker,
+            self._avahi_worker, self._hardware_worker, self._reboot_worker,
             *self._remote_hardware_workers.values(),
             *self._remote_check_workers,
             *self._remote_apps_workers,
@@ -3080,8 +3088,19 @@ class MainWindow(QMainWindow):
         (`os._exit`) : attendre un `brew update` de deux minutes après que la
         fenêtre a disparu, c'est ce qui faisait croire que le processus était
         bloqué (vécu 07/11/2026).
+
+        Le balayage des enfants couvre ce que les pointeurs de la fenêtre ne
+        voient pas : une sonde dont le `done` a déjà remis le pointeur à `None`
+        alors que son `run()` n'est pas revenu, et les QThread des fenêtres de
+        tâche encore rattachées à la fenêtre. C'est ce qui faisait tomber le
+        processus à la fermeture (« QThread: Destroyed while thread is still
+        running »), Qt détruisant les enfants de la fenêtre pendant la
+        finalisation de Python (vécu 02/12/2026 : sonde de redémarrage en vol,
+        absente de `_background_workers`).
         """
-        return bool(self._background_workers())
+        if self._background_workers():
+            return True
+        return any(_is_running(worker) for worker in self.findChildren(QThread))
 
     def _settle_workers(self, entries, budget: float = 3.0) -> None:
         """Arrête les sondes de fond avant la fermeture de la fenêtre.
@@ -3154,6 +3173,7 @@ class MainWindow(QMainWindow):
             (self._avahi_worker, 2.0),
             # La sonde Vulkan charge le pilote : quelques secondes.
             (self._hardware_worker, 4.0),
+            (self._reboot_worker, 2.0),
             *[(worker, 2.0)
               for worker in self._remote_hardware_workers.values()],
             *[(worker, 2.0) for worker in self._remote_check_workers],
