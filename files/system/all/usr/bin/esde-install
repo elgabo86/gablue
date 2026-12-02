@@ -132,7 +132,7 @@ if ! command -v update-desktop-database &> /dev/null; then
     exit 1
 fi
 
-# Vérifier si jq est installé (nécessaire pour parser l'API GitLab)
+# Vérifier si jq est installé (nécessaire pour parser l'API Forgejo)
 if ! command -v jq &> /dev/null; then
     echo "Erreur : jq n'est pas installé." >&2
     exit 1
@@ -180,12 +180,14 @@ if [ ! -w "$DOWNLOAD_DIR" ]; then
     fail "Pas de permission d'écriture dans $DOWNLOAD_DIR."
 fi
 
-# URL de l'API GitLab pour les releases
-API_URL="https://gitlab.com/api/v4/projects/es-de%2Femulationstation-de/releases"
+# API Forgejo de l'amont (git.es-de.org) : ES-DE n'est plus publié sur GitLab,
+# dont l'API ne rend plus aucune release (constaté 02/12/2026). Les assets
+# pointent vers packages.es-de.org.
+API_URL="https://git.es-de.org/api/v1/repos/application/es-de-frontend/releases/latest"
 
 # Récupérer le lien de ES-DE_x64.AppImage
 echo "Récupération du lien de téléchargement..."
-DOWNLOAD_URL=$(curl -s --retry 3 "$API_URL" | jq -r '.[0].assets.links[] | select(.name == "ES-DE_x64.AppImage") | .url')
+DOWNLOAD_URL=$(curl -s --retry 3 "$API_URL" | jq -r '.assets[] | select(.name == "ES-DE_x64.AppImage") | .browser_download_url')
 
 if [ -z "$DOWNLOAD_URL" ]; then
     fail "Impossible de trouver le lien de téléchargement pour ES-DE_x64.AppImage."

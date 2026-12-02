@@ -62,9 +62,15 @@ desktop = "esde"
 install_args = ["--yes"]
 engine = false
 
+# ES-DE a quitté GitLab : sources et releases vivent sur git.es-de.org
+# (Forgejo, compatible API Gitea), les binaires sur packages.es-de.org.
+# Le projet GitLab n'expose plus de release (`/-/releases.atom` → 404), d'où
+# « Applications : vérification impossible · 1 non vérifiée : ES-DE »
+# (constaté 02/12/2026). L'asset x64 est celui que télécharge `esde-install`.
 [app.release]
-kind = "gitlab"
-project = "es-de/emulationstation-de"
+kind = "gitea"
+api = "https://git.es-de.org/api/v1/repos/application/es-de-frontend/releases/latest"
+asset_regex = '^ES-DE_x64\.AppImage$'
 
 [[app]]
 key = "azahar"

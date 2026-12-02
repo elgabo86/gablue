@@ -61,6 +61,18 @@ ATOM_GITLAB = (
     '<link href="https://gitlab.com/es-de/emulationstation-de/'
     '-/releases/v3.5.0"/></entry></feed>'
 )
+# ES-DE est passé sur git.es-de.org (Forgejo) : `releases/latest` nomme le tag
+# et les assets, qui pointent vers packages.es-de.org (constaté 02/12/2026).
+RELEASE_ESDE = (
+    '{"tag_name": "v3.5.0", "published_at": "2026-09-30T11:21:15+02:00",'
+    ' "assets": ['
+    '{"name": "ES-DE_x64_SteamDeck.AppImage",'
+    ' "browser_download_url": "https://packages.es-de.org/release/3.5.0/'
+    'ES-DE_x64_SteamDeck.AppImage"},'
+    '{"name": "ES-DE_x64.AppImage",'
+    ' "browser_download_url": "https://packages.es-de.org/release/3.5.0/'
+    'ES-DE_x64.AppImage"}]}'
+)
 # Page telle que GitHub la sert : AppImage ET zsync du même nom, le motif
 # ancré doit choisir l'AppImage (sinon on télécharge 8 octets de zsync).
 EXPANDED_EDEN = (
@@ -191,11 +203,30 @@ class AtomTest(unittest.TestCase):
                 engine.tag_from_atom("zortos293/Lichii"), "build-65"
             )
 
-    def test_gitlab_tag(self):
-        # Même analyse pour un flux GitLab (`/-/releases/<tag>`).
-        with mock.patch.object(engine, "fetch_text", return_value=ATOM_GITLAB):
+    def test_forgejo_release(self):
+        # ES-DE (Forgejo) : le tag vient de `releases/latest`, l'asset x64 de
+        # la liste — le SteamDeck et le dmg ne doivent pas être retenus.
+        with mock.patch.object(
+            engine, "fetch_text", return_value=RELEASE_ESDE
+        ):
             catalog = engine.load_catalog()
             info = engine.resolve(engine.find_app(catalog, "esde"))
+        self.assertEqual(info["tag"], "v3.5.0")
+        self.assertEqual(info["version"], "v3.5.0")
+        self.assertEqual(info["name"], "ES-DE_x64.AppImage")
+        self.assertEqual(
+            info["url"],
+            "https://packages.es-de.org/release/3.5.0/ES-DE_x64.AppImage",
+        )
+
+    def test_gitlab_tag(self):
+        # Le type `gitlab` reste armé par le moteur, même si plus aucune
+        # application du catalogue ne l'utilise.
+        app = {"key": "x", "name": "X", "release": {
+            "kind": "gitlab", "project": "es-de/emulationstation-de",
+        }}
+        with mock.patch.object(engine, "fetch_text", return_value=ATOM_GITLAB):
+            info = engine.resolve(app)
         self.assertEqual(info["tag"], "v3.5.0")
         self.assertEqual(info["version"], "3.5.0")
 
