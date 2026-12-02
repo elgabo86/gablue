@@ -84,6 +84,7 @@ struct config {
     int res_w, res_h;         /* 0 = résolution source */
     int audio;
     int auto_replay;          /* démarrer le replay seul avec un jeu LGP/WGP */
+    int quitter_apres;        /* s de repos avant sortie propre (0 = jamais) */
     char dossier[512];
     char socket[512];
 };
@@ -100,6 +101,15 @@ static void config_defaut(struct config *c)
     c->plafond = 0;           /* 0 = flips (AUTO) : cadence réelle de l'écran */
     c->replay_sec = 30;
     c->audio = 1;
+    /* Repos : un démon qui ne sert que la socket garde ~68 Mo de RSS, dont
+     * ~56 Mo de pages de libav simplement mappées (mesuré le 02/12/2026).
+     * Il sort donc seul après 10 min sans rien à faire — sortie PROPRE (code
+     * 0), donc `Restart=on-failure` ne le relance pas ; `recorder.sh` et
+     * `replay.sh` le redémarrent à la première demande, `status` répond
+     * « inactif (démon arrêté) » entre-temps. Le replay AUTOMATIQUE, lui,
+     * suppose un démon vivant (il surveille l'apparition d'un jeu) : il est
+     * exempté dans `thread_auto`. */
+    c->quitter_apres = 600;
     snprintf(c->dossier, sizeof c->dossier, "%s/Vidéos/Captures", getenv("HOME") ?: ".");
     const char *rt = getenv("XDG_RUNTIME_DIR");
     snprintf(c->socket, sizeof c->socket, "%s/gablue/gpad-rec.sock", rt ? rt : "/run/user/1000");
@@ -130,6 +140,7 @@ static void config_lit_fichier(struct config *c)
         }
         else if (!strcmp(k, "audio")) c->audio = strcmp(v, "none") != 0;
         else if (!strcmp(k, "auto_replay")) c->auto_replay = atoi(v);
+        else if (!strcmp(k, "quitter_apres")) c->quitter_apres = atoi(v);
         /* `dossier=` vide = dossier par défaut : un outil qui « remet par
          * défaut » n'a pas à connaître notre chemin, et une valeur vide ne doit
          * jamais faire écrire à la racine (mkdir("") échoue, puis "/Video_…") */
@@ -147,6 +158,9 @@ static void config_finalise(struct config *c)
     if (getenv("RECORD_FPS")) c->plafond = atoi(getenv("RECORD_FPS"));
     if (getenv("RECORD_AUDIO")) c->audio = *getenv("RECORD_AUDIO") != 0;
     if (getenv("REPLAY_SEC")) c->replay_sec = atoi(getenv("REPLAY_SEC"));
+    /* Banc : mesurer la sortie au repos sans attendre 10 min. */
+    if (getenv("QUITTER_APRES")) c->quitter_apres = atoi(getenv("QUITTER_APRES"));
+    if (c->quitter_apres < 0) c->quitter_apres = 0;
     if (c->qualite < 1) c->qualite = 1;
     if (c->qualite > 5) c->qualite = 5;
     if (c->replay_sec < 5) c->replay_sec = 5;
@@ -1415,17 +1429,32 @@ static int64_t mtime_conf(void)
  * C'est aussi lui qui maintient la sortie audio réveillée pendant une session :
  * le faire fermer par le thread audio serait un interblocage (ce thread peut
  * être en train d'attendre un son dans `av_read_frame`, et c'est justement le
- * maintien qui le débloque). Il est refermé après quelques secondes de repos. */
+ * maintien qui le débloque). Il est refermé après quelques secondes de repos.
+ *
+ * Enfin, c'est lui qui SORT le démon après un long repos (`quitter_apres`) :
+ * au repos il ne sert qu'une socket, pour ~68 Mo de RSS. Sortie propre (code
+ * 0) : `Restart=on-failure` ne le relance pas, et les scripts clients
+ * (`recorder.sh`, `replay.sh`) le redémarrent à la première demande. Seul le
+ * replay AUTOMATIQUE a besoin d'un démon permanent : il guette l'apparition
+ * d'un jeu, donc `auto_replay=1` l'exempte. */
 static void *thread_auto(void *arg)
 {
     struct etat *e = arg;
     char jeu[1024] = {0}, suivi[1024] = {0};
     int64_t conf_vue = mtime_conf();
     int repos = 0;
+    int64_t oisif_depuis = maintenant_us();
     while (!e->arret) {
         struct timespec ts = { 0, 500 * 1000000L };
         nanosleep(&ts, NULL);
         int besoin = e->rec_demande || e->replay_demande;
+        if (besoin || e->cfg.auto_replay) oisif_depuis = maintenant_us();
+        else if (e->cfg.quitter_apres > 0 &&
+                 maintenant_us() - oisif_depuis >= (int64_t)e->cfg.quitter_apres * 1000000) {
+            logx("repos depuis %d s : sortie du démon (quitter_apres)", e->cfg.quitter_apres);
+            e->arret = 1;
+            break;
+        }
         if (e->garde) {
             if (besoin) { garde_ouvre(e->garde); repos = 0; }
             else if (e->garde->actif && ++repos > 6) { garde_ferme(e->garde); repos = 0; }
@@ -2011,6 +2040,8 @@ static void *thread_ctl(void *arg)
     }
     e->srv = srv;
     logx("socket de contrôle: %s", sa.sun_path);
+    if (e->cfg.quitter_apres > 0)
+        logx("repos: sortie du démon après %d s", e->cfg.quitter_apres);
 
     while (!e->arret) {
         int fd = accept(srv, NULL, NULL);
@@ -2141,6 +2172,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--qualite")) { e.cfg.qualite = atoi(v); i++; }
         else if (!strcmp(a, "--fps")) { e.cfg.plafond = !strcmp(v, "flips") ? 0 : atoi(v); i++; }
         else if (!strcmp(a, "--replay-sec")) { e.cfg.replay_sec = atoi(v); i++; }
+        /* `--quitter-apres 0` = démon permanent (banc, ou qui veut l'état
+         * toujours lisible) ; défaut : 600 s de repos. */
+        else if (!strcmp(a, "--quitter-apres")) { e.cfg.quitter_apres = atoi(v); i++; }
         else if (!strcmp(a, "--scale")) { sscanf(v, "%dx%d", &e.cfg.res_w, &e.cfg.res_h); i++; }
         else if (!strcmp(a, "--dix-bits")) e.cfg.dix_bits = 1;
         else if (!strcmp(a, "--no-audio")) e.cfg.audio = 0;
@@ -2196,6 +2230,11 @@ int main(int argc, char **argv)
         int ms = ring_sauve(&e, f, sizeof f);
         if (ms < 0) logx("sauvegarde replay: échec (%s)", e.erreur);
     }
+    /* Le tampon de l'anneau vit dans `e.tampon` : `rmdir` (pas `rm -rf`) ne
+     * retire que s'il est vide, donc jamais un segment en cours. Le démon
+     * sortant maintenant seul au repos, laisser le dossier derrière lui
+     * empilerait un dossier vide par session dans /dev/shm. */
+    rmdir(e.tampon);
     logx("%" PRId64 " frames encodées", e.frames);
     return 0;
 }

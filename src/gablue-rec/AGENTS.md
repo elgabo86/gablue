@@ -346,6 +346,7 @@ Les variables d'environnement (`RECORD_DIR`, `RECORD_RES`, `RECORD_FPS`,
 | `resolution` | `source` | `source` (natif, barème sur la taille réelle), ou une taille en `LxH` : `1280x720`, `1920x1080`, `2560x1440` |
 | `audio` | `default_output` | `default_output` ou `none` |
 | `auto_replay` | `0` | `1` = replay automatique dès qu'un `.lgp`/`.wgp` tourne |
+| `quitter_apres` | `600` | secondes de repos avant que le démon **sorte** (0 = jamais) — voir « Démon au repos » |
 | `dossier` | `~/Vidéos/Captures` | sortie des fichiers ; **vide = défaut** (un outil qui « remet par défaut » retire juste la valeur) |
 
 Niveaux de qualité — base **1080p60 en H.264** (le cas par défaut), puis
@@ -395,6 +396,35 @@ n'a **aucun plafond** : sur du grain, des particules ou une scène très détail
 il peut monter à plusieurs centaines de Mbit/s. C'est pour ça qu'il n'est pas le
 défaut, malgré sa qualité.
 
+## Démon au repos : il sort seul
+
+Mesuré le 02/12/2026 sur ce poste (Navi 44) : au repos le démon ne sert qu'une
+socket et garde **`VmRSS = VmHWM = 68 296 ko`**, identique 391 ms après le
+démarrage et 33 min plus tard. Répartition : `RssAnon` **12,5 Mo** (tas) et
+`RssFile` **55,7 Mo**, c'est-à-dire les pages de `libav*`/`libva` **simplement
+mappées et relogées**. Preuve du diagnostic : un python vide qui se contente de
+`dlopen` libavutil → libavcodec → libavformat → libavfilter → libavdevice, sans
+rien initialiser, passe de 11 à 76 Mo de RSS. Autrement dit, différer l'init
+(DRM, VAAPI, AAC) ne gagnerait presque rien : **c'est d'avoir libav chargé qui
+coûte**, et tout démon capable de capturer l'a chargé.
+
+D'où la sortie au repos (`quitter_apres`, défaut **600 s**, `0` = jamais) :
+`thread_auto` pose `arret` après ce temps sans `rec_demande` ni `replay_demande`.
+
+- **Sortie propre (code 0)** : `Restart=on-failure` ne relance pas — ne pas
+  « corriger » en `Restart=always`, ce serait 68 Mo éternels. Elle retire aussi
+  le dossier tampon `/dev/shm/gpad-rec-<pid>` (`rmdir`, jamais `rm -rf` : un
+  segment encore dedans n'est pas touché) — sans ça chaque session laissait un
+  dossier vide dans `/dev/shm`.
+- Entre-temps la socket n'existe plus : `recorder.sh status` répond **« inactif
+  (démon arrêté) »** (`replay.sh` idem) et l'overlay affiche simplement inactif.
+  `recorder.sh`/`replay.sh` le **relancent** à la première demande
+  (`assure_daemon`, 391 ms mesurés jusqu'à la socket disponible).
+- **Seule exemption : `auto_replay=1`**, qui suppose un démon vivant pour guetter
+  l'apparition d'un jeu — c'est le seul réglage qui garde les ~68 Mo au repos.
+- Banc : `--quitter-apres 5` ou `QUITTER_APRES=5` (la variable d'environnement
+  passe après l'argument, comme les autres `RECORD_*`).
+
 ## Protocole de la socket
 
 `$XDG_RUNTIME_DIR/gablue/gpad-rec.sock`, une ligne JSON par message, réponse
@@ -423,7 +453,10 @@ avec l'état courant) ; `record.stop` est **synchrone** (répond après la
 finalisation du mp4) ; `replay.save` répond avec le chemin **final** (après
 rename) pour que l'overlay n'ait plus à lire un journal ; `pending` dit qu'un
 `recorder.conf` modifié attend la fermeture du fichier courant ; `quit` arrête
-proprement (finalise l'enregistrement, libère DRM et VAAPI).
+proprement (finalise l'enregistrement, libère DRM et VAAPI). Le démon peut
+**avoir disparu** (sortie au repos, cf. « Démon au repos ») : aucun client ne
+suppose la socket présente — `recorder.sh`/`replay.sh` le relancent, `status`
+répond « inactif (démon arrêté) ».
 
 `grec` est le client de cette socket pour le clavier et le `.desktop` :
 

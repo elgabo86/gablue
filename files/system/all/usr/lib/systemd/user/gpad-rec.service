@@ -5,6 +5,12 @@ Documentation=file:///usr/share/ublue-os/gablue/AGENTS.md
 # Il ne sert QUE la socket ; il capture seulement sur demande (enregistrement,
 # replay, ou replay automatique d'un jeu LGP/WGP) et libère le moteur au repos.
 #
+# Il SORT aussi après 10 min de repos (`quitter_apres`, défaut dans
+# gpad-rec.c) : au repos il ne sert qu'une socket pour ~68 Mo de RSS, dont
+# ~56 Mo de pages de libav simplement mappées. Sortie propre (code 0), donc
+# `Restart=on-failure` ne le relance pas ; `recorder.sh`/`replay.sh` le
+# redémarrent à la première demande. NE PAS passer à `Restart=always`.
+#
 # PAS de `PartOf=graphical-session.target` (retiré le 27/11/2026) : un passage
 # bureau ⇄ console arrête les cibles plasma, donc le démon avec elles — et la
 # session console ne redémarre jamais `graphical-session.target`, d'où un

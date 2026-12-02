@@ -364,8 +364,11 @@ sessions ; un `start` sur une unité déjà `active` ne rafraîchit pas son
 
 L'overlay est un **client de la socket** de `gpad-rec` (`capture::etat()`) : il
 n'imagine jamais l'état, il lit `recording`/`replay`/`pending` au moment de
-dessiner. Les gestes (accueil, donc à un appui d'ouverture) et les réglages
-(catégorie `CAPTURE`) :
+dessiner. Le démon peut être **sorti** (il quitte après 10 min de repos, cf.
+`../gablue-rec/AGENTS.md` § « Démon au repos ») : l'overlay affiche alors
+simplement inactif et ne le démarre jamais lui-même — c'est `recorder.sh` /
+`replay.sh` qui le relancent, au moment du geste. Les gestes (accueil, donc à
+un appui d'ouverture) et les réglages (catégorie `CAPTURE`) :
 
 | Page | Ligne | Effet |
 |---|---|---|
