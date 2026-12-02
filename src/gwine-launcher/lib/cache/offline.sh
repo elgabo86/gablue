@@ -519,7 +519,10 @@ auto_update_components() {
     local has_runner=false
     local has_dxvk=false
     local has_vkd3d=false
+    local has_d7vk=false
     local has_linuwux=false
+    local needs_d7vk_update=false
+    local latest_d7vk=""
     
     # Obtenir le mode DXVK actuel (standard ou async)
     local dxvk_mode
@@ -553,7 +556,22 @@ auto_update_components() {
             rm -rf "$vkd3d_dir"
         fi
     fi
-    
+
+    # D7VK est absent de la détection de version historique : une version en
+    # retard n'y déclenchait aucun téléchargement, `--init` réinstallait le
+    # cache existant et Gablue Manager continuait d'annoncer « D7VK 2.3 → 2.4 »
+    # après chaque init (vécu 02/12/2026).
+    local d7vk_dir
+    d7vk_dir=$(find_component_dir "$D7VK_CACHE_DIR" "d7vk-*")
+    if [ -n "$d7vk_dir" ]; then
+        if component_dir_complete "$d7vk_dir" "ddraw.dll"; then
+            has_d7vk=true
+        else
+            echo "Dossier D7VK incomplet dans le cache ($(basename "$d7vk_dir")), purge..."
+            rm -rf "$d7vk_dir"
+        fi
+    fi
+
     if find_linuwux_so >/dev/null 2>&1; then
         has_linuwux=true
     else
@@ -568,8 +586,23 @@ auto_update_components() {
     if curl -s --max-time 5 https://github.com > /dev/null 2>&1; then
         has_network=true
     fi
-    
-    if [ "$has_runner" = false ] || [ "$has_dxvk" = false ] || [ "$has_vkd3d" = false ]; then
+
+    # D7VK : absent ou plus récent que le cache → téléchargement. Évalué hors
+    # du bloc « tout est présent » ci-dessous pour que le mode DXVK async
+    # (qui ne passe pas par download_updated_dxvk_vkd3d) le prenne aussi.
+    if [ "$has_network" = true ] && [ "$has_d7vk" = true ]; then
+        local current_d7vk=""
+        d7vk_dir=$(find_component_dir "$D7VK_CACHE_DIR" "d7vk-*")
+        [ -n "$d7vk_dir" ] && current_d7vk=$(basename "$d7vk_dir" | sed 's/^d7vk-//')
+        latest_d7vk=$(get_latest_d7vk_version)
+        if [ -n "$latest_d7vk" ] && compare_versions "$latest_d7vk" "$current_d7vk"; then
+            needs_d7vk_update=true
+        fi
+    fi
+
+    if [ "$has_runner" = false ] || [ "$has_dxvk" = false ] || \
+       [ "$has_vkd3d" = false ] || [ "$has_d7vk" = false ] || \
+       [ "$needs_d7vk_update" = true ]; then
         need_download=true
         
         if [ "$has_network" = false ]; then
@@ -686,6 +719,18 @@ auto_update_components() {
                 download_updated_dxvk_vkd3d --no-confirm || error_exit "Échec du téléchargement de DXVK/VKD3D"
             elif [ "$has_network" = true ]; then
                 download_updated_dxvk_vkd3d --no-confirm
+            fi
+        fi
+
+        # D7VK est aussi géré par download_updated_dxvk_vkd3d en mode standard ;
+        # l'appel reste nécessaire en mode DXVK async et pour un D7VK seul en
+        # retard. Idempotent : version déjà en cache = no-op.
+        if [ "$has_d7vk" = false ] || [ "$needs_d7vk_update" = true ]; then
+            echo "  - Installation de D7VK..."
+            if [ -n "$latest_d7vk" ]; then
+                download_d7vk "$latest_d7vk" || error_exit "Échec du téléchargement de D7VK"
+            else
+                download_d7vk --no-confirm || error_exit "Échec du téléchargement de D7VK"
             fi
         fi
     else
