@@ -49,6 +49,41 @@ component_cache_file() {
     echo "$WINCOMPONENTS_CACHE/$name/$(basename "$primary")"
 }
 
+# Répare un préfixe dont la version de Windows est restée sur une valeur de
+# compatibilité posée par un installateur (winxp, win2k…). Cette clé est
+# GLOBALE (`HKCU\Software\Wine\Version`) : TOUS les programmes la voient, et un
+# jeu UE5 refuse alors de démarrer — « This OS does not support a required
+# feature » (Error_OSNotSupported, émis avant tout code de protection).
+# Vécu 02/12/2026 : WMP9 avait laissé `winxp`, Sonic Racing CrossWorlds ne
+# démarrait plus. Les installateurs n'écrivent plus cette clé (AppDefaults à la
+# place) ; ce filet rattrape les préfixes déjà cassés au prochain --init.
+# Pourquoi l'arrêt de wineserver : Wine n'écrit son registre sur disque qu'à
+# l'extinction de ses clients, et un serveur resté vivant depuis un installateur
+# peut réécrire l'ancienne valeur APRÈS la suppression (racine du bug) — la
+# suppression seule ne tient pas. Deux essais bornés, aucun sleep.
+reset_stray_winver() {
+    local key='HKEY_CURRENT_USER\Software\Wine' ver try
+    for try in 1 2; do
+        ver=$(WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg query "$key" /v Version 2>/dev/null \
+              | sed -n 's/.*REG_SZ[[:space:]]*//p' | tr -d '\r' | head -1)
+        case "$ver" in
+            winxp|win2k|win98|win95|win31|nt40) ;;
+            *) return 0 ;;
+        esac
+        echo "  ⚠ Version Windows du préfixe restée à '$ver' (installateur) — remise par défaut"
+        WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg delete "$key" /v Version /f >/dev/null 2>&1 || true
+        WINEPREFIX="$WINEPREFIX" "$WINESERVER_BIN" -k >/dev/null 2>&1 || true
+    done
+    ver=$(WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg query "$key" /v Version 2>/dev/null \
+          | sed -n 's/.*REG_SZ[[:space:]]*//p' | tr -d '\r' | head -1)
+    if [ -n "$ver" ]; then
+        echo "  ⚠ Version Windows du préfixe toujours à '$ver' après réparation"
+        return 1
+    fi
+    echo "  ✓ Version Windows du préfixe : valeur par défaut (plus de compatibilité forcée)"
+    return 0
+}
+
 download_component() {
     local name="$1"
     local urls="${COMPONENT_URLS[$name]}"
@@ -228,12 +263,31 @@ EOS
         echo "  ✗ $name : aucun code retour après ${limit}s"
     fi
 
-    # Teardown du display jetable : TERM puis KILL, et par motif pour emporter
-    # le reaper (gamescope ignore TERM). Rien ne doit rester vivant.
+    # Teardown du display jetable : l'ARBRE d'abord (enfants les plus profonds
+    # en premier), gamescope ensuite, puis par motif pour emporter le reaper
+    # (gamescope ignore TERM). Tuer gamescope d'abord reparentait ses enfants à
+    # systemd et les laissait vivants — 15 winedevice.exe de l'init du
+    # 02/12/2026 ont survécu 22 min, avec leur wineserver qui réécrivait
+    # ensuite le registre du préfixe (version winxp ressuscitée). Rien ne doit
+    # rester vivant.
+    kill_process_tree "$gs_pid" KILL
     kill -TERM "$gs_pid" 2>/dev/null
     kill -KILL "$gs_pid" 2>/dev/null
     pkill -KILL -f "$tmp_dir" 2>/dev/null
     wait "$gs_pid" 2>/dev/null
+
+    # Les processus Wine de l'installateur (winedevice, services…) se détachent
+    # en session PROPRE : ni l'arbre, ni le groupe, ni le motif de ligne de
+    # commande ne les atteignent. Ils portent en revanche
+    # `XDG_RUNTIME_DIR=<répertoire du display jetable>` (transmis par gamescope)
+    # → c'est le marqueur fiable pour les emporter.
+    local _pid _env
+    for _pid in $(pgrep -f '\.exe' 2>/dev/null); do
+        _env=$( { tr '\0' '\n' < "/proc/$_pid/environ"; } 2>/dev/null ) || continue
+        if grep -qx "XDG_RUNTIME_DIR=$tmp_dir" <<<"$_env"; then
+            kill -KILL "$_pid" 2>/dev/null || true
+        fi
+    done
     rm -rf "$tmp_dir"
 
     if [ "$rc" -ne 0 ]; then

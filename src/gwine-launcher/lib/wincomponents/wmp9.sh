@@ -6,27 +6,20 @@
 # Dépendances : wsh57 (Windows Script Host 5.7)
 ################################################################################
 
-_wmp9_save_winver() {
-    _WMP9_SAVED_WINVER=""
-    local current
-    current=$(WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg query 'HKEY_CURRENT_USER\Software\Wine' /v Version 2>/dev/null | grep -oE 'win[a-z0-9]+' | head -1) || true
-    _WMP9_SAVED_WINVER="$current"
-}
-
-_wmp9_set_winver() {
-    local ver="$1"
-    WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg delete 'HKEY_CURRENT_USER\Software\Wine' /v Version /f >/dev/null 2>&1 || true
-    if [ "$ver" != "default" ]; then
-        WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg add 'HKEY_CURRENT_USER\Software\Wine' /v Version /d "$ver" /f >/dev/null 2>&1 || true
-    fi
-}
-
-_wmp9_restore_winver() {
-    if [ -n "$_WMP9_SAVED_WINVER" ]; then
-        _wmp9_set_winver "$_WMP9_SAVED_WINVER"
-    else
-        WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg delete 'HKEY_CURRENT_USER\Software\Wine' /v Version /f >/dev/null 2>&1 || true
-    fi
+# Version de Windows vue par UN SEUL exécutable
+# (`HKCU\Software\Wine\AppDefaults\<exe>\Version`), jamais par la version
+# GLOBALE du préfixe (`HKCU\Software\Wine\Version`) que voyaient tous les jeux.
+# La version globale ne doit pas servir ici : WMP9 l'a laissée sur `winxp` le
+# 02/12/2026, et chaque jeu a cru tourner sur un Windows de 2001 — un jeu UE5
+# refuse alors de démarrer (« This OS does not support a required feature »,
+# Error_OSNotSupported, avant tout code de protection). L'AppDefault n'a rien
+# à restaurer : elle ne concerne que l'installateur, et aucune restauration
+# ratée ne peut casser le préfixe.
+_wmp9_app_winver() {
+    local exe="$1" ver="$2"
+    WINEPREFIX="$WINEPREFIX" "$WINE_BIN" reg add \
+        "HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\$exe" \
+        /v Version /d "$ver" /f >/dev/null 2>&1 || true
 }
 
 install_wsh57() {
@@ -99,8 +92,9 @@ install_wmp9() {
         return 1
     fi
     
-    _wmp9_save_winver
-    _wmp9_set_winver "winxp"
+    # Version XP pour les seuls installateurs WMP9 (jamais le préfixe entier).
+    _wmp9_app_winver "MPSetup.exe" "winxp"
+    _wmp9_app_winver "setup_wm.exe" "winxp"
     
     rm -f "$win32_sys/wmvcore.dll" "$win32_sys/wmp.dll" 2>/dev/null || true
     rm -f "$win64_sys/wmvcore.dll" "$win64_sys/wmp.dll" 2>/dev/null || true
@@ -120,12 +114,11 @@ install_wmp9() {
     if [ ! -f "$tmp_dir/setup_wm.exe" ]; then
         echo "  ✗ setup_wm.exe non trouvé après extraction"
         rm -rf "$tmp_dir"
-        _wmp9_restore_winver
         return 1
     fi
     
     local saved_cwd="$PWD"
-    cd "$tmp_dir" || { rm -rf "$tmp_dir"; _wmp9_restore_winver; return 1; }
+    cd "$tmp_dir" || { rm -rf "$tmp_dir"; return 1; }
     
     # setup_wm.exe est un installeur de type Windows : fenêtre requise même en
     # /Quiet (display virtuel fourni par run_installer_quiet si l'init est
@@ -144,8 +137,6 @@ install_wmp9() {
     
     rm -rf "$tmp_dir"
     
-    _wmp9_restore_winver
-    
     echo "  ✓ WMP9 installé"
     return 0
 }
@@ -160,9 +151,8 @@ _wmp9_install_codecs() {
         return 1
     fi
     
-    local saved
-    saved="$_WMP9_SAVED_WINVER"
-    _wmp9_set_winver "win2k"
+    # win2k pour le seul auto-extracteur des codecs (AppDefault, pas le préfixe).
+    _wmp9_app_winver "WM9Codecs9x.exe" "win2k"
     
     local saved_cwd="$PWD"
     cd "$(dirname "$cache_codecs")" || return 1
@@ -172,10 +162,6 @@ _wmp9_install_codecs() {
         || WINCOMPONENTS_FAILED+=("wm9codecs")
     
     cd "$saved_cwd"
-    
-    if [ -n "$saved" ]; then
-        _wmp9_set_winver "$saved"
-    fi
     
     echo "    ✓ Codecs WMP9 installés"
     return 0

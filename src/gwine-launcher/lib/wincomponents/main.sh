@@ -52,6 +52,13 @@ install_all_wincomponents() {
     
     install_wmp9
     
+    # Le préfixe doit finir sur la version de Windows PAR DÉFAUT : une valeur de
+    # compatibilité laissée en global (winxp…) fait croire à chaque jeu qu'il
+    # tourne sur un vieux Windows (UE5 : « This OS does not support a required
+    # feature »). Les installateurs n'écrivent plus cette clé (AppDefaults),
+    # ceci répare les préfixes déjà cassés.
+    reset_stray_winver || true
+    
     echo "✓ Installation des composants Windows terminée"
 
     # .NET installe SA copie du runtime VC++ (clés Runtimes plus anciennes —
