@@ -174,6 +174,11 @@ download_missing_components() {
         echo "Téléchargement du runtime de profil CPU..."
         download_linuwux --no-confirm || echo "Warning: Échec du téléchargement du runtime de profil CPU"
     fi
+
+    if ! find_artitux_so >/dev/null 2>&1; then
+        echo "Téléchargement d'Artitux (releases Artifact)..."
+        download_artitux --no-confirm || echo "Warning: Échec du téléchargement d'Artitux"
+    fi
 }
 
 # Indique si le cache local est incomplet (mono/gecko, dxvk ou vkd3d manquant).
@@ -678,6 +683,17 @@ auto_update_components() {
             fi
         fi
 
+        # Runtime Artifact (Artitux) : même logique que LinUwUx, deux
+        # composants distincts cohabitent dans le cache.
+        local latest_artitux current_artitux=""
+        latest_artitux=$(get_latest_artitux_version)
+        current_artitux=$(get_artitux_cached_version)
+        if [ -n "$latest_artitux" ]; then
+            if [ -z "$current_artitux" ] || compare_versions "$latest_artitux" "$current_artitux"; then
+                need_download=true
+            fi
+        fi
+
         if is_nvidia_gpu; then
             local latest_nvapi
             latest_nvapi=$(get_latest_dxvk_nvapi_version)
@@ -742,6 +758,16 @@ auto_update_components() {
     if [ "$has_linuwux" = false ] || [ "$need_download" = true ]; then
         if [ "$has_network" = true ]; then
             download_linuwux --no-confirm || true
+        fi
+    fi
+
+    # Idem pour Artitux (releases Artifact) : composant séparé, téléchargé
+    # seulement s'il manque ou qu'une version plus récente existe.
+    local has_artitux_now=false
+    find_artitux_so >/dev/null 2>&1 && has_artitux_now=true
+    if [ "$has_artitux_now" = false ] || [ "$need_download" = true ]; then
+        if [ "$has_network" = true ]; then
+            download_artitux --no-confirm || true
         fi
     fi
 }
@@ -868,9 +894,13 @@ prepare_full_offline_cache() {
     fi
     echo ""
     
-    echo "5. Préparation du runtime de profil CPU..."
+    echo "5. Préparation des runtimes de profil (LinUwUx, Artitux)..."
     if ! download_linuwux --no-confirm 2>/dev/null; then
         echo "   ⚠️ Échec du téléchargement du runtime de profil CPU"
+        failed=true
+    fi
+    if ! download_artitux --no-confirm 2>/dev/null; then
+        echo "   ⚠️ Échec du téléchargement d'Artitux"
         failed=true
     fi
     echo ""

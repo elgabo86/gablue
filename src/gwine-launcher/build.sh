@@ -28,6 +28,7 @@ LIB_FILES=(
     "lib/components/mono.sh"
     "lib/components/nvapi.sh"
     "lib/components/linuwux.sh"
+    "lib/components/artitux.sh"
     "lib/components/winetricks.sh"
     "lib/wincomponents/defs.sh"
     "lib/wincomponents/utils.sh"
@@ -144,6 +145,10 @@ echo "  → Embedding LinUwUx.so (profil CPU)"
 echo "GWINE_LINUWUX_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/LinUwUx.so")'" >> "$OUTPUT_FILE"
 echo "GWINE_LINUWUX_ID='$(sha256sum "$SCRIPT_DIR/lib/LinUwUx.so" | cut -c1-12)'" >> "$OUTPUT_FILE"
 
+echo "  → Embedding Artitux.so (releases Artifact)"
+echo "GWINE_ARTITUX_DATA='$(base64 -w0 "$SCRIPT_DIR/lib/Artitux.so")'" >> "$OUTPUT_FILE"
+echo "GWINE_ARTITUX_ID='$(sha256sum "$SCRIPT_DIR/lib/Artitux.so" | cut -c1-12)'" >> "$OUTPUT_FILE"
+
 cat >> "$OUTPUT_FILE" << 'RUNTIME_EXTRACT'
 
 # Extraction des shims overlayfs au runtime
@@ -169,6 +174,22 @@ _gwine_extract_linuwux() {
     [ "$size" -gt 10000 ] && return 0
     [ -n "${GWINE_LINUWUX_DATA:-}" ] || return 1
     if echo "$GWINE_LINUWUX_DATA" | base64 -d > "$tmp" 2>/dev/null; then
+        mv -f "$tmp" "$so"
+    else
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    fi
+}
+
+# Extraction du runtime Artifact au runtime (même contrat que LinUwUx)
+_gwine_extract_artitux() {
+    mkdir -p "$GWINE_DIR/artitux"
+    local so="${ARTITUX_SO:-$GWINE_DIR/artitux/Artitux.so}"
+    local tmp="$so.part" size
+    size=$(stat -c %s "$so" 2>/dev/null || echo 0)
+    [ "$size" -gt 50000 ] && return 0
+    [ -n "${GWINE_ARTITUX_DATA:-}" ] || return 1
+    if echo "$GWINE_ARTITUX_DATA" | base64 -d > "$tmp" 2>/dev/null; then
         mv -f "$tmp" "$so"
     else
         rm -f "$tmp" 2>/dev/null

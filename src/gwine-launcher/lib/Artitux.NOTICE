@@ -1,0 +1,30 @@
+Artitux.so — binaire embarqué par le lanceur gwine
+===================================================
+
+Rôle : runtime LD_PRELOAD chargé dans le processus Wine 64 bits pour présenter
+un profil CPU et une mémoire partagée Windows cohérents, et gérer les releases
+« Artifact » (artifact.json, tokens, émulation VBS 1.9/2.0). Sélectionné à la
+place de LinUwUx quand le jeu embarque artifact.dll/artifact.json.
+
+Provenance
+----------
+Projet  : Artitux (Lumice/artitux), fork de LinUwUx (brcly/linuwux-runtime)
+Source  : https://github.com/Lumice/artitux
+Version : v1.1.2
+Asset   : https://github.com/Lumice/artitux/releases/download/v1.1.2/Artitux.so
+SHA256  : 1c50d2e29f7afe4384ad075fc60475ee2f391076406208c29d614eed0b9012ab
+
+Licence
+-------
+Le runtime est distribué sous GNU AGPL-3.0 (ou ultérieure). Le code source de
+la version embarquée est l'archive du tag ci-dessus :
+https://github.com/Lumice/artitux/archive/refs/tags/v1.1.2.tar.gz
+
+Le binaire est embarqué tel quel (aucune modification) dans gwine-standalone.sh
+et extrait au premier lancement vers ~/.local/share/gwine/artitux/Artitux-<id>.so
+(où <id> est les 12 premiers caractères du SHA256, écrit par build.sh).
+
+Mise à jour
+-----------
+Remplacer lib/Artitux.so par l'asset d'un tag plus récent, mettre à jour ce
+fichier (version + sha256), puis relancer build.sh.

@@ -109,6 +109,18 @@ create_cachepack() {
     else
         echo "  ✓ Runtime de profil CPU présent"
     fi
+
+    local has_artitux=false
+    if [ -d "$ARTITUX_CACHE_DIR" ]; then
+        find "$ARTITUX_CACHE_DIR" -mindepth 1 -maxdepth 1 -type d -name "artitux-*" 2>/dev/null | grep -q . && \
+            find_artitux_so >/dev/null 2>&1 && has_artitux=true
+    fi
+    if [ "$has_artitux" = false ]; then
+        echo "  ⚠️  Runtime Artifact (artitux) manquant"
+        missing_components=true
+    else
+        echo "  ✓ Runtime Artifact présent"
+    fi
     
     local wine_cache="$COMPONENTS_SOURCE/wine-cache"
     if [ ! -f "$wine_cache/wine-mono-11.3.0-x86.msi" ] || \

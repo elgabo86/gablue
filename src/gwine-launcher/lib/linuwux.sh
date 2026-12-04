@@ -143,3 +143,148 @@ linuwux_enable_for_exe() {
 
     export LD_PRELOAD="$LINUWUX_SO${LD_PRELOAD:+:$LD_PRELOAD}"
 }
+
+################################################################################
+# Runtime Artifact (Artitux)
+#
+# Fork de LinUwUx (Lumice/artitux) pour les releases « Artifact » : le jeu
+# embarque `artifact.dll`/`artifact.json` et refuse LinUwUx (constaté Rayman
+# Legends Retold, 04/12/2026). Même contrat : .so 64 bits chargé via
+# LD_PRELOAD, composant en cache, filet local lib/Artitux.so.
+################################################################################
+
+ARTITUX_DIR=""
+ARTITUX_ID=""
+ARTITUX_SO=""
+
+artitux_init_paths() {
+    [ -n "$ARTITUX_SO" ] && return 0
+    ARTITUX_DIR="$GWINE_DIR/artitux"
+    ARTITUX_ID="${GWINE_ARTITUX_ID:-dev}"
+    ARTITUX_SO="$ARTITUX_DIR/Artitux-$ARTITUX_ID.so"
+
+    local cached=""
+    if command -v find_artitux_so &>/dev/null; then
+        cached=$(find_artitux_so 2>/dev/null || true)
+    fi
+    if [ -n "$cached" ]; then
+        ARTITUX_SO="$cached"
+    fi
+}
+
+artitux_so_valid() {
+    artitux_init_paths
+    local size
+    [ -f "$ARTITUX_SO" ] || return 1
+    size=$(stat -c %s "$ARTITUX_SO" 2>/dev/null || echo 0)
+    [ "$size" -gt 50000 ]
+}
+
+artitux_ensure() {
+    artitux_init_paths
+    if ! artitux_so_valid; then
+        mkdir -p "$ARTITUX_DIR" 2>/dev/null || return 1
+
+        if command -v _gwine_extract_artitux &>/dev/null; then
+            _gwine_extract_artitux
+        fi
+
+        if ! artitux_so_valid; then
+            local src
+            for src in "${SCRIPT_DIR:-}/lib/Artitux.so" "${SCRIPT_DIR:-}/Artitux.so"; do
+                if [ -f "$src" ]; then
+                    cp -f "$src" "$ARTITUX_SO" 2>/dev/null
+                    artitux_so_valid && break
+                fi
+            done
+        fi
+
+        artitux_so_valid || { rm -f "$ARTITUX_SO" 2>/dev/null; return 1; }
+    fi
+
+    case "$ARTITUX_SO" in
+        "$ARTITUX_DIR"/*)
+            local old
+            for old in "$ARTITUX_DIR"/Artitux-*.so; do
+                [ -e "$old" ] || continue
+                [ "$old" = "$ARTITUX_SO" ] || rm -f "$old" 2>/dev/null
+            done
+            ;;
+    esac
+    return 0
+}
+
+# Artitux traite UMIP par processus via artitux_kmod (/dev/artitux) : sans le
+# module, un UMIP actif bloque le profil ; cpuid_fault reste indispensable.
+artitux_profil_possible() {
+    if grep -qw umip /proc/cpuinfo 2>/dev/null && [ ! -w /dev/artitux ]; then
+        echo "artitux: UMIP actif sans artitux_kmod — profil CPU non appliqué" >&2
+        return 1
+    fi
+    if ! grep -qw cpuid_fault /proc/cpuinfo 2>/dev/null; then
+        echo "artitux: cpuid_fault absent du noyau — profil CPU non appliqué" >&2
+        return 1
+    fi
+    return 0
+}
+
+# Release Artifact : `artifact.dll` (wrapper) et/ou `artifact.json` (manifeste)
+# traînent à la racine du jeu, parfois quelques niveaux au-dessus de l'exe
+# (Binaries/Win64, platform/steam…). Détection locale bornée, sans réseau.
+runtime_is_artifact_release() {
+    local dir
+    dir=$(dirname "$1")
+    local i
+    for i in 0 1 2 3; do
+        [ -f "$dir/artifact.dll" ] && return 0
+        [ -f "$dir/artifact.json" ] && return 0
+        [ "$dir" = "/" ] && break
+        dir=$(dirname "$dir")
+    done
+    return 1
+}
+
+artitux_enable_for_exe() {
+    artitux_init_paths
+    local exe="$1"
+
+    local machine
+    machine=$(pe_machine "$exe")
+    if [ "$machine" = "332" ]; then
+        return 0
+    fi
+
+    artitux_profil_possible || return 0
+    artitux_ensure || return 0
+
+    export LD_PRELOAD="$ARTITUX_SO${LD_PRELOAD:+:$LD_PRELOAD}"
+}
+
+# Répartiteur : Artitux pour les releases Artifact, LinUwUx sinon. Les deux
+# ne se chargent jamais ensemble (hooks CPUID/KUSER_SHARED_DATA en conflit).
+# GWINE_RUNTIME=artitux|linuwux|none force le choix ; GWINE_NO_LINUWUX=1
+# coupe tout (diagnostic).
+runtime_enable_for_exe() {
+    local exe="$1"
+    [ -z "${GWINE_NO_LINUWUX:-}" ] || return 0
+
+    case "${GWINE_RUNTIME:-auto}" in
+        none)
+            return 0
+            ;;
+        artitux)
+            artitux_enable_for_exe "$exe"
+            return $?
+            ;;
+        linuwux)
+            linuwux_enable_for_exe "$exe"
+            return $?
+            ;;
+    esac
+
+    if runtime_is_artifact_release "$exe"; then
+        artitux_enable_for_exe "$exe"
+    else
+        linuwux_enable_for_exe "$exe"
+    fi
+}

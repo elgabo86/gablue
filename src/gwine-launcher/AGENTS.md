@@ -87,7 +87,9 @@ src/gwine-launcher/
 │   ├── composefs_statfs_shim32.so # Shim 32-bit compilé
 │   ├── linuwux.sh           # Profil CPU/mémoire des jeux à protection stricte
 │   ├── components/linuwux.sh # Composant : téléchargement du runtime dans le cache
+│   ├── components/artitux.sh # Composant : runtime des releases Artifact (fork LinUwUx)
 │   ├── LinUwUx.so           # Runtime 64-bit (source et licence : LinUwUx.NOTICE)
+│   ├── Artitux.so           # Runtime Artifact 64-bit (source et licence : Artitux.NOTICE)
 │   ├── mode-init.sh         # Redirection vers modules modes/
 │   ├── modes/               # Modules d'initialisation
 │   │   ├── init-main.sh         # init_prefix_only, init_wineprefix

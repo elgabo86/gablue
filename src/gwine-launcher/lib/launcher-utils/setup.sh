@@ -158,8 +158,9 @@ setup_wine_environment() {
     
     # Profil CPU/mémoire pour les jeux à protection stricte : runtime chargé
     # automatiquement, avant l'exec de Wine (aucun réglage utilisateur).
-    if command -v linuwux_enable_for_exe &>/dev/null; then
-        linuwux_enable_for_exe "$exe_path"
+    # LinUwUx par défaut, Artitux pour les releases Artifact (artifact.dll).
+    if command -v runtime_enable_for_exe &>/dev/null; then
+        runtime_enable_for_exe "$exe_path"
     fi
 
     # Configuration du cache DXVK - utiliser le chemin standard avec symlink
