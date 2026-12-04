@@ -753,7 +753,14 @@ possible ici :
   fenêtre et non descendant ; c'est le piège déjà documenté dans
   `scripts/killthemall` (tuer le démon d'abord laisse le jeu figé sur des
   lectures FUSE mortes) ;
-- pas de scan global de `/proc` : uniquement l'arbre du pid de la fenêtre.
+- pas de scan global de `/proc` pour tuer des jeux ou des montages : uniquement
+  l'arbre du pid de la fenêtre. **Seule exception**, un balayage restreint aux
+  `winedbg` **orphelins** (`ppid == 1`, `tuer_winedbg_orphelins()` appelé après
+  un kill réussi) : un débogueur Wine reparenté n'a plus de fenêtre pour le
+  cibler, et tant qu'il vit le wineserver reste en vie — le lancement suivant
+  rejoint alors une session morte (« Mode joiner ») et le jeu refuse de
+  démarrer (vécu 05/12/2026 : Rayman Legends Retold). Un `winedbg` dont le
+  parent vit encore (autre jeu en cours) n'est jamais touché.
 
 ## Logo, nom et icône du jeu lancé (glauncher, gwine, lgplaunch)
 

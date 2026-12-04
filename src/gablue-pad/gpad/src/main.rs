@@ -1846,6 +1846,52 @@ fn descendants(racine: i32) -> Vec<i32> {
     out
 }
 
+/// Débogueurs Wine **orphelins** (jeu planté, puis son processus disparu) :
+/// reparentés à systemd, aucune fenêtre ne permet de les viser. Tant qu'un
+/// seul vit, le wineserver reste en vie et le lancement suivant rejoint une
+/// session morte (« Mode joiner »), d'où un jeu qui refuse de démarrer.
+/// Restreint à `ppid == 1` et au seul nom `winedbg` : le débogueur d'un autre
+/// jeu encore en cours garde son parent et n'est pas touché.
+fn tuer_winedbg_orphelins() {
+    let Ok(entrees) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entree in entrees.flatten() {
+        let Some(pid) = entree
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(entree.path().join("cmdline")) else {
+            continue;
+        };
+        let Some(argv0) = cmdline.split(|b| *b == 0).next() else {
+            continue;
+        };
+        let argv0 = String::from_utf8_lossy(argv0);
+        let Some(nom) = std::path::Path::new(argv0.as_ref()).file_name() else {
+            continue;
+        };
+        if nom != "winedbg" {
+            continue;
+        }
+        // stat : « pid (comm) state ppid … » — champs après la dernière ')'
+        let Ok(stat) = std::fs::read_to_string(entree.path().join("stat")) else {
+            continue;
+        };
+        let ppid = stat
+            .rsplit_once(')')
+            .and_then(|(_, reste)| reste.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<i32>().ok());
+        if ppid == Some(1) {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            println!("WINEDBG orphelin {pid} tue");
+        }
+    }
+}
+
 /// `systemctl <action>` (redémarrer / éteindre / mettre en veille).
 /// `REBOOT`/`POWEROFF`/`SUSPEND` permettent de remplacer la commande : le banc
 /// ne doit JAMAIS éteindre ni endormir la machine.
@@ -3511,6 +3557,11 @@ impl App {
             }
         }
         let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
+        if rc == 0 {
+            // Débogueur d'un plantage précédent, reparenté à systemd : il
+            // garderait le wineserver vivant, donc la session « maître ».
+            tuer_winedbg_orphelins();
+        }
         self.status = if rc == 0 {
             if tues > 0 {
                 format!("FERMEE: PID {pid} +{tues} ENFANT(S)")
