@@ -467,6 +467,14 @@ servent ailleurs dans Gablue remontent d'un cran et gardent leur chemin d'appel 
   (`pgrep -f /tmp/lgpackmount` **et** balayage `/proc/<pid>/exe`, un binaire
   lancé en chemin relatif perd le mount dans sa cmdline) puis
   `fusermount -uz /tmp/lgpackmount-*` (détail et vécus : `git log` sur le script).
+  **`winedbg`** : sa ligne de commande (`winedbg --auto …`) ne contient ni
+  `.exe` ni `.bat`, donc la boucle des processus Windows ne le voyait pas ; il
+  survit à un jeu planté et maintient le wineserver en vie, si bien que le
+  lancement suivant part en « joiner » d'une session morte (vécu 05/12/2026,
+  Rayman Legends Retold refusait de démarrer). Un `pgrep -f
+  '(^|/)winedbg( |$)'` + `kill -9` le règle ; sans lui, `winedevice.exe` est
+  recréé au lancement suivant. Inutile d'ajouter `wineserver -k` : une fois
+  tous ses clients morts, le serveur sort seul et le lock maître est libéré.
 - `changefps` : alias `changefps` de `/etc/profile.d/customperso.sh` (cycle
   60 → 90 → 120 → 165 → illimité). Le menu du pad ne l'utilise plus :
   `mangohud.sh fps` fait le même travail avec plus de crans.

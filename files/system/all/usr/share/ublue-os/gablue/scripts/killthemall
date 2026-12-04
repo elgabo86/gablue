@@ -13,6 +13,14 @@
     fi
   done
 
+  # Débogueurs Wine laissés par un jeu planté : leur ligne de commande est
+  # `winedbg --auto <...>`, sans `.exe` ni `.bat` → invisibles à la boucle
+  # ci-dessus. Tant qu'un seul survit, le wineserver reste vivant et le
+  # lancement suivant se croit « joiner » d'une session morte (vécu
+  # 05/12/2026 : Rayman Legends Retold refusait de démarrer). Les tuer ne
+  # casse rien : ce sont les fenêtres de débogage de Wine, jamais un jeu.
+  pgrep -u "$USER" -f '(^|/)winedbg( |$)' | xargs -r -n1 kill -9 2>/dev/null &
+
   # Kill tous les processus wgp/wine sauf squashfuse (nettoyage complet jeu sans casser gwine)
   pgrep -u "$USER" -f "wgpackmount" | grep -v squashfuse | xargs -r kill -9 2>/dev/null &
 
