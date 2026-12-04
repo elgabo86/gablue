@@ -114,8 +114,18 @@ build_bwrap_directories() {
     if [ "${USE_BIND_MOUNTS:-true}" = "true" ] && [ "${INSTANCE_MODE:-master}" != "joiner" ]; then
         mkdir -p "$WINEPREFIX/drive_c/ProgramData"
         
+        local bwrap_dir_target=""
         for target in "$WINEPREFIX/drive_c/users" "$WINEPREFIX/drive_c/ProgramData/Steam" "$WINEPREFIX/drive_c/Applications" "$WINEPREFIX/drive_c/Games"; do
+            case "$target" in
+                "$WINEPREFIX/drive_c/users") bwrap_dir_target="$HOME_REAL/Windows/UserData" ;;
+                "$WINEPREFIX/drive_c/ProgramData/Steam") bwrap_dir_target="$HOME_REAL/Windows/SteamData" ;;
+                "$WINEPREFIX/drive_c/Applications") bwrap_dir_target="$HOME_REAL/Windows/Applications" ;;
+                "$WINEPREFIX/drive_c/Games") bwrap_dir_target="$HOME_REAL/Windows/Games" ;;
+            esac
             if [ -e "$target" ] || [ -L "$target" ]; then
+                # Fusion avant remplacement : un dossier laissé en dur par un
+                # lancement sans sandbox peut contenir des sauvegardes.
+                merge_profile_dir "$target" "$bwrap_dir_target"
                 rm -rf "$target"
             fi
         done

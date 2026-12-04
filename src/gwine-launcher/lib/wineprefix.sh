@@ -83,6 +83,7 @@ wineboot_init_prefix() {
     local users_target="$HOME_REAL/Windows/UserData"
     mkdir -p "$users_target" "$WINEPREFIX/drive_c"
     if [ ! -L "$users_link" ] || [ "$(readlink "$users_link")" != "$users_target" ]; then
+        merge_profile_dir "$users_link" "$users_target"
         rm -rf "$users_link" 2>/dev/null || true
         ln -sf "$users_target" "$users_link"
     fi
@@ -157,6 +158,7 @@ setup_windows_directories() {
     if [ -L "$users_link" ] && [ "$(readlink "$users_link")" = "$users_target" ]; then
         : # déjà correct, ne rien faire
     else
+        merge_profile_dir "$users_link" "$users_target"
         rm -rf "$users_link" 2>/dev/null || true
         if ! ln -sf "$users_target" "$users_link"; then
             echo "Erreur: Échec de création du lien symbolique users"
@@ -170,6 +172,7 @@ setup_windows_directories() {
         return 1
     fi
     if [ -e "$target_prefix/drive_c/ProgramData/Steam" ] || [ -L "$target_prefix/drive_c/ProgramData/Steam" ]; then
+        merge_profile_dir "$target_prefix/drive_c/ProgramData/Steam" "$HOME_REAL/Windows/SteamData"
         rm -rf "$target_prefix/drive_c/ProgramData/Steam"
     fi
     if ! ln -sf "$HOME_REAL/Windows/SteamData" "$target_prefix/drive_c/ProgramData/Steam"; then
@@ -179,6 +182,7 @@ setup_windows_directories() {
     
     # drive_c/Applications -> ~/Windows/Applications
     if [ -e "$target_prefix/drive_c/Applications" ] || [ -L "$target_prefix/drive_c/Applications" ]; then
+        merge_profile_dir "$target_prefix/drive_c/Applications" "$HOME_REAL/Windows/Applications"
         rm -rf "$target_prefix/drive_c/Applications"
     fi
     if ! ln -sf "$HOME_REAL/Windows/Applications" "$target_prefix/drive_c/Applications"; then
@@ -188,6 +192,7 @@ setup_windows_directories() {
     
     # drive_c/Games -> ~/Windows/Games
     if [ -e "$target_prefix/drive_c/Games" ] || [ -L "$target_prefix/drive_c/Games" ]; then
+        merge_profile_dir "$target_prefix/drive_c/Games" "$HOME_REAL/Windows/Games"
         rm -rf "$target_prefix/drive_c/Games"
     fi
     if ! ln -sf "$HOME_REAL/Windows/Games" "$target_prefix/drive_c/Games"; then
@@ -407,6 +412,7 @@ restore_windows_symlinks() {
         esac
         
         if [ -d "$target" ] && [ ! -L "$target" ]; then
+            merge_profile_dir "$target" "$link_target"
             rm -rf "$target"
             ln -sf "$link_target" "$target"
         fi

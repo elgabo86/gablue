@@ -181,6 +181,24 @@ ensure_dirs() {
     done
 }
 
+# Fusionne un dossier de profil resté en dur (lancement sans sandbox) dans
+# son équivalent ~/Windows/<...> avant que l'appelant ne le remplace par un
+# symlink. Sans cette fusion, le `rm -rf` qui suit efface les sauvegardes
+# écrites hors sandbox : les deux modes écrivent dans deux dossiers distincts
+# (`~/Windows/UserData` sous bwrap, `$WINEPREFIX/drive_c/users` sans), et un
+# lancement dans l'autre mode voit un profil vide (vécu 05/12/2026 : partie
+# Rayman Legends Retold effacée par le lancement suivant).
+# `cp -au` : ne remplace que si la source est plus récente, donc le fichier
+# le plus récent gagne sans écraser une sauvegarde plus récente du côté
+# canonique.
+merge_profile_dir() {
+    local src="$1" dst="$2"
+    [ -d "$src" ] && [ ! -L "$src" ] || return 0
+    mkdir -p "$dst" 2>/dev/null || return 0
+    cp -au "$src/." "$dst/" 2>/dev/null || true
+    return 0
+}
+
 # Vérifie si une version est plus récente qu'une autre
 # Compare simplement les versions - retourne 0 si v1 > v2
 compare_versions() {

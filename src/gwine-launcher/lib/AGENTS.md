@@ -155,6 +155,7 @@ lib/dir-config.sh
 ### Sandboxing
 - Utilisation de bubblewrap pour isoler l'exécution des jeux
 - Restrictions sur les accès système pour la sécurité
+- **Un seul profil utilisateur, jamais deux** : sous bwrap, `drive_c/users` est monté sur `~/Windows/UserData` (idem `ProgramData/Steam`, `Applications`, `Games`) ; hors sandbox, ce sont des symlinks vers ces mêmes dossiers. Comme `drive_c/users` reste, hors namespace, un dossier réel vide après un passage sandbox, un lancement dans l'autre mode peut écrire dans un profil disjoint : tout `rm -rf` d'un dossier de profil réel passe donc **d'abord** par `merge_profile_dir()` (core.sh, `cp -au` : le plus récent gagne). Sans ça, le lancement suivant repart d'un profil vide et efface les sauvegardes du précédent (vécu 05/12/2026 : partie Rayman Legends Retold perdue en relançant avec l'autre mode). Trois points d'appel : `setup_windows_directories()` et `restore_windows_symlinks()` (wineprefix.sh), `build_bwrap_directories()` (sandbox.sh)
 - **bwrap >= 0.12** (fc44) refuse de monter sur une destination symlink (`Can't mount on symlink destination`) : toute destination de montage pouvant être un symlink doit passer par `bwrap_resolve_dest()` (sandbox.sh), qui résout via `readlink -f`. Concerne notamment `--tmpfs /home` (/home → /var/home sur Fedora Atomic/ostree) et les fichiers `/etc/*` (`/etc/resolv.conf`, `/etc/localtime`...). Les destinations *sous* un symlink (ex: `/home/gab/...`) ne sont pas affectées.
 
 ### Variables d'environnement
