@@ -96,60 +96,6 @@ start() {
     fi
 }
 
-# --- nom du jeu en métadonnée (sidecar `<fichier>.jeu`) ---------------------
-# La galerie du launcher lit le nom du jeu dans ce fichier (et le logo pour la
-# copie partageable). Deux sources, dans cet ordre : `running.txt` du launcher
-# (`nom`, `logo`), puis celui du lanceur gwine/lgplaunch (`titre`, `nom`). Les
-# PID servent de garde : un fichier qui traîne après un plantage ne doit pas
-# étiqueter un clip avec le dernier jeu.
-# Dossier de cache du launcher : `GLAUNCHER_CACHE`, puis `cache_dir` de
-# `~/.config/glauncher/config.toml`, puis le défaut `~/.local/share/glauncher`.
-# C'est LÀ qu'il publie `running.txt` pendant une partie. Ne jamais y remettre
-# `~/.cache/glauncher` : ce chemin n'a jamais existé, donc `titre` restait vide,
-# donc aucun sidecar n'était posé et la galerie perdait le nom du jeu ET l'option
-# « copie avec le logo » (constaté le 27/11, captures du 26/11 sans `.jeu`).
-cache_launcher() {
-    local conf valeur=""
-    if [[ -n "${GLAUNCHER_CACHE:-}" ]]; then
-        printf '%s\n' "$GLAUNCHER_CACHE"
-        return 0
-    fi
-    conf="${XDG_CONFIG_HOME:-$HOME/.config}/glauncher/config.toml"
-    if [[ -f "$conf" ]]; then
-        valeur=$(sed -n 's/^[[:space:]]*cache_dir[[:space:]]*=[[:space:]]*//p' "$conf" | tail -1)
-        valeur="${valeur%\"}"; valeur="${valeur#\"}"
-        valeur="${valeur%\'}"; valeur="${valeur#\'}"
-    fi
-    case "$valeur" in
-        "") printf '%s\n' "$HOME/.local/share/glauncher" ;;
-        "~/"*) printf '%s\n' "$HOME/${valeur#"~/"}" ;;
-        *) printf '%s\n' "$valeur" ;;
-    esac
-}
-champ_fichier() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
-pids_vivants() {
-    local p q=0
-    for p in ${1//,/ }; do kill -0 "$p" 2>/dev/null && q=1; done
-    [[ $q == 1 ]]
-}
-ecrire_sidecar() {
-    local f=$1 titre="" logo=""
-    local launcher; launcher="$(cache_launcher)/running.txt"
-    if [[ -f "$launcher" ]] && pids_vivants "$(champ_fichier "$launcher" pids)"; then
-        titre=$(champ_fichier "$launcher" nom)
-        logo=$(champ_fichier "$launcher" logo)
-    fi
-    local session="$RT/gablue/running.txt"
-    if [[ -z "$titre" && -f "$session" ]] && pids_vivants "$(champ_fichier "$session" pids)"; then
-        titre=$(champ_fichier "$session" titre)
-        [[ -n "$titre" ]] || titre=$(champ_fichier "$session" nom)
-    fi
-    [[ -n "$titre" ]] || return 0
-    { printf 'nom=%s\n' "$titre"
-      [[ -n "$logo" ]] && printf 'logo=%s\n' "$logo"
-    } > "$f.jeu" 2>/dev/null || true
-}
-
 save() {
     local r; r=$(sock '{"cmd":"status"}') || { echo "ECHEC: démon arrêté"; return 1; }
     bool_oui "$(champ "$r" replay)" || { echo "ECHEC: replay inactif"; return 1; }
@@ -158,8 +104,11 @@ save() {
     if bool_oui "$(champ "$r" ok)" && [[ -n "$f" ]]; then
         # Seul retour : la vibration. Aucune notification, aucun son — tout ce
         # qui s'affiche ou se joue peut atterrir dans un clip.
+        #
+        # Le nom du jeu est gravé DANS le mp4 par le démon : le remux du replay
+        # écrit son entête au moment de la sauvegarde, donc `title` (et
+        # `logo=` en commentaire) y entrent sans fichier à côté.
         [[ -x "$RUMBLE" ]] && "$RUMBLE" "${PAD_NODE:--}" 140 60
-        ecrire_sidecar "$f"
         echo "replay sauvegardé : $f"
     else
         echo "ECHEC: sauvegarde refusée ($(champ "$r" err))"

@@ -91,60 +91,6 @@ bip_depart() {
     sleep "$BIP_PAUSE"
 }
 
-# --- nom du jeu en métadonnée (sidecar `<fichier>.jeu`) ---------------------
-# La galerie du launcher lit le nom du jeu dans ce fichier (et le logo pour la
-# copie partageable). Deux sources, dans cet ordre : `running.txt` du launcher
-# (`nom`, `logo`), puis celui du lanceur gwine/lgplaunch (`titre`, `nom`). Les
-# PID servent de garde : un fichier qui traîne après un plantage ne doit pas
-# étiqueter un clip avec le dernier jeu.
-# Dossier de cache du launcher : `GLAUNCHER_CACHE`, puis `cache_dir` de
-# `~/.config/glauncher/config.toml`, puis le défaut `~/.local/share/glauncher`.
-# C'est LÀ qu'il publie `running.txt` pendant une partie. Ne jamais y remettre
-# `~/.cache/glauncher` : ce chemin n'a jamais existé, donc `titre` restait vide,
-# donc aucun sidecar n'était posé et la galerie perdait le nom du jeu ET l'option
-# « copie avec le logo » (constaté le 27/11, captures du 26/11 sans `.jeu`).
-cache_launcher() {
-    local conf valeur=""
-    if [[ -n "${GLAUNCHER_CACHE:-}" ]]; then
-        printf '%s\n' "$GLAUNCHER_CACHE"
-        return 0
-    fi
-    conf="${XDG_CONFIG_HOME:-$HOME/.config}/glauncher/config.toml"
-    if [[ -f "$conf" ]]; then
-        valeur=$(sed -n 's/^[[:space:]]*cache_dir[[:space:]]*=[[:space:]]*//p' "$conf" | tail -1)
-        valeur="${valeur%\"}"; valeur="${valeur#\"}"
-        valeur="${valeur%\'}"; valeur="${valeur#\'}"
-    fi
-    case "$valeur" in
-        "") printf '%s\n' "$HOME/.local/share/glauncher" ;;
-        "~/"*) printf '%s\n' "$HOME/${valeur#"~/"}" ;;
-        *) printf '%s\n' "$valeur" ;;
-    esac
-}
-champ_fichier() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
-pids_vivants() {
-    local p q=0
-    for p in ${1//,/ }; do kill -0 "$p" 2>/dev/null && q=1; done
-    [[ $q == 1 ]]
-}
-ecrire_sidecar() {
-    local f=$1 titre="" logo=""
-    local launcher; launcher="$(cache_launcher)/running.txt"
-    if [[ -f "$launcher" ]] && pids_vivants "$(champ_fichier "$launcher" pids)"; then
-        titre=$(champ_fichier "$launcher" nom)
-        logo=$(champ_fichier "$launcher" logo)
-    fi
-    local session="$RT/gablue/running.txt"
-    if [[ -z "$titre" && -f "$session" ]] && pids_vivants "$(champ_fichier "$session" pids)"; then
-        titre=$(champ_fichier "$session" titre)
-        [[ -n "$titre" ]] || titre=$(champ_fichier "$session" nom)
-    fi
-    [[ -n "$titre" ]] || return 0
-    { printf 'nom=%s\n' "$titre"
-      [[ -n "$logo" ]] && printf 'logo=%s\n' "$logo"
-    } > "$f.jeu" 2>/dev/null || true
-}
-
 start() {
     local r; r=$(sock '{"cmd":"status"}') || { assure_daemon || return 1; r=$(sock '{"cmd":"status"}'); }
     [[ "$(champ "$r" recording)" == true ]] && { echo "déjà en cours : $(champ "$r" file)"; return 0; }
@@ -163,13 +109,11 @@ start() {
     if [[ "$(champ "$r" recording)" == true ]]; then
         local f; f=$(champ "$r" file)
         echo "enregistrement : $f"
-        # Nom du jeu posé DÈS LE DÉPART, pas seulement à l'arrêt : si la capture
-        # s'arrête ailleurs qu'ici (résolution changée à la fermeture du jeu,
-        # démon relancé, session coupée), `stop()` ne tourne jamais et le clip
-        # restait anonyme — donc absent de la galerie du jeu, qui filtre sur le
-        # titre (vécu le 27/11/2026). Les PID du jeu sont vivants à cet instant :
-        # c'est la seule fenêtre où le titre est sûr.
-        [[ -n "$f" ]] && ecrire_sidecar "$f"
+        # Le nom du jeu est gravé DANS le mp4 par le démon (`title`, `logo=` en
+        # commentaire), pas dans un fichier à côté : `gpad-rec` lit `running.txt`
+        # à l'ouverture du muxeur, avec la garde des PID (la seule fenêtre où le
+        # titre est sûr). Un clip interrompu ailleurs qu'ici garde donc son
+        # étiquette, et la galerie n'a plus de `.jeu` à suivre.
     else
         echo "ECHEC: l'enregistreur n'a pas démarré (voir $LOG)"
         return 1
@@ -193,8 +137,8 @@ stop() {
         [[ "$(champ "$r" recording)" == true ]] || break
         sleep 0.1
     done
-    # le clip porte le nom du jeu : la galerie l'affiche, sans nom de fichier
-    [[ -n "$f" && -f "$f" ]] && ecrire_sidecar "$f"
+    # le clip porte le nom du jeu, gravé dans son entête par le démon : la
+    # galerie l'affiche, sans nom de fichier et sans fichier à côté
     local d="?"
     if [[ -n "$f" ]] && command -v ffprobe > /dev/null; then
         d=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$f" 2>/dev/null)

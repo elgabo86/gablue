@@ -280,7 +280,9 @@ même launcher).
   et compteurs recalculés sur ce périmètre, et le Triangle continue de filtrer
   captures/vidéos **du jeu**. La clé de rapprochement est le **nom affiché du
   jeu = la tige du `.wgp`/`.lgp`** (`row.name`) : c'est la même chaîne que
-  `nom=` de `running.txt` et donc du sidecar `<capture>.jeu`, donc ça marche
+  `nom=` de `running.txt`, donc que l'étiquette gravée dans la capture
+  (`Title` de l'image, `title` du mp4, ou `nom=` d'un ancien `.jeu`), donc ça
+  marche
   aussi pour un jeu **non identifié sur SteamGridDB** (son seul nom est celui
   du fichier). Un paquet **renommé** perd ses anciennes captures dans cette
   vue (elles restent dans la galerie complète).
@@ -296,14 +298,17 @@ même launcher).
   écrits par `gpad-shot` ; `gallery::metadonnees_image` les relit en
   reconnaissant le format aux **octets magiques** (le réglage par défaut
   produit du JPEG dans un fichier nommé `.png`). Aucun fichier à côté d'une
-  capture. Les **clips** (mp4/mkv), eux, gardent leur sidecar
-  `<clip>.jeu` (`nom=`, `logo=`, posé par `gpad-rec`) : la galerie lit le
-  sidecar d'abord (compatibilité, et c'est la seule source pour une vidéo),
-  puis la métadonnée de l'image. `running.txt` sert de garde par les PID (un
-  fichier qui traîne après un plantage n'étiquette rien) et se lit dans le
-  **cache réel du launcher** (`GLAUNCHER_CACHE`, `cache_dir` de sa config,
-  sinon `~/.local/share/glauncher`) — `~/.cache/glauncher` n'a jamais existé.
-  Le nom est **dans la galerie**, jamais gravé dans les pixels.
+  capture. Les **clips** (mp4) portent la même étiquette **dans le
+  conteneur** depuis le 05/12/2026 : `title` et `logo=<chemin>` (commentaire)
+  écrits par `gpad-rec` sur l'entête, relus par `gallery::metadonnees_mp4`
+  (`moov/udta/meta/ilst`, `©nam`/`©cmt`, `moov` en tête grâce à
+  `+faststart`). Plus de `.jeu` pour un nouveau clip ; un sidecar restant est
+  lu **en repli** (clips d'avant le 05/12/2026). `running.txt` sert de garde
+  par les PID (un fichier qui traîne après un plantage n'étiquette rien), lu
+  par le démon dans le **cache réel du launcher** (`GLAUNCHER_CACHE`,
+  `cache_dir` de sa config, sinon `~/.local/share/glauncher`) —
+  `~/.cache/glauncher` n'a jamais existé. Le nom est **dans la galerie**,
+  jamais gravé dans les pixels.
 - **Filtre** : `Triangle` cycle Tout → Captures → Vidéos (`GalleryFilter`,
   aussi `Tab`). Le libellé est affiché **capitalisé** à côté de « Galerie »,
   comme les aides de commande (demandé le 29/11/2026) : une minuscule isolée

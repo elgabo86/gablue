@@ -911,6 +911,118 @@ static int encodeur_ouvre(struct etat *e, AVFrame *vf)
 
 /* ------------------------------------------------------- sorties (mp4/ring) */
 
+/* Au moins un PID de la liste est-il vivant ? */
+static int pids_vivants(const char *liste)
+{
+    char tampon[512];
+    snprintf(tampon, sizeof tampon, "%s", liste);
+    for (char *p = strtok(tampon, ","); p; p = strtok(NULL, ",")) {
+        long pid = strtol(p, NULL, 10);
+        if (pid > 1 && pid <= INT_MAX && kill((pid_t)pid, 0) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Cache du launcher : `GLAUNCHER_CACHE`, puis `cache_dir` de sa config, puis
+ * le défaut. Même ordre que `recorder.sh`/`replay.sh` (une seule vérité pour
+ * les scripts comme pour le démon). */
+static void cache_launcher(char *out, size_t n)
+{
+    const char *gl = getenv("GLAUNCHER_CACHE");
+    const char *home = getenv("HOME") ?: "";
+    out[0] = 0;
+    if (gl && *gl) { snprintf(out, n, "%s", gl); return; }
+    char conf[700];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg) snprintf(conf, sizeof conf, "%s/glauncher/config.toml", xdg);
+    else snprintf(conf, sizeof conf, "%s/.config/glauncher/config.toml", home);
+    FILE *fp = fopen(conf, "r");
+    if (fp) {
+        char ligne[1200];
+        while (fgets(ligne, sizeof ligne, fp)) {
+            char *v = ligne;
+            while (*v == ' ' || *v == '\t') v++;
+            if (strncmp(v, "cache_dir", 9)) continue;
+            char *p = v + 9;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '=') continue;
+            p++;                                  /* après le '=' */
+            while (*p == ' ' || *p == '\t') p++;
+            p[strcspn(p, "\r\n")] = 0;
+            size_t l = strlen(p);
+            if (l >= 2 && ((p[0] == '"' && p[l - 1] == '"') ||
+                           (p[0] == '\'' && p[l - 1] == '\''))) {
+                p[l - 1] = 0;
+                p++;
+            }
+            if (!strncmp(p, "~/", 2)) snprintf(out, n, "%s/%s", home, p + 2);
+            else snprintf(out, n, "%s", p);
+            break;
+        }
+        fclose(fp);
+    }
+    if (!out[0]) snprintf(out, n, "%s/.local/share/glauncher", home);
+}
+
+/* Nom du jeu et logo au moment d'écrire l'entête d'un mp4, lus dans le
+ * `running.txt` du launcher puis dans celui de la session (gwine/lgplaunch,
+ * champ `titre=`). Garde par les PID, comme la publication d'origine : un
+ * fichier resté après un plantage n'étiquette rien.
+ *
+ * C'est la même étiquette que celle des captures d'écran (`Title`/`Logo`),
+ * portée par le CONTENEUR : aucun sidecar `.jeu` n'est plus posé à côté d'un
+ * clip (05/12/2026), et les tags doivent être connus AVANT
+ * `avformat_write_header` (le moov est écrit là, `+faststart` le déplace
+ * ensuite sans le modifier — l'ajouter après coup exigerait un remux complet). */
+static int jeu_etiquette(char *nom, size_t n, char *logo, size_t ln)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    char chemins[2][700];
+    int nb = 0;
+    nom[0] = 0;
+    if (logo && ln) logo[0] = 0;
+    char cache[600];
+    cache_launcher(cache, sizeof cache);
+    snprintf(chemins[nb++], 700, "%s/running.txt", cache);
+    if (rt && *rt) snprintf(chemins[nb++], 700, "%s/gablue/running.txt", rt);
+    for (int i = 0; i < nb; i++) {
+        FILE *fp = fopen(chemins[i], "r");
+        if (!fp) continue;
+        char ligne[1200];
+        char pids[512] = {0}, titre[512] = {0}, alt[512] = {0}, lg[700] = {0};
+        while (fgets(ligne, sizeof ligne, fp)) {
+            ligne[strcspn(ligne, "\r\n")] = 0;
+            if (!strncmp(ligne, "pids=", 5)) snprintf(pids, sizeof pids, "%.*s", (int)sizeof pids - 1, ligne + 5);
+            else if (!strncmp(ligne, "nom=", 4)) snprintf(titre, sizeof titre, "%.*s", (int)sizeof titre - 1, ligne + 4);
+            else if (!strncmp(ligne, "titre=", 6)) snprintf(alt, sizeof alt, "%.*s", (int)sizeof alt - 1, ligne + 6);
+            else if (!strncmp(ligne, "logo=", 5)) snprintf(lg, sizeof lg, "%.*s", (int)sizeof lg - 1, ligne + 5);
+        }
+        fclose(fp);
+        if (!pids[0] || !pids_vivants(pids)) continue;
+        const char *t = titre[0] ? titre : alt;
+        if (!t[0]) continue;
+        snprintf(nom, n, "%s", t);
+        if (logo && ln && lg[0]) snprintf(logo, ln, "%s", lg);
+        return 1;
+    }
+    return 0;
+}
+
+/* Étiquette de jeu posée sur un muxeur mp4 (`title`, et `logo=` en
+ * commentaire) — même chose pour l'enregistrement et pour le remux du replay,
+ * qui écrit lui aussi son entête au moment de la sauvegarde. */
+static void mux_etiquette_jeu(AVFormatContext *mux)
+{
+    char nom[512], logo[700];
+    if (!jeu_etiquette(nom, sizeof nom, logo, sizeof logo)) return;
+    av_dict_set(&mux->metadata, "title", nom, 0);
+    if (logo[0]) {
+        char commentaire[760];
+        snprintf(commentaire, sizeof commentaire, "logo=%s", logo);
+        av_dict_set(&mux->metadata, "comment", commentaire, 0);
+    }
+}
+
 static void mux_ouvre_mp4(struct etat *e)
 {
     char horo[64];
@@ -949,6 +1061,7 @@ static void mux_ouvre_mp4(struct etat *e)
     /* moov en tête : lecture immédiate dans Discord/WhatsApp, sans attendre
      * la fin du téléchargement */
     av_dict_set(&mo, "movflags", "+faststart", 0);
+    mux_etiquette_jeu(e->mux);
     if (avio_open(&e->mux->pb, e->rec_part, AVIO_FLAG_WRITE) < 0 ||
         avformat_write_header(e->mux, &mo) < 0) {
         erreur(e, "ouverture %s", e->rec_part);
@@ -1153,6 +1266,7 @@ static int ring_sauve(struct etat *e, char *final, size_t n)
         s->time_base = in->streams[i]->time_base;
         if (s->codecpar->codec_id == AV_CODEC_ID_HEVC) s->codecpar->codec_tag = MKTAG('h','v','c','1');
     }
+    mux_etiquette_jeu(out);
     if (avio_open(&out->pb, part, AVIO_FLAG_WRITE) < 0 || avformat_write_header(out, NULL) < 0) {
         erreur(e, "sauvegarde: %s", part);
         avformat_close_input(&in);
@@ -1394,18 +1508,6 @@ static int pids_du_jeu(char *out, size_t n)
         }
         fclose(fp);
         if (out[0]) return 1;
-    }
-    return 0;
-}
-
-/* Au moins un PID de la liste est-il vivant ? */
-static int pids_vivants(const char *liste)
-{
-    char tampon[512];
-    snprintf(tampon, sizeof tampon, "%s", liste);
-    for (char *p = strtok(tampon, ","); p; p = strtok(NULL, ",")) {
-        long pid = strtol(p, NULL, 10);
-        if (pid > 1 && pid <= INT_MAX && kill((pid_t)pid, 0) == 0) return 1;
     }
     return 0;
 }

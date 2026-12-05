@@ -150,6 +150,17 @@ destination à choisir : la sauvegarde écrit un clip prêt à envoyer. Le mp4 e
 écrit avec `+faststart` (moov en tête) pour que Discord/WhatsApp l'affichent
 sans attendre la fin du téléchargement.
 
+**Étiquette du jeu DANS le fichier** (05/12/2026, comme les captures d'écran) :
+à l'ouverture du mp4 — et au remux d'un replay, qui écrit son entête à la
+sauvegarde — le démon lit `running.txt` (cache du launcher pour `nom=`/`logo=`,
+session gwine/lgplaunch pour `titre=`, garde par les PID, `jeu_etiquette`) et
+pose `title` + `comment: logo=<chemin>` sur le muxeur **avant**
+`avformat_write_header`. Plus aucun sidecar `.jeu` à côté d'un clip : la
+galerie du launcher lit `moov/udta/meta/ilst` (`©nam`/`©cmt`). Corollaire :
+les tags doivent être connus à l'**ouverture** — les ajouter après coup exige
+un remux complet (`+faststart` réécrit le moov) — donc un enregistrement
+démarré hors jeu reste anonyme.
+
 **Sons de fin.** L'arrêt d'un enregistrement joue `stop.wav` **après** la
 finalisation du mp4, et l'arrêt du replay le joue **après** `replay.stop` : dans
 les deux cas le son ne peut pas entrer dans ce qu'on vient d'arrêter. La

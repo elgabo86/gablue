@@ -307,27 +307,33 @@ pub fn scanne() -> Vec<Item> {
     items
 }
 
-/// Nom du jeu et logo d'une capture : le **sidecar** `<fichier>.jeu` d'abord
-/// (écrit par `screenshot.sh` / `recorder.sh` / `replay.sh`), puis, pour une
-/// image plus ancienne, la métadonnée `iTXt`/`tEXt` `Title` du PNG. Aucune
+/// Nom du jeu et logo d'une capture : la métadonnée **dans le fichier**
+/// d'abord — iTXt/tEXt `Title`/`Logo` d'une image (`gpad-shot`), `title`/
+/// `comment` d'un mp4 (`gpad-rec`) — puis, pour un clip d'avant le
+/// 05/12/2026, le **sidecar** `<fichier>.jeu` (`nom=`, `logo=`). Aucune
 /// lecture du média au-delà des quelques octets qui précèdent les données.
 fn legende_capture(path: &Path, genre: Genre) -> (Option<String>, Option<PathBuf>) {
+    let (titre, logo) = match genre {
+        Genre::Image => metadonnees_image(path),
+        Genre::Video => metadonnees_mp4(path),
+    };
+    if titre.is_some() || logo.is_some() {
+        return (titre, logo);
+    }
+    // Repli : sidecar `<fichier>.jeu` (`nom=`, `logo=`), posé par
+    // `recorder.sh`/`replay.sh` avant le 05/12/2026.
     let sidecar = PathBuf::from(format!("{}.jeu", path.display()));
-    if let Ok(texte) = std::fs::read_to_string(&sidecar) {
-        let champ = |cle: &str| {
-            texte
-                .lines()
-                .find_map(|ligne| ligne.strip_prefix(&format!("{cle}=")))
-                .map(|valeur| valeur.trim().to_string())
-                .filter(|valeur| !valeur.is_empty())
-        };
-        let logo = champ("logo").map(PathBuf::from);
-        return (champ("nom"), logo);
-    }
-    if genre == Genre::Image {
-        return metadonnees_image(path);
-    }
-    (None, None)
+    let Ok(texte) = std::fs::read_to_string(&sidecar) else {
+        return (None, None);
+    };
+    let champ = |cle: &str| {
+        texte
+            .lines()
+            .find_map(|ligne| ligne.strip_prefix(&format!("{cle}=")))
+            .map(|valeur| valeur.trim().to_string())
+            .filter(|valeur| !valeur.is_empty())
+    };
+    (champ("nom"), champ("logo").map(PathBuf::from))
 }
 
 /// Nom et logo lus **dans l'image elle-même** (demandé le 27/11 : aucun fichier
@@ -513,7 +519,134 @@ fn metadonnees_jpeg(path: &Path) -> (Option<String>, Option<PathBuf>) {
     (titre, logo)
 }
 
-/// Met un fichier à la **corbeille XDG** (`~/.local/share/Trash`) au lieu de
+/// Atomes d'un bloc mp4, dans l'ordre du fichier : `(type, contenu)`. Un
+/// en-tête fait 8 octets ; `taille = 1` annonce un `largesize` de 64 bits et
+/// `taille = 0` court jusqu'à la fin du bloc.
+fn atomes(donnees: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut sortie = Vec::new();
+    let mut pos = 0usize;
+    while pos + 8 <= donnees.len() {
+        let type_ = [donnees[pos + 4], donnees[pos + 5], donnees[pos + 6], donnees[pos + 7]];
+        let mut taille = u32::from_be_bytes([
+            donnees[pos],
+            donnees[pos + 1],
+            donnees[pos + 2],
+            donnees[pos + 3],
+        ]) as u64;
+        let mut entete = 8u64;
+        if taille == 1 {
+            if pos + 16 > donnees.len() {
+                break;
+            }
+            taille = u64::from_be_bytes(donnees[pos + 8..pos + 16].try_into().unwrap());
+            entete = 16;
+        } else if taille == 0 {
+            taille = (donnees.len() - pos) as u64;
+        }
+        if taille < entete {
+            break; // taille incohérente : on ne devine pas la suite
+        }
+        let fin = (pos as u64 + taille).min(donnees.len() as u64) as usize;
+        sortie.push((type_, &donnees[pos + entete as usize..fin]));
+        pos = fin;
+    }
+    sortie
+}
+
+/// Texte d'un atome de tag `©xxx` : son enfant `data` porte 4 octets de type et
+/// 4 de langue, puis l'UTF-8.
+fn texte_tag(contenu: &[u8]) -> Option<String> {
+    let (_, data) = atomes(contenu)
+        .into_iter()
+        .find(|(type_, _)| type_ == b"data")?;
+    let texte = String::from_utf8_lossy(data.get(8..)?);
+    let texte = texte.trim_end_matches('\0').trim();
+    (!texte.is_empty()).then(|| texte.to_string())
+}
+
+/// `moov/udta/meta/ilst` : `©nam` (titre du jeu) et `©cmt` (`logo=<chemin>`),
+/// écrits par `gpad-rec` sur l'entête du mp4.
+fn chercher_tags_mp4(donnees: &[u8], titre: &mut Option<String>, logo: &mut Option<PathBuf>) {
+    for (type_, contenu) in atomes(donnees) {
+        match &type_ {
+            b"moov" | b"udta" | b"ilst" => chercher_tags_mp4(contenu, titre, logo),
+            // `meta` porte 4 octets de version/drapeaux avant ses enfants
+            b"meta" => {
+                if let Some(reste) = contenu.get(4..) {
+                    chercher_tags_mp4(reste, titre, logo);
+                }
+            }
+            b"\xa9nam" => {
+                if titre.is_none() {
+                    *titre = texte_tag(contenu);
+                }
+            }
+            b"\xa9cmt" => {
+                let Some(texte) = texte_tag(contenu) else { continue };
+                for ligne in texte.lines() {
+                    if let Some(valeur) = ligne.trim().strip_prefix("logo=") {
+                        let valeur = valeur.trim();
+                        if !valeur.is_empty() {
+                            *logo = Some(PathBuf::from(valeur));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Nom du jeu et logo lus **dans la vidéo** (demandé le 05/12/2026, comme les
+/// captures d'écran) : `title` et `logo=<chemin>` (commentaire) du mp4, écrits
+/// par `gpad-rec` à l'ouverture du muxeur — donc disponibles aussi pour le
+/// remux d'un replay, qui écrit son entête au moment de la sauvegarde. Plus
+/// aucun fichier `.jeu` à côté d'un clip ; les anciens restent lus (repli de
+/// `legende_capture`). Le `moov` est en tête (`+faststart`), il est lu borné ;
+/// un atome de tête inattendu est sauté, pas décodé.
+fn metadonnees_mp4(path: &Path) -> (Option<String>, Option<PathBuf>) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return (None, None);
+    };
+    let mut entete = [0u8; 8];
+    for _ in 0..32 {
+        if f.read_exact(&mut entete).is_err() {
+            break;
+        }
+        let mut taille = u32::from_be_bytes([entete[0], entete[1], entete[2], entete[3]]) as u64;
+        let type_ = [entete[4], entete[5], entete[6], entete[7]];
+        let mut entete_lu = 8u64;
+        if taille == 1 {
+            let mut gros = [0u8; 8];
+            if f.read_exact(&mut gros).is_err() {
+                break;
+            }
+            taille = u64::from_be_bytes(gros);
+            entete_lu = 16;
+        }
+        if taille < entete_lu {
+            break;
+        }
+        if type_ == *b"moov" {
+            // un moov d'une heure pèse quelques Mo (tables d'images) : borné
+            let longueur = (taille - entete_lu).min(64 * 1024 * 1024);
+            let mut donnees = Vec::new();
+            if f.by_ref().take(longueur).read_to_end(&mut donnees).is_err() {
+                return (None, None);
+            }
+            let (mut titre, mut logo) = (None, None);
+            chercher_tags_mp4(&donnees, &mut titre, &mut logo);
+            return (titre, logo);
+        }
+        if f.seek(SeekFrom::Current((taille - entete_lu) as i64)).is_err() {
+            break;
+        }
+    }
+    (None, None)
+}
+
+
 /// l'effacer (demandé le 23/11) : le fichier et son `.trashinfo` sont posés
 /// dans les sous-dossiers de la corbeille, récupérables depuis Dolphin.
 ///
@@ -1123,6 +1256,76 @@ mod tests {
             (None, None),
             "fichier absent : aucune erreur"
         );
+    }
+
+    /// mp4 minimal : `ftyp` puis `moov/udta/meta/ilst`, un atome par tag
+    /// (`©nam`, `©cmt`…), chacun portant son `data` (type + langue + texte) —
+    /// la disposition que produit libavformat.
+    fn mp4_avec(tags: &[(&[u8; 4], &str)]) -> Vec<u8> {
+        fn atome(type_: &[u8; 4], contenu: &[u8]) -> Vec<u8> {
+            let mut v = ((contenu.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(type_);
+            v.extend_from_slice(contenu);
+            v
+        }
+        let mut ilst = Vec::new();
+        for (cle, texte) in tags {
+            let mut data = vec![0u8, 0, 0, 1, 0, 0, 0, 0]; // type UTF-8, langue
+            data.extend_from_slice(texte.as_bytes());
+            ilst.extend_from_slice(&atome(cle, &atome(b"data", &data)));
+        }
+        let mut meta = vec![0u8, 0, 0, 0]; // version/drapeaux
+        meta.extend_from_slice(&atome(b"ilst", &ilst));
+        let moov = atome(b"moov", &atome(b"udta", &atome(b"meta", &meta)));
+        let mut f = atome(b"ftyp", b"isomisom");
+        f.extend_from_slice(&moov);
+        f.extend_from_slice(&atome(b"mdat", &[0; 16]));
+        f
+    }
+
+    #[test]
+    fn metadonnees_mp4_titre_et_logo() {
+        let dir = bac("meta-mp4");
+        let f = dir.join("Video_20261205_101500.mp4");
+        std::fs::write(
+            &f,
+            mp4_avec(&[(&[0xa9, b'n', b'a', b'm'], "Astro Bot"), (b"\xa9cmt", "logo=/tmp/logo.png")]),
+        )
+        .unwrap();
+        let (titre, logo) = metadonnees_mp4(&f);
+        assert_eq!(titre.as_deref(), Some("Astro Bot"));
+        assert_eq!(logo, Some(PathBuf::from("/tmp/logo.png")));
+    }
+
+    #[test]
+    fn metadonnees_mp4_titre_seul_et_fichier_sans_tag() {
+        let dir = bac("meta-mp4-seul");
+        let f = dir.join("Replay_20261205_101500.mp4");
+        std::fs::write(&f, mp4_avec(&[(&[0xa9, b'n', b'a', b'm'], "Hades II")])).unwrap();
+        let (titre, logo) = metadonnees_mp4(&f);
+        assert_eq!(titre.as_deref(), Some("Hades II"));
+        assert!(logo.is_none(), "pas de logo dans le conteneur");
+
+        let sans = dir.join("Video_20261205_101500.mp4");
+        std::fs::write(&sans, mp4_avec(&[])).unwrap();
+        assert_eq!(
+            legende_capture(&sans, Genre::Video),
+            (None, None),
+            "conteneur sans tag : aucune erreur"
+        );
+    }
+
+    #[test]
+    fn sidecar_lu_pour_un_ancien_clip() {
+        // clips d'avant le 05/12/2026 : l'étiquette n'existe que dans le
+        // sidecar, la métadonnée du mp4 ne doit pas la masquer
+        let dir = bac("meta-mp4-sidecar");
+        let f = dir.join("Video_20261126_101500.mp4");
+        std::fs::write(&f, mp4_avec(&[])).unwrap();
+        std::fs::write(format!("{}.jeu", f.display()), "nom=Elden Ring\nlogo=/tmp/e.png\n").unwrap();
+        let (titre, logo) = legende_capture(&f, Genre::Video);
+        assert_eq!(titre.as_deref(), Some("Elden Ring"));
+        assert_eq!(logo, Some(PathBuf::from("/tmp/e.png")));
     }
 
     #[test]

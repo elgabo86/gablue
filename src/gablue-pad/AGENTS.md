@@ -461,19 +461,18 @@ unité systemd + deflate plus coûteux). Aucun paquet nouveau au runtime :
   par défaut. Aucun sidecar n'est posé pour une capture : une image seule reste
   étiquetée, et la galerie du launcher y lit de quoi proposer « copie avec le
   logo ». Un JPEG n'a pas de morceau de texte, d'où COM ; les captures d'avant
-  le 27/11 n'y mettaient que le titre nu, encore reconnu. `recorder.sh` et
-  `replay.sh`, eux, posent un sidecar `<clip>.jeu` (`nom=`, `logo=`) — un
-  conteneur vidéo n'a pas d'équivalent inscriptible sans remux ; pour un
-  **enregistrement**, le
-  sidecar est posé **dès le départ** (`start`), pas seulement à l'arrêt : la
-  capture peut s'arrêter ailleurs qu'entre nos mains (résolution changée à la
-  fermeture du jeu, démon relancé, session), `stop()` ne tourne alors jamais et
-  le clip restait anonyme — donc absent de la galerie du jeu, qui filtre sur le
-  titre (vécu le 27/11/2026). À l'arrêt, le sidecar n'est réécrit que si un
-  titre est encore lisible : les PID du jeu sont morts après un Home+SELECT, et
-  le fichier posé au départ est conservé. La galerie du launcher s'en sert
-  pour la légende et la copie avec logo ; les PID de `running.txt` servent de
-  garde (fichier orphelin après un plantage = aucune étiquette).
+  le 27/11 n'y mettaient que le titre nu, encore reconnu. Les **clips**
+  (`recorder.sh` / `replay.sh`) n'ont **plus de fichier à côté** depuis le
+  05/12/2026 : c'est `gpad-rec` qui grave `title` (nom du jeu) et
+  `logo=<chemin>` (commentaire) sur l'entête du mp4 — au remux pour un replay,
+  qui écrit son entête à la sauvegarde. Les tags doivent être connus **avant**
+  `avformat_write_header` (le moov est écrit là, `+faststart` le déplace
+  ensuite) : c'est pourquoi la lecture de `running.txt` a migré dans le démon
+  (`jeu_etiquette`), avec la même garde par les PID. Conséquence assumée : un
+  enregistrement démarré **hors jeu** (menu, `grec`) n'a pas d'étiquette, même
+  si un jeu démarre ensuite — l'ajouter exigerait un remux complet.
+  La galerie du launcher s'en sert pour la légende et la copie avec logo ; les
+  clips d'avant le 05/12/2026 restent lus par leur sidecar `.jeu`.
 - **Étiquette seulement si le jeu est DEVANT** (29/11/2026) : un jeu peut
   tourner pendant qu'on regarde une appli (Gablue TV…). `screenshot.sh`
   interroge le résident (`etiquette` sur son socket : `jeu` / `autre` /
