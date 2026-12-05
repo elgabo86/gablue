@@ -1,0 +1,22 @@
+artitux_kmod 0.1.3 — module noyau du runtime Artitux (Lumice/artitux)
+
+Source  : https://github.com/Lumice/artitux (dossier kmod/)
+Commit  : e0c78008408b49503fc17ff42030447ba5c7d8c7 (2026-12-05, release v1.1.5)
+Licence : AGPL-3.0 (texte intégral dans LICENSE)
+Copié   : main.c, artitux_kmod.h, Makefile
+
+SHA256 :
+  42c1098dd692ec4d0e01921733e5f28d464288ef725500a943a2944c873ac509  artitux_kmod.h
+  d43c0089f10752bffd34d5877186e128805bc8a39e7c7e9268382aa43789df4f  main.c
+  9c40d40b8154eec1287eb392796f8db5cc2c49ead28a116075415586085f614c  Makefile
+  9aa9b57d8dcad32008456b101c38fe59363cb58d41513cf0a0bad5abbd05f24b  LICENSE
+
+Rôle : pose XCR0=0x7 et le fixup UMIP SGDT/SIDT par processus via
+/dev/artitux, pour les releases « Artifact » VBS 2.0 (Rayman Origins Enhanced
+Edition…). gwine arme le module au lancement du jeu
+(src/gwine-launcher/lib/linuwux.sh, artitux_arm_kmod) ; la politique porte sur
+le processus armé et ses descendants, donc AVX-512 et PKU restent actifs pour
+le reste du système (contrairement à clearcpuid=avx512f,pku).
+
+Ne pas modifier ces sources en place : reprendre l'amont, mettre à jour le
+commit et les SHA256 ci-dessus, puis reconstruire l'image.

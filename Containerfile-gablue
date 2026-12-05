@@ -193,6 +193,7 @@ COPY src/gablue-apk-installer /src/gablue-apk-installer
 COPY src/lgplaunch /src/lgplaunch
 COPY src/composefs-fix /src/composefs-fix
 COPY src/cpuid-fault /src/cpuid-fault
+COPY src/artitux-kmod /src/artitux-kmod
 
 # Copie des fichiers Homebrew pré-construits (tarball /usr/share/homebrew.tar.zst,
 # services brew-setup/update/upgrade, preset, intégration shell — contenu identique à l'ancien RPM ublue-brew)
@@ -243,6 +244,16 @@ RUN --mount=type=secret,id=gablue-kmod-key \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/cpuid-fault && \
+    /ctx/cleanup
+
+# Compilation du module artitux_kmod (XCR0=0x7 et UMIP par processus pour les
+# releases « Artifact » VBS 2.0, armé par gwine via /dev/artitux)
+RUN --mount=type=secret,id=gablue-kmod-key \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/artitux-kmod && \
     /ctx/cleanup
 
 # Installation Mesa Terra

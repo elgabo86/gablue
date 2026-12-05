@@ -237,3 +237,14 @@ Compile `cpuid_fault_emulation` (`src/cpuid-fault/`) : émule le CPUID faulting 
 - Signature Secure Boot via `/run/secrets/gablue-kmod-key` (secret CI `GABLUE_KMOD_KEY`) ; clé absente (build local) → compilé non signé ; certificat `gablue-kmod.der` dans `/etc/pki/akmods/certs/`
 - **Sources supprimées entières après installation** (`rm -rf /src/cpuid-fault`) : le `.ko` installé sous `/lib/modules/${KVER}/extra/` est autonome (`depends:` vide, pas de dkms) et aucun fichier de l'image ne cite `/src` — vérifié le 15/11/2026. Nettoyer seulement les `.o` laissait `.cmd`, `inc/`+`src/` et le `.ko` dans l'image publiée (856 K, constaté en inspectant `gablue-main:latest`). `rmdir /src` échoue tant que les composants suivants n'ont pas fini, d'où le `|| true` (chacun retire son dossier)
 - Persistance opt-in (`ujust cpuid-emu-on/off`) : `on` écrit `/etc/modprobe.d/gablue-cpuid-emu.conf` (blacklist kvm_amd — bloque l'auto-charge udev, modprobe explicite possible) + `/etc/modules-load.d/` (chargé à chaque boot) ; écrit SEULEMENT après chargement réussi (pas d'échec boot si SVM off dans le BIOS) ; `off` supprime, décharge, recharge kvm_amd
+
+### artitux-kmod — Module kernel Artitux (XCR0 et UMIP par processus)
+
+Compile `artitux_kmod` (`src/artitux-kmod/`, source amont `Lumice/artitux` v1.1.5, AGPL-3.0, provenance + SHA256 dans `src/artitux-kmod/NOTICE`) : il expose `/dev/artitux` et applique, **au processus qui l'arme et à ses descendants**, `XCR0 = 0x7` et le fixup UMIP `SGDT`/`SIDT`. Les releases « Artifact » **VBS 2.0** (Rayman Origins Enhanced Edition, Phantom Blade Zero…) ne démarrent pas sans `XCR0 = 0x7` : leur `artifact.dll` affiche « Run specifically the included VBS.cmd and restart before launching the game » puis quitte.
+
+- `make -C /usr/src/kernels/${KVER} M=/src/artitux-kmod modules`
+- Signature Secure Boot identique à cpuid-fault (`/run/secrets/gablue-kmod-key`, certificat `gablue-kmod.der`) ; build local sans secret → non signé
+- **Autochargement** : `files/system/all/usr/lib/modules-load.d/artitux.conf` (`artitux_kmod`), chargé à chaque boot ; le module ne fait rien tant qu'aucune tâche n'est armée
+- **Armement** : gwine écrit `umip xcr0` dans `/dev/artitux` au lancement quand la release est VBS 2.0 (`src/gwine-launcher/lib/linuwux.sh`, `artitux_arm_kmod`/`artitux_release_needs_xcr0`, détection par la chaîne du dialogue dans `artifact.dll`). Réglage volontairement par processus : `clearcpuid=avx512f,pku` marcherait aussi mais couperait AVX-512/PKU pour tout le système (constaté 05/12/2026, 7800X3D `host_xcr0=0x2e7`)
+- Ne pas installer en DKMS sur gablue : le rebuild suit les mises à jour du noyau avec l'image, comme les autres kmods
+- **Sources supprimées entières après installation** (`rm -rf /src/artitux-kmod`), même raison que cpuid-fault ; mise à jour = reprendre l'amont et actualiser commit + SHA256 dans `NOTICE`

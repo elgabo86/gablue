@@ -57,6 +57,10 @@ Le projet construit 6 variantes distinctes :
 ├── Containerfile-gablue                   # Containerfile principal (toutes variantes, stable et test)
 ├── cosign.pub                             # Clé publique pour signature
 ├── src/
+│   ├── artitux-kmod/                       # Module kernel Artitux (XCR0/UMIP par processus)
+│   │   ├── main.c                          # Source amont Lumice/artitux (AGPL-3.0)
+│   │   ├── Makefile                        # Compilation kernel (Kbuild)
+│   │   └── NOTICE                          # Provenance, commit et SHA256
 │   ├── composefs-fix/                      # Correction espace libre Dolphin sur composefs
 │   │   ├── composefs-fix.c                 # Hook LD_PRELOAD (intercepte statfs/statvfs)
 │   │   └── Makefile                        # Compilation (.so)
@@ -127,6 +131,7 @@ Le projet construit 6 variantes distinctes :
 │   ├── AGENTS.md                          # Conventions Bash/Containerfile, build, dépannage
 │   ├── scripts/                           # Scripts d'installation bash
 │   │   ├── AGENTS.md                      # Détail des scripts de build (copr → cpuid-fault)
+│   │   ├── artitux-kmod                   # Compilation module kernel Artitux (XCR0/UMIP)
 │   │   ├── build-c                       # Compilation sources C
 │   │   ├── build-gwine                    # Assemblage script gwine standalone
 │   │   ├── build-gtracker                 # Compilation Rust de GTracker (étape jetée)

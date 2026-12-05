@@ -1,0 +1,63 @@
+#!/usr/bin/bash
+
+# Compilation du module kernel artitux_kmod (runtime Artitux)
+#
+# XCR0=0x7 et fixup UMIP SGDT/SIDT PAR PROCESSUS, exposés par /dev/artitux :
+# les releases « Artifact » VBS 2.0 (Rayman Origins Enhanced Edition…) ne
+# démarrent que si XCR0 vaut 0x7, sinon leur artifact.dll affiche « Run
+# specifically the included VBS.cmd » puis quitte. gwine arme le module au
+# lancement (src/gwine-launcher/lib/linuwux.sh, artitux_arm_kmod) : la
+# politique se limite au jeu et à ses descendants, AVX-512 et PKU restent
+# actifs partout ailleurs.
+
+set -eoux pipefail
+
+# =============================================================================
+# SECTION 1 : DÉTECTION DE LA VERSION DU KERNEL
+# =============================================================================
+
+KVER=$(ls /usr/src/kernels/ | head -1)
+echo "Kernel version: ${KVER}"
+
+# =============================================================================
+# SECTION 2 : COMPILATION DU MODULE
+# =============================================================================
+
+make -C "/usr/src/kernels/${KVER}" M=/src/artitux-kmod modules
+
+# =============================================================================
+# SECTION 3 : INSTALLATION
+# =============================================================================
+
+mkdir -p "/lib/modules/${KVER}/extra"
+cp /src/artitux-kmod/artitux_kmod.ko "/lib/modules/${KVER}/extra/"
+
+# =============================================================================
+# SECTION 4 : SIGNATURE SECURE BOOT
+# =============================================================================
+
+SB_KEY="/run/secrets/gablue-kmod-key"
+SB_CERT="/etc/pki/akmods/certs/gablue-kmod.der"
+
+if [ -f "${SB_KEY}" ]; then
+    /usr/src/kernels/"${KVER}"/scripts/sign-file sha256 \
+        "${SB_KEY}" "${SB_CERT}" \
+        "/lib/modules/${KVER}/extra/artitux_kmod.ko"
+    echo "Module signed for Secure Boot"
+else
+    echo "WARNING: Secure Boot key not available, module is UNSIGNED"
+    echo "Secure Boot users must sign manually or disable SB"
+fi
+
+# =============================================================================
+# SECTION 5 : FINALISATION
+# =============================================================================
+
+depmod "${KVER}"
+
+# L'autochargement au boot vient de /usr/lib/modules-load.d/artitux.conf
+# (files/system/all). Rien ne lit ces sources après la copie du .ko : le module
+# est autonome sous /lib/modules/<ver>/extra (depends: vide, pas de dkms).
+rm -rf /src/artitux-kmod
+
+echo "Module artitux_kmod compilé et installé avec succès"
