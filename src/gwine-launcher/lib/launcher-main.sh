@@ -323,10 +323,19 @@ launch_wine_game() {
                     if [ -r "/proc/$pid/cmdline" ]; then
                         local cmdline
                         cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
-                        # Ignorer les processus système wine
+                        # Ignorer les processus système wine : tout binaire de
+                        # C:\windows (services, winedevice, explorer, tabtip…)
+                        # et les outils connus. Une liste de noms seule laissait
+                        # passer tabtip.exe (clavier tactile Wine, démarré avec
+                        # explorer) → « Jeu toujours en cours… » toutes les 30 s
+                        # à l'infini après la fermeture du jeu, gwine ne rendait
+                        # jamais la main (vécu 05/12/2026, gen1).
                         if [[ "$cmdline" == *.exe* ]]; then
                             has_wine_process=true
-                            if ! [[ "$cmdline" =~ (winedevice|plugplay|explorer|services|svchost|rpcss|wineboot|steam|msiexec|regsvr32|spoolsv)\.exe ]] && \
+                            local cmdline_lc
+                            cmdline_lc="${cmdline,,}"
+                            if ! [[ "$cmdline_lc" == *c:\\windows\\* ]] && \
+                               ! [[ "$cmdline" =~ (winedevice|plugplay|explorer|services|svchost|rpcss|wineboot|steam|msiexec|regsvr32|spoolsv|tabtip)\.exe ]] && \
                                ! [[ "$cmdline" =~ (conhost|wmplayer|taskkill|wineconsole|iexplore|msedge|chrome)\.exe ]] && \
                                ! [[ "$cmdline" == *\.exe.* ]]; then
                                 has_game_process=true

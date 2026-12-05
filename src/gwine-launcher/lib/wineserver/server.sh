@@ -21,7 +21,7 @@ wait_for_wineserver() {
             local proc_cmdline
             proc_cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || echo "")
             case "$proc_cmdline" in
-                *winedevice.exe*|*plugplay.exe*|*explorer.exe*|*services.exe*|*svchost.exe*|*rpcss.exe*|*winedbg*)
+                *winedevice.exe*|*plugplay.exe*|*explorer.exe*|*services.exe*|*svchost.exe*|*rpcss.exe*|*tabtip.exe*|*winedbg*)
                     system_procs=$((system_procs + 1))
                     ;;
             esac
