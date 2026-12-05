@@ -85,6 +85,11 @@ systemctl --global enable dmemcg-booster-user.service
 #    utilisateur ; `gablue-pad off` le neutralise par masque, et les trois
 #    options (menu / raccourcis / veille) se coupent séparément.
 systemctl enable gablue-pad-gate.service
+# Manette Sony : re-probe le HID USB resté sans driver après un refus
+# « Duplicate device » (même MAC déjà en Bluetooth), dès que plus aucun HID
+# Bluetooth ne le bloque. Sans lui, une manette sortie de Bluetooth reste
+# morte même câble rebranché, jusqu'au redémarrage.
+systemctl enable gablue-pad-usb.timer
 systemctl --global enable gablue-pad.service
 # Réveil par Home : les manettes Bluetooth sont déclarées sources de réveil
 # (BlueZ `WakeAllowed`), la clé Bluetooth accepte le réveil USB (règle udev).

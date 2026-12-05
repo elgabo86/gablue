@@ -69,6 +69,12 @@ if [ ! -x "/usr/libexec/gablue-pad/login-bridge.sh" ]; then
     echo "ERREUR FATALE : /usr/libexec/gablue-pad/login-bridge.sh absent" >&2
     exit 1
 fi
+# Arbitre USB/Bluetooth des manettes Sony (service systeme gablue-pad-usb) :
+# sans lui, `make install` aurait silencieusement saute le fichier.
+if [ ! -x "/usr/libexec/gablue-pad/gablue-pad-usb" ]; then
+    echo "ERREUR FATALE : /usr/libexec/gablue-pad/gablue-pad-usb absent" >&2
+    exit 1
+fi
 # Scripts de donnees = la liste DATA du Makefile de gablue-pad. Un fichier
 # ajoute la-bas mais oublie dans les COPY explicites du Containerfile fait
 # echouer `make install` sur un `cp: cannot stat` ; ici le manquant est nomme.

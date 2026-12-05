@@ -49,6 +49,8 @@ install: all
 	# clavier virtuel à la demande (launcher : identification, date) : Python
 	# du poste, aucun binaire à lier
 	install -m 755 clavier/gpad-clavier $(BINDIR)/
+	# arbitre USB/Bluetooth des manettes Sony (démon root, Python du poste)
+	install -m 755 usb/gablue-pad-usb $(LIBEXEC)/gablue-pad-usb
 	install -m 755 gate/padnodes.sh $(LIBEXEC)/gate/
 	chmod 755 $(LIBEXEC)/*.sh $(LIBEXEC)/gate/padnodes.sh
 	chmod 755 $(LIBEXEC)/scripts/*

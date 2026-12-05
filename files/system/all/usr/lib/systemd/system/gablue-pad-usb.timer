@@ -1,0 +1,11 @@
+[Unit]
+Description=Gablue Pad — contrôle périodique des manettes Sony (USB/Bluetooth)
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=gablue-pad-usb.service
+
+[Install]
+WantedBy=timers.target

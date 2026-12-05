@@ -26,6 +26,7 @@ d'animation KWin à attendre. Mesuré : premier tampon 6 ms, panneau en place
 | `gate/` | démon root + programme BPF LSM qui coupe les lectures `hidraw`/`js` pendant le menu, et `padnodes.sh` (inventaire js/hidraw par périphérique physique) | `/usr/libexec/gablue-pad/gpad-gate` (+ `.bpf.o`, `gate/padnodes.sh`) |
 | `mouse/` | mode souris/clavier (Home+R3) : **grabbe** le node evdev de la manette et **coupe** ses nodes js/hidraw par le gate, pour que le jeu ne la reçoive plus pendant qu'on pointe | `/usr/bin/gpad-mouse` |
 | `login/` | écran de connexion : pointeur manette (`gpad-login`) et pont du greeter (`login-bridge.sh` : thème sombre, clavier visuel ouvert **au premier mouvement** d'une manette, jamais à son simple branchement) | `/usr/bin/gpad-login`, `/usr/libexec/gablue-pad/login-bridge.sh` |
+| `usb/` | `gablue-pad-usb` : re-probe le HID USB d'une manette Sony resté sans driver (refus « Duplicate device »), dès que plus aucun HID Bluetooth ne tient le MAC | `/usr/libexec/gablue-pad/gablue-pad-usb` |
 | `inhibit/` | inhibition de l'écran tant qu'une manette est connectée ; en session console, tenue en permanence (`GPAD_INHIBIT_TOUJOURS=1`, lancée par `gablue-gaming-session`) | `/usr/bin/gpad-inhibit` |
 | `rumble/` | impulsion FF_RUMBLE (confirmation de sauvegarde de replay) | `/usr/bin/gpad-rumble` |
 | `shot/` | capture d'écran par appel direct à KWin (`ScreenShot2`, sans pointeur, ~40 ms) | `/usr/bin/gpad-shot` |
@@ -45,6 +46,10 @@ dans `/usr/share/ublue-os/gablue/scripts/killthemall`, exporté au service par
 - `gablue-pad-gate.service` (**système**, root) : charge le programme BPF une
   fois, socket `/run/gablue-pad/gate.sock`, `--timeout 0` (démon de session).
   Le hook n'est attaché qu'entre `open` et `close` : hors menu, coût nul.
+- `gablue-pad-usb.service` (**système**, oneshot) + `gablue-pad-usb.timer`
+  (30 s) + udev `99-gablue-pad-usb.rules` : re-probe le HID USB d'une manette
+  Sony resté sans driver après un refus « Duplicate device » (voir « Transport
+  manette » plus bas). Aucun démon, quelques lectures sysfs.
 - `gablue-pad.service` (**utilisateur**, session) : `gpad-trigger /usr/bin/gpad`,
   environne tout le reste (chemins, sons, gate, kwin). Le déclencheur lance
   l'overlay **une fois** en résident et l'ouvre par le socket
@@ -160,6 +165,34 @@ l'ouverture ne dépend que d'un vrai mouvement.
 Le démon ne garde aucune cible périmée : l'overlay envoie `clear` puis `target`
 pour chaque node js/hidraw à chaque ouverture (les `dev_t` changent à la
 reconnexion d'une manette, et un démon de session épuiserait ses 8 emplacements).
+
+## Transport manette : jamais deux instances (05/12/2026)
+
+`hid-playstation` identifie une manette par son **adresse MAC** et refuse la
+seconde instance. Mesuré sur une DualShock 4 (054C:09CC), câble branché alors
+que la même manette est en Bluetooth :
+
+- le HID USB est rejeté (`Duplicate device found for MAC address … probe
+  failed with error -17`) et **reste SANS DRIVER pour toujours**, même après la
+  disparition du Bluetooth : plus aucun `event*`/`js*`, la manette est morte
+  jusqu'au redémarrage (un `bind` manuel l'a réparée sur le poste) ;
+- dans cet état double, une session Bluetooth peut se taire plusieurs minutes
+  (BlueZ `Connected: yes`, 0 rapport hidraw) et le câble ne suffit pas à la
+  réveiller : il faut un appui PS, qui refait une session HID.
+
+Décisions, dans cet ordre :
+
+- **on ne touche jamais à une manette Bluetooth** : le câble ne fait que
+  charger tant que la manette tient le MAC (elle continue de jouer en BT, usage
+  demandé). Forcer le filaire au branchement marchait, mais obligeait un appui
+  PS au débranchement — refusé par l'utilisateur (05/12/2026) ;
+- **re-probe passif** : `gablue-pad-usb` (oneshot + timer 30 s + udev) relie le
+  HID USB resté sans driver dès qu'aucun HID Bluetooth ne bloque plus le MAC.
+  C'est ce qui répare « câble rebranché et toujours rien » sans redémarrage ;
+- **pas de chien de garde par silence** : une manette Bluetooth saine mais au
+  repos n'émet aucun rapport hidraw (faux positif mesuré, 0 rapport sur 3 s) —
+  impossible à distinguer d'une session figée. Seul un appui PS relance une
+  session muette.
 
 ## Ordre des manettes : NON (décision utilisateur, 23/11/2026)
 

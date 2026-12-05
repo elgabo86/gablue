@@ -1,0 +1,11 @@
+[Unit]
+Description=Gablue Pad — arbitre USB/Bluetooth des manettes Sony (HID)
+# Aucun lien avec la session : il ne parle qu'au HID du noyau (sysfs, hidraw)
+# et à BlueZ. Lancé par son timer et par udev, il ne reste pas résident.
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gablue-pad/gablue-pad-usb
+# Timer et udev peuvent se chevaucher : le script pose un flock et sort.

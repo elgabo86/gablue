@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""gablue-pad-usb — re-probe le HID USB d'une manette Sony quand il est bloqué.
+
+Constaté le 05/12/2026 sur une DualShock 4 (054C:09CC) :
+
+- `hid-playstation` identifie une manette par son adresse MAC et refuse la
+  seconde instance : quand la même manette est en Bluetooth, le HID monté par
+  le câble est rejeté (« Duplicate device found for MAC address … probe failed
+  with error -17 ») et reste SANS DRIVER pour toujours, même après la
+  disparition du Bluetooth — plus aucun event*/js*, manette morte jusqu'au
+  redémarrage (un `bind` manuel l'a réparée sur le poste) ;
+- un silence hidraw n'est PAS un symptôme de session figée : une manette
+  Bluetooth saine mais au repos n'émet aucun rapport non plus (faux positif
+  mesuré), donc aucun chien de garde par silence n'est possible ;
+- couper le Bluetooth quand le câble est branché marche, mais la manette ne
+  revient pas seule au débranchement (il faut un appui PS) : refusé par
+  l'utilisateur, qui joue en Bluetooth **en chargeant** par le câble.
+
+D'où une règle unique, passive : on ne touche jamais à une manette Bluetooth.
+Le câble ne fait que charger tant que la manette tient le MAC ; le HID USB est
+(re)lié dès que plus aucun HID Bluetooth ne le bloque.
+
+Lancé par udev (apparition/disparition d'un HID Sony) et par un timer de 30 s
+en filet. Aucun démon, aucune lecture continue : deux listes sysfs, un `bind`
+seulement quand il y a un HID USB orphelin.
+"""
+
+import fcntl
+import os
+import sys
+
+HID_BUS_DIR = "/sys/bus/hid/devices"
+DRIVER_BIND = "/sys/bus/hid/drivers/playstation/bind"
+VERROU = "/run/gablue-pad/usb.lock"
+SONY_VID = 0x054C
+
+
+def journal(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def sony(nom):
+    """True si l'identifiant de device HID appartient à Sony."""
+    morceaux = nom.split(":")
+    if len(morceaux) != 3:
+        return False
+    try:
+        return int(morceaux[1], 16) == SONY_VID
+    except ValueError:
+        return False
+
+
+def hid_devices():
+    try:
+        return [n for n in os.listdir(HID_BUS_DIR) if sony(n)]
+    except OSError:
+        return []
+
+
+def sans_driver(noms):
+    return [n for n in noms
+            if not os.path.exists(os.path.join(HID_BUS_DIR, n, "driver"))]
+
+
+def binder(hid_id):
+    try:
+        with open(DRIVER_BIND, "w", encoding="ascii") as f:
+            f.write(hid_id)
+        return True
+    except OSError:
+        return False
+
+
+def principal():
+    noms = hid_devices()
+
+    # Une manette Bluetooth tient le MAC : le HID USB restera refusé par le
+    # noyau, et c'est normal (le câble ne sert alors qu'à charger). On attend
+    # que le Bluetooth disparaisse — udev ou le timer repasseront.
+    if any(n.startswith("0005:") for n in noms):
+        return
+
+    for hid_id in sans_driver(noms):
+        if binder(hid_id):
+            journal("HID USB %s re-probé (manette filaire)" % hid_id)
+        else:
+            journal("HID USB %s : bind en échec" % hid_id)
+
+
+def main():
+    os.makedirs(os.path.dirname(VERROU), exist_ok=True)
+    with open(VERROU, "w") as verrou:
+        try:
+            fcntl.flock(verrou, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return          # une exécution concurrente (timer/udev) est en cours
+        principal()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,14 @@
+# Manette Sony (DualShock 4 / DualSense) qui apparaît ou disparaît en HID.
+#
+# `hid-playstation` identifie une manette par son adresse MAC et refuse la
+# seconde instance : quand la même manette est en Bluetooth, le HID USB monté
+# par le câble est rejeté (« Duplicate device found for MAC address … probe
+# failed with error -17 ») et reste alors SANS DRIVER pour toujours, même
+# après la disparition du Bluetooth — la manette n'a plus aucun event*/js*.
+#
+# Ce déclencheur rejoue tout de suite l'arbitrage (bind du HID USB si le
+# Bluetooth a lâché) ; le timer `gablue-pad-usb.timer` repasse de toute façon
+# toutes les 15 s, y compris pour une session Bluetooth figée (BlueZ dit
+# connecté, zéro rapport hidraw).
+ACTION=="add|remove", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:0000054C:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-pad-usb.service"
+ACTION=="add|remove", SUBSYSTEM=="hid", ENV{HID_ID}=="0005:0000054C:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-pad-usb.service"
