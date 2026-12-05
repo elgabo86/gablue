@@ -94,6 +94,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 HEADER
 
+# Repère de compilation (UTC, seconde) : une copie locale de gwine posée dans
+# ~/.local/bin le lit dans /usr/bin/gwine pour s'auto-effacer dès que l'image
+# fournit un lanceur au moins aussi récent (sinon elle masque les mises à jour).
+echo "GWINE_BUILD_STAMP='$(date -u +%Y%m%dT%H%M%SZ)'" >> "$OUTPUT_FILE"
+
 # Fonction pour concaténer un fichier sans son shebang
 concat_file() {
     local file="$1"

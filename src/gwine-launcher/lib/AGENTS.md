@@ -262,6 +262,7 @@ Les releases « Artifact » (jeu livré avec `artifact.dll`/`artifact.json`, lan
 - Les shims overlayfs .so sont embarqués en base64 et extraits au runtime
 - Utilise les fichiers de redirection pour charger les sous-modules
 - Le fichier généré ne doit pas être commité
+- **`GWINE_BUILD_STAMP`** (UTC, seconde) est inscrit en tête par `build.sh` : une copie locale de gwine dans `~/.local/bin` (posée pour un correctif pas encore publié) peut lire la même ligne dans `/usr/bin/gwine` et s'auto-effacer dès que l'image fournit un gwine au moins aussi récent. Sans ce repère, la copie locale masque indéfiniment les mises à jour du lanceur (vécu 05/12/2026 : gwine de 10:49 sans l'armement artitux_kmod → dialogue VBS 2.0 de retour sur un `.wgp` alors que le dépôt était corrigé)
 
 ## Précautions et cas particuliers
 
