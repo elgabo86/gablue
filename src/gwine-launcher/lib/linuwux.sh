@@ -244,9 +244,49 @@ runtime_is_artifact_release() {
     return 1
 }
 
+# Une release « VBS 2.0 » ne se déclare pas dans le manifeste : c'est sa DLL
+# Artifact qui porte le contrôle « Run specifically the included VBS.cmd »
+# (docs/vbs-2.0.md d'Artitux). Ces releases ne démarrent que si XCR0 vaut 0x7,
+# sinon elles affichent ce dialogue puis quittent (constaté Rayman Origins
+# Enhanced Edition, 05/12/2026).
+artitux_release_needs_xcr0() {
+    local dir
+    dir=$(dirname "$1")
+    local i
+    for i in 0 1 2 3; do
+        if [ -f "$dir/artifact.dll" ] &&
+            grep -aq "Run specifically the included VBS.cmd" "$dir/artifact.dll" 2>/dev/null; then
+            return 0
+        fi
+        [ "$dir" = "/" ] && break
+        dir=$(dirname "$dir")
+    done
+    return 1
+}
+
+# artitux_kmod (/dev/artitux) applique ses politiques au processus APPELANT,
+# héritées ensuite par fork/thread/exec : l'armement se fait donc ici, avant le
+# lancement de Wine. XCR0=0x7 uniquement pour les releases VBS 2.0 — un
+# réglage global (clearcpuid) couperait AVX-512 pour tout le système.
+artitux_arm_kmod() {
+    [ -w /dev/artitux ] || return 0
+    local flags="umip"
+    artitux_release_needs_xcr0 "$1" && flags="umip xcr0"
+    if printf '%s\n' "$flags" > /dev/artitux 2>/dev/null; then
+        echo "artitux: artitux_kmod armé ($flags)"
+        return 0
+    fi
+    echo "artitux: impossible d'armer artitux_kmod ($flags)" >&2
+    return 1
+}
+
 artitux_enable_for_exe() {
     artitux_init_paths
     local exe="$1"
+
+    # Avant le test 32 bits : l'armement est hérité, donc il couvre aussi un
+    # jeu 32 bits dont le runtime .so 64 bits ne peut pas se charger.
+    artitux_arm_kmod "$exe"
 
     local machine
     machine=$(pe_machine "$exe")
