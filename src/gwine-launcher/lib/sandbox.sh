@@ -214,9 +214,22 @@ build_bwrap_user_dirs() {
         download_dir="$HOME_REAL/Téléchargements"
         [ ! -d "$download_dir" ] && download_dir="$HOME_REAL/Downloads"
     fi
-    
-    if [ -n "$download_dir" ] && [ -d "$download_dir" ]; then
+    download_dir="${download_dir%/}"
+
+    # Un XDG_DOWNLOAD_DIR mal réglé vaut souvent le home entier
+    # (XDG_DOWNLOAD_DIR="$HOME/") : binder ce chemin monterait le home par-dessus
+    # le profil Wine déjà monté et le rendrait invisible — le jeu écrirait alors
+    # dans le dossier réel vide et perdrait ses sauvegardes (vécu 05/12/2026,
+    # Rayman Legends Retold). On saute le home et tout ce qui le contient.
+    local download_real home_real
+    download_real=$(readlink -f "$download_dir" 2>/dev/null)
+    home_real=$(readlink -f "$HOME_REAL" 2>/dev/null)
+    if [ -n "$download_real" ] && [ -d "$download_real" ] && \
+       [ "$download_real" != "$home_real" ] && \
+       [[ "$home_real" != "$download_real"/* ]]; then
         bwrap_add --bind "$download_dir" "$download_dir"
+    elif [ -n "$download_real" ] && [ -d "$download_real" ]; then
+        echo "Sandbox: XDG_DOWNLOAD_DIR vaut le home ($download_dir), bind ignoré" >&2
     fi
     
     if command -v get_custom_bind_dirs_paths &>/dev/null; then
@@ -385,8 +398,13 @@ build_bwrap_args() {
     
     build_bwrap_devices
     build_bwrap_configs
+    # Les binds larges (home, dossiers personnalisés, /run/media) passent AVANT
+    # ceux du profil Wine : un bind parent ajouté après masque l'arbre déjà
+    # monté en dessous (bwrap remplace tout le sous-arbre), le profil Wine
+    # retombait alors sur le dossier réel vide et les sauvegardes du jeu
+    # étaient invisibles (vécu 05/12/2026, Rayman Legends Retold).
+    build_bwrap_user_dirs "$exe_dir" "$access_mode"
     build_bwrap_directories "$exe_dir" "$access_mode"
     build_bwrap_tmp
-    build_bwrap_user_dirs "$exe_dir" "$access_mode"
     build_bwrap_env_vars
 }
