@@ -30,11 +30,13 @@ setup_wine_environment() {
         unset _NEEDS_WINETRICKS_INIT
     fi
     
-    if [ "$INSTANCE_MODE" != "joiner" ] || [ "$wgp_mode" = "true" ]; then
-        setup_windows_directories "$WINEPREFIX"
-    else
-        echo "Mode joiner: utilisation de la configuration existante du master"
-    fi
+    # Même en mode joiner, la structure des dossiers doit pointer sur
+    # ~/Windows : le master a pu laisser `drive_c/users` en dossier réel
+    # vide (préparation sandbox hors namespace), et un jeu lancé en joiner
+    # écrirait alors ses sauvegardes dans un profil disjoint (vécu
+    # 05/12/2026 : Rayman Legends Retold). Les symlinks ne gênent pas le
+    # master, dont le bind monté dans son namespace reste en place.
+    setup_windows_directories "$WINEPREFIX"
     
     echo "Exécutable: $exe_path"
     echo "WINEPREFIX: $WINEPREFIX"

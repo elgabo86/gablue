@@ -16,7 +16,14 @@ register_wine_instance() {
     local sync_lock="$GWINE_LOCK_DIR/.sync.lock"
     
     exec 200>"$sync_lock"
-    flock 200
+    if ! flock -w 10 200; then
+        # Un autre gwine est bloqué sur ce verrou (processus figé) : ne jamais
+        # attendre indéfiniment au lancement, on suppose être la première
+        # instance. Vécu 05/12/2026 : deux gwine empilés ne sortaient plus.
+        echo "Warning: verrou wineserver occupé, compteur non mis à jour" >&2
+        echo 1
+        return 0
+    fi
     
     local count=0
     if [ -f "$lock_file" ]; then
@@ -49,7 +56,14 @@ unregister_wine_instance() {
     local sync_lock="$GWINE_LOCK_DIR/.sync.lock"
     
     exec 200>"$sync_lock"
-    flock 200
+    if ! flock -w 10 200; then
+        # Verrou bloqué par un gwine figé : conclure « dernière instance »
+        # laisse le nettoyage (wineserver, symlinks) se faire au lieu de
+        # rester accroché à la sortie du jeu (vécu 05/12/2026).
+        echo "Warning: verrou wineserver occupé, instance considérée comme dernière" >&2
+        echo 0
+        return 0
+    fi
     
     local count
     count=$(cat "$lock_file" 2>/dev/null || echo "0")

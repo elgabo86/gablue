@@ -172,7 +172,11 @@ start_ds2xbox() {
     local sync_lock="$GWINE_LOCK_DIR/.xbox.lock"
 
     exec 201>"$sync_lock"
-    flock 201
+    if ! flock -w 10 201; then
+        echo "Warning: verrou ds2xbox occupé, émulation Xbox non lancée" >&2
+        exec 201>&-
+        return 0
+    fi
 
     local count=0
     if [ -f "$count_file" ]; then
@@ -252,7 +256,11 @@ stop_ds2xbox() {
     fi
 
     exec 201>"$sync_lock"
-    flock 201
+    if ! flock -w 10 201; then
+        echo "Warning: verrou ds2xbox occupé, arrêt non enregistré" >&2
+        exec 201>&-
+        return 0
+    fi
 
     local count
     count=$(cat "$count_file" 2>/dev/null || echo "0")

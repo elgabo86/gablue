@@ -120,14 +120,7 @@ require_wine() {
 # Si USE_BIND_MOUNTS est true, ne crée pas de symlinks (bind mounts gérés par sandbox)
 setup_windows_directories() {
     local target_prefix="${1:-$WINEPREFIX}"
-    
-    # En mode joiner, ne pas modifier la structure - le master a déjà configuré les bind mounts
-    # et ils sont valides dans le namespace partagé
-    if [ "${INSTANCE_MODE:-master}" = "joiner" ]; then
-        echo "Mode joiner: utilisation de la configuration existante du master"
-        return 0
-    fi
-    
+
     echo "Configuration de la structure des dossiers Windows..."
     
     # Créer les dossiers utilisateur dans ~/Windows/
