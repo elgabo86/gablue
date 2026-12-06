@@ -177,8 +177,8 @@ OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS RE
 CONSOLE (GablueGaming)
 FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
                                         c'est un LANCEUR de jeux : glauncher, ES-DE)
-BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU   (dès qu'une app compagne est
-                                                    ouverte : jeu ET app, ou app seule)
+BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU | BASCULER SUR GLAUNCHER
+  (dès qu'une app compagne est ouverte : jeu ET app, ou app seule ⇄ glauncher)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
 MODE SOURIS · CLAVIER VIRTUEL
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
@@ -876,26 +876,31 @@ app** au lieu de faire défiler les fenêtres — c'est le geste du quotidien
 (regarder une vidéo à côté du jeu). **Le panneau reste ouvert** (demandé le
 29/11/2026 : la bascule ne doit pas coûter un nouveau Home), et le libellé de
 la ligne `BASCULER` suit la cible. **Sans jeu mais avec une app compagne**, la
-gâchette active l'app (elle passe devant, panneau toujours ouvert) — elle ne
-faisait rien avant, `basculer` exigeant un jeu (signalé le 29/11/2026). Le
-combo hors panneau, lui, va et vient entre l'app et **glauncher**
-(25/11/2026 : revenir à la bibliothèque au lieu de cycler des fenêtres au
-hasard) — la liste des fenêtres est **relue à cet instant**, `self.fenetres`
-n'étant remplie que par la page FENETRES (sans ça, glauncher n'y était jamais
-et la bascule cyclait, signalé le 29/11/2026). Sans app compagne, le cyclage
-reprend son cours. Vérifié au banc
+gâchette va et vient entre l'app et **glauncher** (comme le combo hors panneau
+depuis le 25/11/2026 : revenir à la bibliothèque au lieu de cycler des fenêtres
+au hasard) — elle ne faisait rien avant (`basculer` exigeait un jeu, 29/11/2026),
+puis réactivait l'app déjà devant, sans aucun chemin vers glauncher depuis le
+panneau (signalé le 06/12/2026). Les deux chemins relisent la liste des fenêtres
+**à cet instant**, `self.fenetres` n'étant remplie que par la page FENETRES
+(sans ça, glauncher n'y était jamais et la bascule cyclait, signalé le
+29/11/2026). Sans app compagne, le cyclage reprend son cours. Vérifié au banc
 (manette virtuelle `evgrab/vpad`, KWin virtuel) : `GPAD_BASCULE_DEMO=1` +
 R2 → script `kwin-activer-…` chargé et panneau **toujours ouvert** ; sans la
-démo, R2 → `CYCLE 1 ok=true`.
+démo, R2 → `CYCLE 1 ok=true`. `GPAD_BASCULE_DEMO=sansjeu` (avec
+`GPAD_MODE=console`) simule l'app compagne devant et glauncher ouvert : un KWin
+`--virtual` masqué + `gpad-shot` photographient la ligne `BASCULER SUR GLAUNCHER`
+sans rien afficher sur le bureau du user (06/12/2026).
 
 **La ligne `BASCULER` (console) nomme sa cible** : `BASCULER SUR L'APPLICATION`
 quand le jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus
 (demandé le 29/11/2026). Elle existe dès qu'une **app compagne** est ouverte :
-jeu + app (bascule dans les deux sens), ou **app seule** — sans jeu la seule
-cible est l'app, et le libellé ne promet jamais un jeu absent
-(`libelle_bascule_pour`, 01/12/2026). À 27 caractères elle ne tient pas à
-l'échelle 3 (18 au plus) : la ligne descend à l'échelle 2 plutôt que d'être
-tronquée.
+jeu + app (bascule dans les deux sens), ou **app seule** — et **sans jeu** la
+ligne va et vient entre l'app et la bibliothèque : `BASCULER SUR GLAUNCHER`
+quand l'app est devant, `BASCULER SUR L'APPLICATION` au retour
+(`libelle_bascule_pour`, 01/12 puis 06/12/2026). Sans glauncher ouvert, la
+cible retombe sur l'app et le libellé ne promet jamais une cible absente. Les
+deux libellés longs (27 et 23 caractères) ne tiennent pas à l'échelle 3 (18 au
+plus) : la ligne descend à l'échelle 2 plutôt que d'être tronquée.
 
 **VRR coupé pendant l'overlay** (25/11/2026) : sous Adaptive Sync le panneau
 scintille (signalé). À l'ouverture, `suspendre_vrr` lit `vrr.sh get` et, si le

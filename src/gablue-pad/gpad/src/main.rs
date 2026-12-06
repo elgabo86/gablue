@@ -994,11 +994,28 @@ fn libelle_bascule(sur_app: bool) -> &'static str {
     }
 }
 
-/// Libellé de la ligne `BASCULER` du panneau : sans jeu publié, la seule
-/// cible est l'application compagne — promettre « le jeu » serait faux
-/// (ligne proposée sans jeu depuis le 01/12/2026).
-fn libelle_bascule_pour(sur_app: bool, jeu: bool) -> &'static str {
-    libelle_bascule(sur_app && jeu)
+/// Libellé de la ligne `BASCULER` du panneau : elle nomme la **cible réelle**.
+/// Avec un jeu publié, c'est le jeu ou l'app selon le focus. Sans jeu, la cible
+/// est **glauncher** quand l'app a le focus (retour à la bibliothèque, signalé
+/// le 06/12/2026) ; sinon l'application compagne. Promettre un jeu absent
+/// serait faux (ligne proposée sans jeu depuis le 01/12/2026).
+fn libelle_bascule_pour(sur_app: bool, jeu: bool, launcher: bool) -> &'static str {
+    if jeu {
+        libelle_bascule(sur_app)
+    } else if cible_bascule_sans_jeu(sur_app, launcher) {
+        "BASCULER SUR GLAUNCHER"
+    } else {
+        "BASCULER SUR L'APPLICATION"
+    }
+}
+
+/// Cible de `BASCULER` quand aucun jeu ne tourne : `true` = glauncher,
+/// `false` = l'application compagne. L'app devant et la bibliothèque ouverte →
+/// retour à la bibliothèque ; sinon l'app (retour depuis la bibliothèque, ou
+/// aucune autre cible). Même décision pour le libellé et pour l'activation :
+/// une seule fonction, testée.
+fn cible_bascule_sans_jeu(sur_app: bool, launcher: bool) -> bool {
+    sur_app && launcher
 }
 
 /// Menu système (Home maintenu, `--console`) : la veille d'abord — c'est la
@@ -1635,6 +1652,9 @@ struct App {
     /// (rafraîchies à l'entrée de la catégorie FENETRES)
     bascule_app: Option<Fenetre>,
     bascule_jeu: Option<Fenetre>,
+    /// fenêtre de **glauncher** quand elle existe : sans jeu, c'est la cible
+    /// du retour depuis une application compagne (`BASCULER SUR GLAUNCHER`)
+    bascule_launcher: Option<Fenetre>,
     /// l'application compagne a le focus (donc le sélecteur propose le jeu)
     bascule_sur_app: bool,
     /// le son du jeu est en sourdine parce qu'on est passé à l'app : il doit
@@ -2118,6 +2138,7 @@ impl App {
             son_app: None,
             bascule_app: None,
             bascule_jeu: None,
+            bascule_launcher: None,
             bascule_sur_app: false,
             jeu_muet: false,
             evdev_node: None,
@@ -4065,12 +4086,19 @@ impl App {
         // lignes de l'accueil qui dépendent de ces deux fenêtres : si l'une
         // apparaît ou disparaît panneau ouvert, la liste doit suivre (le
         // sélecteur n'existe que tant que l'app tourne, 01/12/2026)
-        let avant = (self.bascule_jeu.is_some(), self.bascule_app.is_some());
+        let avant = (
+            self.bascule_jeu.is_some(),
+            self.bascule_app.is_some(),
+            self.bascule_launcher.is_some(),
+        );
         self.bascule_app = None;
         self.bascule_jeu = None;
+        self.bascule_launcher = None;
         self.bascule_sur_app = false;
         // crochet de banc : deux fenêtres factices, pour photographier la
-        // ligne sans jeu ni application ouverte
+        // ligne sans jeu ni application ouverte. `sansjeu` : app compagne
+        // devant + glauncher (le banc photographie `BASCULER SUR GLAUNCHER`,
+        // 06/12/2026).
         if std::env::var_os("GPAD_BASCULE_DEMO").is_some() {
             let fenetre = |nom: &str, classe: &str, pid: i32, uuid: &str, active: bool| Fenetre {
                 caption: nom.to_string(),
@@ -4080,14 +4108,32 @@ impl App {
                 uuid: uuid.to_string(),
                 active,
             };
-            self.bascule_app = Some(fenetre(
-                "VacuumTube",
-                "rocks.shy.VacuumTube",
-                4242,
-                "{app}",
-                false,
-            ));
-            self.bascule_jeu = Some(fenetre("Super Game", "gwine", 4243, "{jeu}", true));
+            if std::env::var("GPAD_BASCULE_DEMO").as_deref() == Ok("sansjeu") {
+                self.bascule_app = Some(fenetre(
+                    "VacuumTube",
+                    "rocks.shy.VacuumTube",
+                    4242,
+                    "{app}",
+                    true,
+                ));
+                self.bascule_launcher = Some(fenetre(
+                    "glauncher",
+                    "glauncher",
+                    4244,
+                    "{launcher}",
+                    false,
+                ));
+                self.bascule_sur_app = true;
+            } else {
+                self.bascule_app = Some(fenetre(
+                    "VacuumTube",
+                    "rocks.shy.VacuumTube",
+                    4242,
+                    "{app}",
+                    false,
+                ));
+                self.bascule_jeu = Some(fenetre("Super Game", "gwine", 4243, "{jeu}", true));
+            }
             return;
         }
         let Some(liste) = self.lire_fenetres() else {
@@ -4099,6 +4145,11 @@ impl App {
                 || audio::est_compagne(&f.caption)
         };
         self.bascule_app = liste.iter().find(|f| compagne(f)).cloned();
+        // glauncher : sans jeu, c'est la cible du retour depuis l'app compagne
+        // (le combo hors panneau le cherchait déjà à chaque appui ; le panneau
+        // ne l'avait pas, donc `BASCULER` réactivait l'app déjà devant —
+        // signalé le 06/12/2026). Même motif que le combo : la classe seule.
+        self.bascule_launcher = liste.iter().find(|f| f.class == "glauncher").cloned();
         // Tous les jeux publiés, pas seulement celui de la fenêtre active :
         // une app compagne au premier plan fait `jeu_actif()` = None, et la
         // bascule retombait alors sur le cyclage des fenêtres au lieu de
@@ -4129,12 +4180,19 @@ impl App {
             println!("BASCULE app fermee -> son du jeu rendu ({muets} flux)");
         }
         println!(
-            "BASCULE app={:?} jeu={:?} sur_app={}",
+            "BASCULE app={:?} jeu={:?} launcher={:?} sur_app={}",
             self.bascule_app.as_ref().map(|f| f.titre().to_string()),
             self.bascule_jeu.as_ref().map(|f| f.titre().to_string()),
+            self.bascule_launcher.as_ref().map(|f| f.titre().to_string()),
             self.bascule_sur_app
         );
-        if avant != (self.bascule_jeu.is_some(), self.bascule_app.is_some()) {
+        if avant
+            != (
+                self.bascule_jeu.is_some(),
+                self.bascule_app.is_some(),
+                self.bascule_launcher.is_some(),
+            )
+        {
             // une app ouverte/fermée change la tête de l'accueil (et son
             // libellé) : reconstruire, comme les volumes et le replay
             self.maj_accueil();
@@ -4143,7 +4201,9 @@ impl App {
     }
 
     /// Passe du jeu à l'application compagne, ou l'inverse — **sans refermer
-    /// le panneau** (29/11/2026). Sans jeu, active simplement l'app.
+    /// le panneau** (29/11/2026). Sans jeu, bascule entre l'application
+    /// compagne et **glauncher** : app devant → retour à la bibliothèque,
+    /// bibliothèque devant → l'app.
     ///
     /// Activer la fenêtre ne suffit PAS : celle du jeu est **plein écran**, et
     /// KWin la garde dans une couche au-dessus des fenêtres normales — l'app
@@ -4154,22 +4214,36 @@ impl App {
     /// dessus. `keepAbove` est levé au passage : le launcher s'en sert le temps
     /// du démarrage du jeu, jamais après.
     fn basculer(&mut self) {
-        // Pas de jeu : la seule cible est l'app compagne. Le panneau reste
-        // ouvert (comme pour jeu ⇄ app) et l'app passe devant — sans ça,
-        // L2/R2 dans l'overlay ne faisait rien du tout (« JEU OU APP ABSENT »)
-        // alors que l'app était ouverte (signalé le 29/11/2026).
+        // Pas de jeu : on va et vient entre l'app compagne et glauncher — app
+        // devant, la cible est la bibliothèque ; bibliothèque devant (ou app
+        // seule sans bibliothèque ouverte), la cible est l'app. Sans ce retour,
+        // `BASCULER` réactivait l'app déjà devant et l'on n'avait aucun chemin
+        // vers glauncher depuis le panneau (signalé le 06/12/2026).
         if self.bascule_jeu.is_none() {
             let Some(app) = self.bascule_app.clone() else {
                 self.status = "BASCULER: JEU OU APP ABSENT".to_string();
                 return;
             };
-            let ok = self.activer_par_uuid(&app.uuid);
+            let vers_launcher = cible_bascule_sans_jeu(
+                self.bascule_sur_app,
+                self.bascule_launcher.is_some(),
+            );
+            let cible = if vers_launcher {
+                self.bascule_launcher.clone().unwrap_or(app)
+            } else {
+                app
+            };
+            let ok = self.activer_par_uuid(&cible.uuid);
             self.status = if ok {
-                format!("BASCULE: {}", app.titre())
+                format!("BASCULE: {}", cible.titre())
             } else {
                 "BASCULE: ECHEC KWIN".to_string()
             };
-            println!("BASCULE app seule -> {} ok={ok}", app.titre());
+            // le panneau reste ouvert : le libellé dit la cible du tour suivant
+            if ok {
+                self.bascule_sur_app = !vers_launcher;
+            }
+            println!("BASCULE app seule -> {} ok={ok}", cible.titre());
             self.dirty = true;
             return;
         }
@@ -5846,10 +5920,14 @@ impl App {
                 // (demandé le 29/11/2026) — long, il descend d'un cran plutôt
                 // que d'être tronqué
                 Entree::Basculer => {
-                    // sans jeu, la seule cible est l'app compagne : le libellé
-                    // ne doit pas promettre un jeu absent (01/12/2026)
-                    let libelle =
-                        libelle_bascule_pour(self.bascule_sur_app, self.bascule_jeu.is_some());
+                    // sans jeu, la cible est glauncher quand l'app a le focus,
+                    // l'app sinon : le libellé ne promet jamais un jeu absent
+                    // (01/12/2026, glauncher ajouté le 06/12/2026)
+                    let libelle = libelle_bascule_pour(
+                        self.bascule_sur_app,
+                        self.bascule_jeu.is_some(),
+                        self.bascule_launcher.is_some(),
+                    );
                     let dispo = inner - 36;
                     let echelle = if cv.largeur(libelle, 3) > dispo { 2 } else { 3 };
                     cv.text_fit(px0 + pad + 36, y, libelle, echelle, color, dispo);
@@ -10139,16 +10217,40 @@ mod tests {
         });
         assert!(console_app.contains(&Entree::Basculer));
         assert_eq!(
-            libelle_bascule_pour(false, false),
+            libelle_bascule_pour(false, false, false),
             "BASCULER SUR L'APPLICATION"
         );
-        // app devant, sans jeu : la cible reste l'application, jamais un jeu
+        // app devant, sans jeu, glauncher ouvert : la cible est la
+        // bibliothèque (signalé le 06/12/2026 — la ligne réactivait l'app)
         assert_eq!(
-            libelle_bascule_pour(true, false),
+            libelle_bascule_pour(true, false, true),
+            "BASCULER SUR GLAUNCHER"
+        );
+        // app devant, sans jeu et sans glauncher : la seule cible reste l'app
+        assert_eq!(
+            libelle_bascule_pour(true, false, false),
             "BASCULER SUR L'APPLICATION"
         );
+        // glauncher devant, sans jeu : la cible est l'application
+        assert_eq!(
+            libelle_bascule_pour(false, false, true),
+            "BASCULER SUR L'APPLICATION"
+        );
+        // même décision pour l'activation : libellé et cible ne divergent pas
+        assert!(cible_bascule_sans_jeu(true, true));
+        assert!(!cible_bascule_sans_jeu(false, true));
+        assert!(!cible_bascule_sans_jeu(true, false));
         // jeu + app, app devant : on retourne au jeu
-        assert_eq!(libelle_bascule_pour(true, true), "BASCULER SUR LE JEU");
+        assert_eq!(
+            libelle_bascule_pour(true, true, true),
+            "BASCULER SUR LE JEU"
+        );
+        // jeu + app, jeu devant : la cible est l'app, la bibliothèque n'y change
+        // rien (un jeu minimisé ne fait pas de glauncher la cible)
+        assert_eq!(
+            libelle_bascule_pour(false, true, true),
+            "BASCULER SUR L'APPLICATION"
+        );
 
         // fenêtre active = un LANCEUR de jeux (glauncher, ES-DE) : notre propre
         // bibliothèque, l'accueil console ne propose pas de la fermer

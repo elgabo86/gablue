@@ -333,12 +333,16 @@ que tant qu'une app est ouverte.
 laissent l'overlay ouvert, on enchaîne jeu ⇄ app sans repayer un Home. Le
 libellé de la ligne nomme sa **cible** — `BASCULER SUR L'APPLICATION` quand le
 jeu est devant, `BASCULER SUR LE JEU` quand l'app a le focus. Elle existe dès
-qu'une **app compagne** est ouverte : jeu ET app, ou **app seule** (sans jeu la
-seule cible est l'app, et le libellé ne promet jamais un jeu absent —
-`libelle_bascule_pour`, 01/12/2026). Elle descend à l'échelle 2 (27 caractères
-ne tiennent pas à 3). **Sans jeu et avec une app**, L2/R2 dans le panneau
-active l'app (panneau ouvert) — il ne faisait rien auparavant, `basculer`
-exigeant un jeu (signalé le 29/11/2026).
+qu'une **app compagne** est ouverte : jeu ET app, ou **app seule**. **Sans jeu**,
+la ligne va et vient entre l'app et **glauncher** : `BASCULER SUR GLAUNCHER`
+quand l'app est devant (bibliothèque ouverte), `BASCULER SUR L'APPLICATION` au
+retour — et quand glauncher n'est pas ouvert, le libellé ne promet jamais une
+cible absente (`libelle_bascule_pour`, 01/12 puis 06/12/2026). Les deux libellés
+longs (27 et 23 caractères) descendent à l'échelle 2, ils ne tiennent pas à 3.
+**Sans jeu et avec une app**, L2/R2 dans le panneau suivent la même cible : il
+ne faisait rien auparavant (`basculer` exigeait un jeu, 29/11/2026), puis
+réactivait l'app déjà devant — plus aucun chemin vers glauncher depuis le
+panneau (signalé le 06/12/2026).
 
 **Home+L2 / Home+R2 hors panneau** (déclencheur → `bascule <sens>` sur l'IPC du
 résident) : même bascule sans ouvrir le menu — R2 vers l'app, L2 vers le jeu.
