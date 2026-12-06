@@ -63,6 +63,9 @@ muxage) reste sur **libav**, donc aucun nouveau paquet runtime : `libdrm`,
 ```
 poll plane.fb_id (500 µs)                       ← pas de minuteur : la vérité est le flip
   └─ fb_id changé ?  → GetFB2 (cap) → dmabuf → AVFrame(DRM_PRIME, XR30)
+       │                                        (scanout AB30 : import EGL → passe GL
+       │                                         → GBM BO XRGB2101010 linéaire, voir
+       │                                         § ABGR2101010)
        └─ hwmap(derive vaapi) → scale_vaapi (RGB10→NV12/P010 + resize, GPU)
             └─ hevc_vaapi / h264_vaapi
                  ├─ enregistrement : mp4 (+ audio AAC du monitor du sink)
@@ -233,30 +236,82 @@ Les débits, eux, restent ce qu'ils sont — c'est juste une information :
   `XR30` en cours de partie, ce qui compte comme un changement de format et
   remet l'anneau à zéro à chaque alternance (même layout mémoire → un simple
   réajustement de `cap.fourcc` suffirait ; idée, pas fait). Les valeurs réelles
-  sont `AR30`/`AB30` (0x30335241/0x30334241) : l'`AB30` est refusé, cf. ci-dessous.
-- **`ABGR2101010` (AB30) : non capturable en l'état** (06/12/2026). Le scanout
-  de cette sortie 10 bpc est en `AB30`, et deux verrous se cumulent :
-  - `vaapi_drm_format_map` (ffmpeg 9.0) ne contient que `XRGB2101010` en
-    10 bits, et libva n'expose **aucun** fourcc 10 bits BGR (seul
-    `VA_FOURCC_X2R10G10B10`) : le déclarer en `XBGR2101010` faisait rejeter
-    **chaque** frame (`DRM format not supported by VAAPI`) ;
-  - KWin alloue ce buffer avec un modificateur **DCC**
-    (`0x0200000010467b04` : GFX11 64K_R_X + DCC + RETILE) que Mesa refuse
-    d'importer, en texture EGL comme en surface VAAPI (`EGL_BAD_MATCH`) ; le
-    même modifier **sans DCC** s'importe, donc c'est bien DCC qui bloque, et un
-    import sans modificateur lirait des pixels tuilés (faux).
-  Comportement retenu : `capture_ouvre` pose `non_importable`, `capture_frame`
-  rend **2**, et `thread_video` le dit **une fois**, retire la demande
-  (`rec_demande`/`replay_demande`) puis attend 200 ms. Sans ça la boucle
-  ré-essayait à ~700 img/s : 5,36 M de lignes, **557 Mo de journal** et ~7 min
-  de CPU en 2 h, et l'UI restait « en cours » pour une capture inexistante. La
-  capture repart seule si le scanout change de format (AR30/XR24).
-  Piste de correction (pas faite) : **Vulkan** importe ce modificateur
-  (vérifié sur gen1, RADV 26.2.8 : `VK_SUCCESS` pour `A2B10G10R10` + DCC en
-  `SAMPLED`/`TRANSFER_SRC`), et ffmpeg 9 fournit `vulkan_map_from_drm`,
-  `scale_vulkan` et `vulkan_map_to_vaapi` : de quoi produire du XR30 sans
-  EGL. Autre voie : le portail ScreenCast (v2), qui laisse KWin choisir le
-  format.
+  sont `AR30`/`AB30` (0x30335241/0x30334241) : l'`AB30` passe par la conversion
+  EGL, cf. ci-dessous.
+- **`ABGR2101010` (AB30) : capturé par une conversion EGL** (06/12/2026). Le
+  scanout de cette sortie 10 bpc est souvent en `AB30`, et VAAPI ne sait pas
+  l'importer : `vaapi_drm_format_map` (ffmpeg 9.0) ne contient que
+  `XRGB2101010` en 10 bits et libva n'expose **aucun** fourcc 10 bits BGR (seul
+  `VA_FOURCC_X2R10G10B10`), donc le déclarer en `XBGR2101010` faisait rejeter
+  **chaque** frame (`DRM format not supported by VAAPI`). La solution retenue
+  ne touche pas au reste du pipeline :
+
+  ```
+  scanout AB30 + DCC --eglCreateImage(tous les plans)--> texture GL
+    --passe GL plein écran--> GBM BO XRGB2101010 LINÉAIRE
+    --> AVFrame(DRM_PRIME, X2RGB10LE) --> hwmap derive VAAPI (inchangé)
+  ```
+
+  Validé sur cette machine (Mesa 26.3.1, Radeon 780M) : banc synthétique AB30 +
+  modificateur DCC du scanout (`0x0200000010467b04`, 3 plans) importé par EGL,
+  couleurs justes **au niveau de la mémoire du BO** (rouge `0xc00003ff` en
+  entrée, `0x3ff00000` en sortie) ; puis, dans le **vrai démon** forcé sur cette
+  voie (`GPAD_EGL=1`, scanout AR30 du moment), clip 10 s à 59,7 fps,
+  **32,8 dB** contre une capture KWin (moyenne et écart-type identiques, aucun
+  retournement, pas d'échange R/B), replay sauvegardé et décodé proprement.
+  Coût : **+0,8 % de CPU** (5,4 % contre 4,6 % pour la voie directe, 60 fps).
+  Si EGL refuse, on retombe sur le refus propre ci-dessous (le démon survit, la
+  demande est retirée, la capture repart au changement de format).
+
+  Cinq pièges, tous mesurés le 06/12/2026 — les cinq donnent une image noire ou
+  un échec silencieux, pas une erreur :
+  1. **tous les plans** du framebuffer dans `eglCreateImageKHR` : un
+     modificateur DCC en déclare 3 (base + DCC + retile) ; n'en donner qu'un
+     rend `EGL_BAD_MATCH` (bug identique à Sunshine #5663 et au chemin de GPU
+     Screen Recorder) ;
+  2. **GL de bureau** (core 3.3), pas GLES : en GLES 3, un FBO 10 bits n'est pas
+     un format « renderable » (`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`) ;
+  3. la destination doit être **linéaire** : le même BO en DCC est accepté par
+     EGL puis refusé par VAAPI (« Failed to map DRM object to memory ») ;
+  4. l'`EGLImage` source **ne duplique pas** le fd du dma-buf : le fermer après
+     `glEGLImageTargetTexture2DOES` donne des frames **noires** (on garde
+     l'image et ses fds jusqu'à la frame suivante) ;
+  5. la texture source doit avoir `MIN_FILTER`/`MAG_FILTER` explicites, sinon
+     elle est incomplète (mipmaps) et l'échantillonnage rend du noir.
+
+  Deux autres contraintes d'intégration : le fd de la carte doit **rester
+  ouvert** tant que le `gbm_device` vit (`gbm_create_device` n'en prend pas
+  possession — fermé trop tôt, `eglInitialize` échoue en `0x3000` sans message),
+  et le drapeau `CAP_SYS_ADMIN` doit être **EFFECTIVE** pendant l'init
+  (`amdgpu_query_info(ACCEL_WORKING)` rend `EACCES`, `eglInitialize` `0x3001`) ;
+  le contexte EGL est ensuite **détaché** du thread principal, celui qui rend
+  étant le thread vidéo (`EGL_BAD_ACCESS` sinon).
+  Levier de banc : `GPAD_EGL=1` force la conversion même sur `AR30` (seul moyen
+  de tester cette voie sans redémarrer KWin). Le démon garde 4 BO de
+  destination (8 Mo chacun en 1080p) tant que la capture est ouverte.
+- **Voie Vulkan mesurée puis écartée (06/12/2026)** : le banc complet a été
+  écrit et exécuté sur le vrai scanout. Ce qui **marche** : RADV importe le
+  buffer AB30+DCC de KWin (liste de modificateurs ; la création « explicit »
+  est refusée par RADV qui exige l'offset de la plane DCC), la conversion
+  plein écran donne **35,3 dB** contre une capture KWin (échange R/B par le
+  fragment shader, la première image est noire : le DCC se décompresse à la
+  deuxième soumission), et `av_hwframe_map` **accepte** un XR30 tuilé avec son
+  modificateur. Ce qui **bloque** : RADV **n'écrit pas** dans une image
+  `VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT` — passe de rendu *et* copie
+  depuis une image OPTIMAL rendent des pixels nuls (vérifié sur les
+  modificateurs DCC, sans DCC et linéaire ; seul `vkCmdClearColorImage` passe).
+  Sans image exportable correcte, VAAPI n'a rien à importer. C'est donc
+  **OpenGL/EGL** qui a servi (radeonsi écrit très bien dans ces buffers), pas
+  Vulkan — ne pas rouvrir ce chantier sans une raison neuve.
+- **Levier côté KWin (fragile, inutile depuis la conversion EGL)** :
+  `maxBitsPerColor` par sortie dans `~/.config/kwinoutputconfig.json` (vrai
+  réglage KWin, MR upstream !7250) fait ré-appliquer le pipeline, et le scanout
+  est alors passé d'**AB30** à **AR30** — enregistrement du bureau vérifié
+  (5,9 s, 161 images, h264+aac, décodage propre). Mais le choix AB30/AR30 se
+  joue sur un tri **instable** entre deux formats 10 bits équivalents, et
+  KScreen réécrit la clé : ne pas compter dessus comme d'un correctif.
+  `KWIN_DRM_PREFER_COLOR_DEPTH=24` ne change que le bpc du lien, pas le format
+  du buffer (mesuré).
 - **Une demande sans mp4 doit pouvoir s'annuler** : `recorder.sh stop` ne
   garde le garde-fou « moins de 2 s » que si un fichier est **ouvert**
   (`file` non vide). Un `t` resté à 0 (capture jamais démarrée) le rendait
@@ -537,7 +592,8 @@ avec le dépôt **fedora-multimedia** pour `ffmpeg-devel` 9.0.2, c'est-à-dire
 podman run -d --name gablue-rec-build -v ~/.cache/opencode/gablue-rec-bench:/w:z \
     -w /w registry.fedoraproject.org/fedora:45 sleep infinity
 podman exec gablue-rec-build dnf5 -y install gcc make pkgconf-pkg-config \
-    libdrm-devel libcap-devel pulseaudio-libs-devel libva-devel
+    libdrm-devel libcap-devel pulseaudio-libs-devel libva-devel \
+    mesa-libgbm-devel libglvnd-devel
 podman exec gablue-rec-build dnf5 -y config-manager addrepo \
     --from-repofile=https://negativo17.org/repos/fedora-multimedia.repo
 podman exec gablue-rec-build dnf5 -y install --enable-repo='*fedora-multimedia*' \
@@ -547,7 +603,10 @@ podman exec gablue-rec-build dnf5 -y install --enable-repo='*fedora-multimedia*'
 
 Le `Makefile` lie `libpulse-simple` et `libva` : sans leurs `-devel`, `pkg-config`
 échoue et `pulse/error.h` coupe la compilation (constaté 29/11/2026) — mêmes
-paquets que `files/scripts/build-rec`, à garder alignés.
+paquets que `files/scripts/build-rec`, à garder alignés. La conversion EGL
+ajoute `gbm`, `egl` et `gl` (d'où `mesa-libgbm-devel` et `libglvnd-devel`) : les
+bibliothèques d'exécution (`libgbm`, `libEGL`, `libGL`) sont déjà là, Plasma ne
+démarre pas sans elles.
 
 En image : étape dédiée `gablue-rec-build` (`files/scripts/build-rec`),
 `COPY --from` de `gpad-rec` et `grec` — l'étape finale n'a **pas** les `-devel`

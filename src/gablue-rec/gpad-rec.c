@@ -37,6 +37,18 @@
 #include <xf86drmMode.h>
 #include <drm_fourcc.h>
 
+/* Conversion du scanout AB30 (ABGR2101010) : import EGL -> passe GL ->
+ * XRGB2101010 linéaire (voir § « Scanout AB30 » dans AGENTS.md).
+ * GL de BUREAU, pas GLES : en GLES 3, un rendu 10 bits n'est pas un format de
+ * couleur « renderable » (FBO incomplet, mesuré 06/12/2026) ; en core 3.3 il
+ * l'est. */
+#include <gbm.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#define GL_GLEXT_PROTOTYPES 1
+#include <GL/gl.h>
+#include <GL/glext.h>
+
 #include <libavcodec/avcodec.h>
 #include <libavdevice/avdevice.h>
 #include <libavfilter/avfilter.h>
@@ -166,6 +178,336 @@ static void config_finalise(struct config *c)
     if (c->replay_sec < 5) c->replay_sec = 5;
 }
 
+/* -------------------------------------------- conversion EGL (scanout AB30)
+ *
+ * Le scanout AB30 (ABGR2101010) n'est pas importable par VAAPI (aucun fourcc
+ * 10 bits BGR dans `vaapi_drm_format_map`), et Mesa refuse d'en faire une
+ * surface VAAPI. Mais OpenGL/EGL l'importe très bien — modificateur DCC
+ * compris, à condition de passer les attributs de TOUS les plans du framebuffer
+ * (base + DCC + retile : 3 plans ici). On rend donc ce buffer dans une passe
+ * GL plein écran vers un GBM BO **linéaire** en XRGB2101010, format que VAAPI
+ * sait importer, et le reste du pipeline (hwmap derive -> scale_vaapi ->
+ * encodeur) ne change pas.
+ *
+ * Contraintes mesurées le 06/12/2026 (banc), chacune donnant une image NOIRE ou
+ * un échec silencieux :
+ *   - GL de BUREAU : en GLES 3, un FBO 10 bits est incomplet (format non
+ *     « renderable ») ;
+ *   - les attributs du dma-buf sont ceux de CHAQUE plan (un modificateur DCC en
+ *     déclare 3 ; n'en donner qu'un -> EGL_BAD_MATCH, le bug identique de
+ *     Sunshine #5663 et de GPU Screen Recorder) ;
+ *   - la destination doit être **linéaire** : le même BO en DCC (2 plans) est
+ *     accepté par EGL puis refusé par VAAPI (« Failed to map DRM object ») ;
+ *   - l'EGLImage source ne duplique pas le fd et la texture source a besoin de
+ *     filtres explicites (sinon texture incomplète) : voir `egl_convertit`.
+ */
+#define EGL_DEST 4
+
+struct egl_conv {
+    int card_fd;              /* gbm ne prend PAS possession du fd : il doit
+                               * rester ouvert tant que le device vit (fermé
+                               * trop tôt, eglInitialize échoue en 0x3000) */
+    struct gbm_device *gbm;
+    EGLDisplay dpy;
+    EGLContext ctx;
+    GLuint prog, vbo, vao, tex_src;
+    GLuint tex_dst[EGL_DEST], fbo[EGL_DEST];
+    struct gbm_bo *bo[EGL_DEST];
+    int fd[EGL_DEST];
+    int cur;
+    /* L'EGLImage source référence le fd du dma-buf : Mesa ne le duplique PAS,
+     * il doit rester ouvert tant que la texture vit (fermés trop tôt, toutes
+     * les frames sortaient noires, mesuré 06/12/2026). On garde donc l'image
+     * et ses fds jusqu'au frame suivant. */
+    EGLImage src_img;
+    int src_fd[4];
+    int src_n;
+    int w, h;
+    PFNEGLCREATEIMAGEKHRPROC create_image;
+    PFNEGLDESTROYIMAGEKHRPROC destroy_image;
+    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC target_texture;
+};
+
+static void libere_desc(void *opaque, uint8_t *data);
+static int cap_effective(cap_t caps, int monter);
+
+/* Attributs EGL_DMA_BUF pour tous les plans d'un buffer. */
+static void egl_attrs_plans(EGLint *a, uint32_t fourcc, int w, int h,
+                            const int *fds, const uint32_t *offs,
+                            const uint32_t *pitches, uint64_t mod, int np)
+{
+    static const EGLint pfd[] = { EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE1_FD_EXT,
+                                  EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE3_FD_EXT };
+    static const EGLint poff[] = { EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT,
+                                   EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT };
+    static const EGLint ppit[] = { EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT,
+                                   EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT };
+    static const EGLint pmlo[] = { EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT,
+                                   EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT };
+    static const EGLint pmhi[] = { EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT,
+                                   EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT };
+    int i = 0;
+    a[i++] = EGL_LINUX_DRM_FOURCC_EXT; a[i++] = (EGLint)fourcc;
+    a[i++] = EGL_WIDTH;  a[i++] = w;
+    a[i++] = EGL_HEIGHT; a[i++] = h;
+    for (int k = 0; k < np && k < 4; k++) {
+        a[i++] = pfd[k];  a[i++] = fds[k];
+        a[i++] = poff[k]; a[i++] = (EGLint)offs[k];
+        a[i++] = ppit[k]; a[i++] = (EGLint)pitches[k];
+        if (mod != DRM_FORMAT_MOD_INVALID && mod) {
+            a[i++] = pmlo[k]; a[i++] = (EGLint)(mod & 0xffffffffu);
+            a[i++] = pmhi[k]; a[i++] = (EGLint)(mod >> 32);
+        }
+    }
+    a[i++] = EGL_NONE;
+}
+
+static void egl_ferme(struct egl_conv *g)
+{
+    if (!g) return;
+    if (g->ctx != EGL_NO_CONTEXT && g->dpy != EGL_NO_DISPLAY)
+        eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (g->prog) glDeleteProgram(g->prog);
+    for (int i = 0; i < EGL_DEST; i++) {
+        if (g->bo[i] && g->fd[i] >= 0) close(g->fd[i]);
+        if (g->bo[i]) gbm_bo_destroy(g->bo[i]);
+    }
+    if (g->ctx != EGL_NO_CONTEXT) eglDestroyContext(g->dpy, g->ctx);
+    if (g->dpy != EGL_NO_DISPLAY) eglTerminate(g->dpy);
+    if (g->gbm) gbm_device_destroy(g->gbm);
+    if (g->card_fd >= 0) close(g->card_fd);
+    free(g);
+}
+
+/* Prépare EGL + les buffers de destination. Rend NULL si le matériel ou le
+ * pilote ne s'y prête pas : l'appelant retombe alors sur le refus propre. */
+static struct egl_conv *egl_ouvre(const char *carte, int w, int h, cap_t caps)
+{
+    struct egl_conv *g = calloc(1, sizeof *g);
+    if (!g) return NULL;
+    g->w = w; g->h = h;
+    g->dpy = EGL_NO_DISPLAY;
+    g->ctx = EGL_NO_CONTEXT;
+    g->card_fd = -1;
+    for (int i = 0; i < 4; i++) g->src_fd[i] = -1;
+    for (int i = 0; i < EGL_DEST; i++) g->fd[i] = -1;
+
+    /* gbm/EGL interroge la carte (amdgpu_query_info(ACCEL_WORKING)) : sans
+     * CAP_SYS_ADMIN EFFECTIVE l'appel rend EACCES et eglInitialize échoue
+     * (0x3001, mesuré 06/12/2026). Le drapeau est reposé après l'init. */
+    if (caps) cap_effective(caps, 1);
+    g->card_fd = open(carte, O_RDWR | O_CLOEXEC);
+    if (g->card_fd < 0) { logx("EGL: open %s: %s", carte, strerror(errno)); goto echec; }
+    g->gbm = gbm_create_device(g->card_fd);
+    if (!g->gbm) { logx("EGL: gbm_create_device: échec"); goto echec; }
+
+    PFNEGLGETPLATFORMDISPLAYEXTPROC getPD =
+        (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+    if (!getPD) { logx("EGL: eglGetPlatformDisplayEXT absent"); goto echec; }
+    logx("EGL: gbm ok, XRGB2101010 planes=%d", gbm_device_get_format_modifier_plane_count(g->gbm,
+         DRM_FORMAT_XRGB2101010, DRM_FORMAT_MOD_LINEAR));
+    g->dpy = getPD(EGL_PLATFORM_GBM_KHR, g->gbm, NULL);
+    if (g->dpy == EGL_NO_DISPLAY) { logx("EGL: display refusé (0x%04x)", eglGetError()); goto echec; }
+    EGLint maj, min;
+    if (!eglInitialize(g->dpy, &maj, &min)) {
+        logx("EGL: initialize (0x%04x), client=%s, vendor=%s", eglGetError(),
+             eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS) ? "ok" : "non",
+             eglQueryString(g->dpy, EGL_VENDOR) ? eglQueryString(g->dpy, EGL_VENDOR) : "?");
+        goto echec;
+    }
+    if (!eglBindAPI(EGL_OPENGL_API)) { logx("EGL: bindAPI GL"); goto echec; }
+
+    EGLint cfgattr[] = { EGL_SURFACE_TYPE, EGL_DONT_CARE,
+                         EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE, EGL_NONE };
+    EGLint ncfg = 0;
+    EGLConfig cfg;
+    if (!eglChooseConfig(g->dpy, cfgattr, &cfg, 1, &ncfg) || !ncfg) {
+        logx("EGL: chooseConfig (0x%04x)", eglGetError());
+        goto echec;
+    }
+    EGLint ctxattr[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+                         EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+                         EGL_NONE };
+    g->ctx = eglCreateContext(g->dpy, cfg, EGL_NO_CONTEXT, ctxattr);
+    if (g->ctx == EGL_NO_CONTEXT) { logx("EGL: createContext (0x%04x)", eglGetError()); goto echec; }
+    if (!eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g->ctx)) {
+        logx("EGL: makeCurrent (0x%04x)", eglGetError());
+        goto echec;
+    }
+
+    g->create_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+    g->destroy_image = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+    g->target_texture =
+        (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+    if (!g->create_image || !g->target_texture) { logx("EGL: extensions dma-buf absentes"); goto echec; }
+
+    static const char *vs_src =
+        "#version 330 core\n"
+        "in vec2 p; out vec2 uv;\n"
+        "void main(){ uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    /* Passe-même : le scanout est TOP-DOWN, le framebuffer GL aussi (sa ligne 0
+     * est la première en mémoire) ; uv = p*0.5+0.5 conserve l'orientation et
+     * les canaux (ABGR -> XRGB est l'affaire du pilote, pas du shader). */
+    static const char *fs_src =
+        "#version 330 core\n"
+        "in vec2 uv; uniform sampler2D src; out vec4 o;\n"
+        "void main(){ o = texture(src, uv); }\n";
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER), fs = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(vs, 1, &vs_src, NULL); glCompileShader(vs);
+    glShaderSource(fs, 1, &fs_src, NULL); glCompileShader(fs);
+    GLint ok = 0;
+    glGetShaderiv(vs, GL_COMPILE_STATUS, &ok); if (!ok) { logx("EGL: shader vertex"); goto echec; }
+    glGetShaderiv(fs, GL_COMPILE_STATUS, &ok); if (!ok) { logx("EGL: shader fragment"); goto echec; }
+    g->prog = glCreateProgram();
+    glAttachShader(g->prog, vs); glAttachShader(g->prog, fs);
+    glLinkProgram(g->prog);
+    glGetProgramiv(g->prog, GL_LINK_STATUS, &ok); if (!ok) { logx("EGL: link"); goto echec; }
+    glUseProgram(g->prog);
+    glUniform1i(glGetUniformLocation(g->prog, "src"), 0);
+
+    static const float quad[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+    glGenBuffers(1, &g->vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof quad, quad, GL_STATIC_DRAW);
+    glGenVertexArrays(1, &g->vao);
+    glBindVertexArray(g->vao);
+    GLint loc = glGetAttribLocation(g->prog, "p");
+    glEnableVertexAttribArray((GLuint)loc);
+    glVertexAttribPointer((GLuint)loc, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glGenTextures(1, &g->tex_src);
+    /* Sans filtre explicite la texture est INCOMPLÈTE (MIN_FILTER par défaut =
+     * mipmap) et l'échantillonnage rend du noir — mesuré 06/12/2026. */
+    glBindTexture(GL_TEXTURE_2D, g->tex_src);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    /* destinations : GBM linéaire XRGB2101010 (le format que VAAPI importe) */
+    uint64_t lin = DRM_FORMAT_MOD_LINEAR;
+    for (int i = 0; i < EGL_DEST; i++) {
+        g->bo[i] = gbm_bo_create_with_modifiers(g->gbm, w, h, DRM_FORMAT_XRGB2101010, &lin, 1);
+        if (!g->bo[i]) { logx("EGL: gbm_bo_create destination: %s", strerror(errno)); goto echec; }
+        g->fd[i] = gbm_bo_get_fd(g->bo[i]);
+        if (g->fd[i] < 0) { logx("EGL: gbm_bo_get_fd: %s", strerror(errno)); goto echec; }
+        int fds[1] = { g->fd[i] };
+        uint32_t off[1] = { gbm_bo_get_offset(g->bo[i], 0) };
+        uint32_t pit[1] = { gbm_bo_get_stride(g->bo[i]) };
+        EGLint da[24];
+        egl_attrs_plans(da, DRM_FORMAT_XRGB2101010, w, h, fds, off, pit, 0, 1);
+        EGLImage img = g->create_image(g->dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, da);
+        if (img == EGL_NO_IMAGE_KHR) { logx("EGL: import destination (0x%04x)", eglGetError()); goto echec; }
+        glGenTextures(1, &g->tex_dst[i]);
+        glBindTexture(GL_TEXTURE_2D, g->tex_dst[i]);
+        while (glGetError()) {}
+        g->target_texture(GL_TEXTURE_2D, img);
+        g->destroy_image(g->dpy, img);   /* la texture garde la référence */
+        if (glGetError()) { logx("EGL: texture destination"); goto echec; }
+        glGenFramebuffers(1, &g->fbo[i]);
+        glBindFramebuffer(GL_FRAMEBUFFER, g->fbo[i]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g->tex_dst[i], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            logx("EGL: FBO destination incomplet");
+            goto echec;
+        }
+    }
+    if (caps) cap_effective(caps, 0);
+    /* Le contexte sera utilisé par le THREAD VIDÉO : le détacher ici, sinon
+     * eglMakeCurrent y répond EGL_BAD_ACCESS (0x3002, mesuré 06/12/2026). */
+    eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    logx("conversion EGL armée : %dx%d, XRGB2101010 linéaire, %d buffers", w, h, EGL_DEST);
+    return g;
+
+echec:
+    if (caps) cap_effective(caps, 0);
+    egl_ferme(g);
+    return NULL;
+}
+
+/* Importe le framebuffer de scanout et rend son contenu dans le prochain buffer
+ * de destination. Rend un AVFrame DRM_PRIME (X2RGB10LE) ou NULL. */
+static AVFrame *egl_convertit(struct egl_conv *g, drmModeFB2 *fb, int card,
+                              AVBufferRef *frames)
+{
+    /* Le contexte est créé par `capture_ouvre` (thread principal) et utilisé
+     * ici dans le thread vidéo : EGL est « current » par thread, on le repose. */
+    if (eglGetCurrentContext() != g->ctx &&
+        !eglMakeCurrent(g->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g->ctx)) {
+        logx("EGL: makeCurrent dans le thread vidéo (0x%04x)", eglGetError());
+        return NULL;
+    }
+    /* la frame précédente est finie : on relâche son image et ses fds */
+    if (g->src_img) { g->destroy_image(g->dpy, g->src_img); g->src_img = EGL_NO_IMAGE_KHR; }
+    for (int i = 0; i < g->src_n; i++) { if (g->src_fd[i] >= 0) close(g->src_fd[i]); g->src_fd[i] = -1; }
+    g->src_n = 0;
+
+    uint32_t off[4], pit[4];
+    for (int i = 0; i < 4 && fb->handles[i]; i++) {
+        if (drmPrimeHandleToFD(card, fb->handles[i], DRM_CLOEXEC | DRM_RDWR, &g->src_fd[i]) < 0) {
+            for (int k = 0; k < g->src_n; k++) { close(g->src_fd[k]); g->src_fd[k] = -1; }
+            g->src_n = 0;
+            return NULL;
+        }
+        off[i] = fb->offsets[i];
+        pit[i] = fb->pitches[i];
+        g->src_n++;
+    }
+    if (!g->src_n) return NULL;
+    uint64_t mod = (fb->flags & DRM_MODE_FB_MODIFIERS) ? fb->modifier : DRM_FORMAT_MOD_INVALID;
+
+    EGLint sa[40];
+    egl_attrs_plans(sa, fb->pixel_format, fb->width, fb->height, g->src_fd, off, pit, mod, g->src_n);
+    while (eglGetError() != EGL_SUCCESS) {}
+    g->src_img = g->create_image(g->dpy, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, sa);
+    if (g->src_img == EGL_NO_IMAGE_KHR) {
+        logx("EGL: import du scanout refusé (0x%04x, %.4s mod=0x%016llx, %d plans)",
+             eglGetError(), (const char *)&fb->pixel_format, (unsigned long long)mod, g->src_n);
+        for (int k = 0; k < g->src_n; k++) { close(g->src_fd[k]); g->src_fd[k] = -1; }
+        g->src_n = 0;
+        return NULL;
+    }
+    glBindTexture(GL_TEXTURE_2D, g->tex_src);
+    while (glGetError()) {}
+    g->target_texture(GL_TEXTURE_2D, g->src_img);
+    if (glGetError()) { logx("EGL: texture du scanout refusée"); return NULL; }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+    int i = g->cur;
+    g->cur = (g->cur + 1) % EGL_DEST;
+    glBindFramebuffer(GL_FRAMEBUFFER, g->fbo[i]);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g->tex_src);
+    glViewport(0, 0, g->w, g->h);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    /* Sans barrière, VAAPI lirait le BO pendant que le GPU écrit encore. */
+    glFinish();
+
+    AVDRMFrameDescriptor *d = av_mallocz(sizeof(*d));
+    if (!d) return NULL;
+    d->nb_objects = 1;
+    d->objects[0].fd = dup(g->fd[i]);
+    d->objects[0].size = (size_t)g->h * gbm_bo_get_stride(g->bo[i]);
+    d->objects[0].format_modifier = DRM_FORMAT_MOD_LINEAR;
+    d->nb_layers = 1;
+    d->layers[0].format = DRM_FORMAT_XRGB2101010;
+    d->layers[0].nb_planes = 1;
+    d->layers[0].planes[0].pitch = gbm_bo_get_stride(g->bo[i]);
+    d->layers[0].planes[0].offset = gbm_bo_get_offset(g->bo[i], 0);
+
+    AVFrame *f = av_frame_alloc();
+    if (!f || d->objects[0].fd < 0) {
+        if (d) { if (d->objects[0].fd >= 0) close(d->objects[0].fd); av_free(d); }
+        av_frame_free(&f);
+        return NULL;
+    }
+    f->hw_frames_ctx = av_buffer_ref(frames);
+    f->buf[0] = av_buffer_create((uint8_t *)d, sizeof(*d), libere_desc, NULL, 0);
+    f->data[0] = (uint8_t *)d;
+    f->format = AV_PIX_FMT_DRM_PRIME;
+    f->width = g->w;
+    f->height = g->h;
+    return f;
+}
+
 /* ------------------------------------------------------------------ capture */
 
 struct capture {
@@ -179,9 +521,19 @@ struct capture {
     uint64_t modifier;
     int refresh;              /* Hz du mode de l'écran capturé */
     int non_importable;       /* format de scanout que VAAPI n'importe pas */
+    struct egl_conv *egl;     /* conversion EGL pour AB30 (NULL = chemin direct) */
     cap_t caps;
     AVBufferRef *dev, *frames;
 };
+
+/* Monte/retire CAP_SYS_ADMIN en EFFECTIVE (les capacités sont par thread). */
+static int cap_effective(cap_t caps, int monter)
+{
+    cap_value_t cap = CAP_SYS_ADMIN;
+    if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &cap, monter ? CAP_SET : CAP_CLEAR))
+        return -1;
+    return cap_set_proc(caps);
+}
 
 static drmModeFB2 *fb2_privilegie(struct capture *c, uint32_t id)
 {
@@ -267,19 +619,26 @@ static int capture_ouvre(struct capture *c, const char *card)
     if (pix == AV_PIX_FMT_NONE) { logx("fourcc 0x%08x non géré", c->fourcc); return -1; }
 
     /* ABGR2101010 (AB30) : ni `vaapi_drm_format_map` (ffmpeg 9) ni libva n'ont
-     * de fourcc 10 bits BGR, donc `hwmap` rejette chaque frame. Pire, le
-     * scanout est alloué par KWin avec un modificateur **DCC** (constaté
-     * 06/12/2026 : 0x0200000010467b04) que Mesa refuse d'importer en texture
-     * EGL comme en surface VAAPI (« DRM format not supported », EGL_BAD_MATCH) ;
-     * un import sans modificateur lirait des pixels tuilés. La capture dans ce
-     * format est donc refusée PROPREMENT : le démon reste vivant, la demande
-     * est retirée (thread_video, r == 2) et la capture repart seule si le
-     * scanout change de format (AR30/XR24, fermeture d'un jeu, changement de
-     * mode). Voir AGENTS.md § ABGR2101010 pour la piste de correction. */
-    if (c->fourcc == DRM_FORMAT_ABGR2101010) {
-        c->non_importable = 1;
-        logx("scanout ABGR2101010 (10 bits BGR + DCC) non importable : capture refusée");
-        return 0;
+     * de fourcc 10 bits BGR, donc `hwmap` rejette chaque frame. On passe donc
+     * par une conversion EGL (import du scanout, avec DCC et tous ses plans,
+     * puis passe GL vers un XRGB2101010 linéaire que VAAPI importe). Si EGL
+     * refuse, on retombe sur le refus PROPRE : le démon reste vivant, la
+     * demande est retirée (thread_video, r == 2) et la capture repart seule si
+     * le scanout change de format (AR30/XR24, fermeture d'un jeu, changement de
+     * mode). Voir AGENTS.md § « Scanout AB30 ». */
+    const char *force_egl = getenv("GPAD_EGL");   /* banc : forcer la voie EGL */
+    if (c->fourcc == DRM_FORMAT_ABGR2101010 || (force_egl && *force_egl != '0')) {
+        c->egl = egl_ouvre(card, c->w, c->h, c->caps);
+        if (!c->egl) {
+            if (c->fourcc == DRM_FORMAT_ABGR2101010) {
+                c->non_importable = 1;
+                logx("scanout ABGR2101010 : conversion EGL impossible, capture refusée");
+                return 0;
+            }
+            logx("conversion EGL demandée (GPAD_EGL) mais indisponible : chemin direct");
+        } else {
+            pix = AV_PIX_FMT_X2RGB10LE;
+        }
     }
 
     if (av_hwdevice_ctx_create(&c->dev, AV_HWDEVICE_TYPE_DRM, card, NULL, 0) < 0) {
@@ -307,6 +666,7 @@ static int capture_reouvre(struct capture *c)
 {
     char carte[64];
     snprintf(carte, sizeof carte, "%s", c->carte);
+    if (c->egl) { egl_ferme(c->egl); c->egl = NULL; }
     if (c->frames) av_buffer_unref(&c->frames);
     if (c->dev) av_buffer_unref(&c->dev);
     if (c->card >= 0) close(c->card);
@@ -354,6 +714,15 @@ static int capture_frame(struct capture *c, AVFrame **out)
     }
 
     if (c->non_importable) { drmModeFreeFB2(fb); return 2; }
+
+    /* AB30 : la frame ne vient pas du scanout mais de la conversion EGL */
+    if (c->egl) {
+        AVFrame *f = egl_convertit(c->egl, fb, c->card, c->frames);
+        drmModeFreeFB2(fb);
+        if (!f) return 1;
+        *out = f;
+        return 0;
+    }
 
     int fd;
     if (drmPrimeHandleToFD(c->card, fb->handles[0], O_RDONLY, &fd) < 0) {
