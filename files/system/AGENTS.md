@@ -52,11 +52,20 @@
   lui-même les trois variables `XDG_*` (utile lancé depuis un VT, sans
   greeter), démarre `plasma-powerdevil.service` (sans lui, logind applique son
   défaut `HandlePowerKey=poweroff` : le bouton power ÉTEINT la machine au lieu
-  de la mettre en veille) **et charge l'effet KWin `hidecursor`** à chaud
-  (`loadEffect` par D-Bus, jamais d'écriture dans `kwinrc`) pour que le
-  pointeur disparaisse au repos, y compris par-dessus un jeu — c'est le
-  compositeur qui tient le curseur, pas le launcher (qui masque le sien depuis
-  `src/cursor.rs`). **La veille est désactivée dans tous les cas** (23/11/2026)
+  de la mettre en veille) **et fait disparaître le pointeur au repos** —
+  effet KWin `hidecursor` chargé à chaud (`loadEffect` par D-Bus) **plus**
+  `InactivityDuration=3` dans `kwinrc`, posé **avant** le démarrage de KWin.
+  Le seul chargement ne suffit pas : l'effet vaut 0 par défaut et lit sa
+  config à sa construction, donc il ne masquait qu'à la frappe et un jeu où
+  l'on ne touche à rien gardait le pointeur (constaté le 06/12/2026 sur
+  dotheroes, Wayland natif — c'est le compositeur qui tient le curseur, pas le
+  launcher qui masque le sien depuis `src/cursor.rs`). La valeur d'origine (ou
+  l'absence de clé) est rétablie **dès que l'effet est chargé** — la valeur vit
+  en mémoire du compositeur — donc `kwinrc` n'est jamais laissé modifié, même
+  si la session est tuée au SIGKILL (MODE BUREAU, plantage) : rien ne fuit
+  dans la session bureau. Piège vérifié : `org.kde.KWin.reconfigure()` ne
+  relit aucune config d'effet, seul `reconfigureEffect` le fait.
+  **La veille est désactivée dans tous les cas** (23/11/2026)
   par deux inhibiteurs tenus tant que la session vit : logind
   `idle:handle-lid-switch` (aucune action d'inactivité, rien à la fermeture du
   capot) et `org.freedesktop.ScreenSaver` via `gpad-inhibit` en mode
@@ -70,8 +79,12 @@
   l'environnement (`WAYLAND_DISPLAY`, `XDG_*`) est copié dans le gestionnaire
   utilisateur par `systemctl --user set-environment`, sinon l'unité se
   connecterait à un compositeur inexistant (elle n'hérite pas du shell). Le
-  démarrage de l'unité attend le socket (30 s au plus, en fond). Il `exec`
-  ensuite KWin avec `--exit-with-session /usr/libexec/gablue-gaming-launcher`.
+  démarrage de l'unité attend le socket (30 s au plus, en fond). Il lance
+  ensuite KWin avec `--exit-with-session /usr/libexec/gablue-gaming-launcher`,
+  **sans `exec`** : le shell survit à KWin pour couvrir la fenêtre entre
+  l'écriture de la clé du curseur et le chargement de l'effet (pièges
+  HUP/INT/TERM compris, `restaurer_curseur` idempotent) puis relaie son code
+  de sortie.
   Jamais `set -e` : un service absent n'est pas une panne de session.
 - ~~**gablue-gaming-removable**~~ : **retiré le 24/11/2026**. Ce helper lancé
   par `gablue-gaming-launcher` montait les disques en écriture (contre la

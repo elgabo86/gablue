@@ -35,22 +35,81 @@ systemctl --user start plasma-powerdevil.service 2>/dev/null \
 # Curseur : il doit disparaître tout seul quand on ne touche plus rien, y
 # compris sur un jeu (le launcher masque le sien, mais dans un jeu c'est le
 # compositeur qui tient le pointeur). KWin embarque l'effet `hidecursor`, mais
-# il n'est pas chargé par défaut : on le charge à chaud, SANS écrire `kwinrc`
-# (vérifié sur 6.8.3 : `loadEffect` répond true, `unloadEffect` le retire ;
-# la config de l'utilisateur n'est donc jamais modifiée). Le délai est celui
-# de l'effet (~5 s) tant qu'on ne décide pas de le régler.
+# il n'est pas chargé par défaut : on le charge à chaud (`loadEffect` par
+# D-Bus, vérifié sur 6.8.3 : `loadEffect` répond true, `unloadEffect` le
+# retire). Le chargement ne suffit PAS : `InactivityDuration` vaut 0 par
+# défaut, donc seul le masquage à la frappe est actif et un jeu où l'on ne
+# touche à rien garde le pointeur affiché (constaté le 06/12/2026 sur
+# dotheroes, Wayland natif — c'est bien le pointeur du compositeur). L'effet
+# lit sa config à sa CONSTRUCTION : la valeur est donc posée dans `kwinrc`
+# AVANT le démarrage de KWin, puis **rendue à son état d'origine dès que
+# l'effet est chargé** — la valeur vit en mémoire du compositeur, pas dans le
+# fichier. `kwinrc` ne reste donc jamais modifié : même une session tuée au
+# SIGKILL (MODE BUREAU, plantage) ne laisse rien à la session bureau.
+# Piège vérifié (6.8.4) : `org.kde.KWin.reconfigure()` ne relit AUCUNE config
+# d'effet — il recharge leur liste, sans plus ; seul `reconfigureEffect` le
+# fait, mais il n'a pas sa place ici : KWin ne relit pas ses effets en cours
+# de session console, donc la valeur chargée y reste jusqu'à la sortie.
+GABLUE_CURSEUR_DELAI=3
+CURSEUR_INACTIVITE_AVANT=
+CURSEUR_KWINRC_MODIFIE=
+if command -v kreadconfig6 >/dev/null && command -v kwriteconfig6 >/dev/null; then
+    CURSEUR_INACTIVITE_AVANT=$(kreadconfig6 --file kwinrc \
+        --group Effect-hidecursor --key InactivityDuration 2>/dev/null)
+    if kwriteconfig6 --file kwinrc --group Effect-hidecursor \
+        --key InactivityDuration "$GABLUE_CURSEUR_DELAI"; then
+        CURSEUR_KWINRC_MODIFIE=1
+    else
+        log "délai curseur non posé (pointeur visible au repos)"
+    fi
+fi
+
+# Rétablissement : ne touche au fichier que s'il porte ENCORE notre valeur —
+# un second appel (sous-shell, trap EXIT, sortie) devient donc un no-op et ne
+# peut pas écraser un réglage que l'utilisateur aurait repris entre-temps.
+restaurer_curseur() {
+    [ -n "${CURSEUR_KWINRC_MODIFIE:-}" ] || return 0
+    [ "$(kreadconfig6 --file kwinrc --group Effect-hidecursor \
+        --key InactivityDuration 2>/dev/null)" = "$GABLUE_CURSEUR_DELAI" ] \
+        || { CURSEUR_KWINRC_MODIFIE=; return 0; }
+    CURSEUR_KWINRC_MODIFIE=
+    if [ -n "$CURSEUR_INACTIVITE_AVANT" ]; then
+        kwriteconfig6 --file kwinrc --group Effect-hidecursor \
+            --key InactivityDuration "$CURSEUR_INACTIVITE_AVANT"
+    else
+        kwriteconfig6 --file kwinrc --group Effect-hidecursor \
+            --key InactivityDuration --delete
+    fi
+}
+# HUP/INT/TERM : couvre la fenêtre entre l'écriture et le chargement de
+# l'effet (une seconde) ; au-delà, le fichier est déjà revenu à son état.
+trap restaurer_curseur EXIT
+trap 'restaurer_curseur; exit 129' HUP
+trap 'restaurer_curseur; exit 130' INT
+trap 'restaurer_curseur; exit 143' TERM
+
 QDBUS=$(command -v qdbus6 || command -v qdbus || true)
 if [ -n "$QDBUS" ]; then
     (
+        # Le sous-shell ne doit pas déclencher le trap EXIT hérité en rendant
+        # la main : c'est le rétablissement explicite ci-dessous qui décide.
+        trap - EXIT HUP INT TERM
         for _ in $(seq 1 150); do   # 30 s au plus, KWin démarre en ~1 s
             "$QDBUS" org.kde.KWin /Effects >/dev/null 2>&1 && break
             sleep 0.2
         done
-        "$QDBUS" org.kde.KWin /Effects \
-            org.kde.kwin.Effects.loadEffect hidecursor >/dev/null 2>&1 \
-            || log "effet hidecursor non chargé (curseur visible au repos)"
+        if "$QDBUS" org.kde.KWin /Effects \
+            org.kde.kwin.Effects.loadEffect hidecursor >/dev/null 2>&1; then
+            # L'effet a lu le délai à sa construction : le fichier peut
+            # revenir à son état d'origine, la session garde la valeur.
+            restaurer_curseur
+        else
+            restaurer_curseur
+            log "effet hidecursor non chargé (curseur visible au repos)"
+        fi
     ) &
 else
+    restaurer_curseur
     log "qdbus absent : curseur non masqué au repos"
 fi
 
@@ -115,6 +174,12 @@ systemctl --user restart gablue-disk-automount.service 2>/dev/null \
 
 # KWin seul, en DRM, avec XWayland (beaucoup de jeux .wgp/.lgp en dépendent).
 # --exit-with-session : la session meurt avec le launcher, aucun compositeur
-# orphelin laissé devant un écran noir.
-exec kwin_wayland --drm --xwayland --socket "$GABLUE_SOCKET" \
+# orphelin laissé devant un écran noir. Pas d'`exec` : ce shell doit survivre à
+# KWin pour couvrir la fenêtre entre l'écriture de la clé du curseur et le
+# chargement de l'effet (rétablissement idempotent, pièges HUP/INT/TERM
+# inclus) ; il relaie ensuite le code de sortie de KWin.
+kwin_wayland --drm --xwayland --socket "$GABLUE_SOCKET" \
     --exit-with-session /usr/libexec/gablue-gaming-launcher
+code_session=$?
+restaurer_curseur
+exit "$code_session"
