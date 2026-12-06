@@ -362,8 +362,19 @@ compagne est ouverte, `BASCULER` suit `FERMER LE JEU` (le libellé de fermeture
 dit sa cible depuis le 29/11/2026 : `FERMER LE JEU` si la fenêtre active est un
 jeu publié, `FERMER L'APPLICATION` sinon — et **aucune ligne de fermeture** si
 la fenêtre active est un lanceur de jeux, glauncher ou ES-DE : fermer notre
-propre bibliothèque n'est pas une action de partie, 01/12/2026) et précède les
-volumes en **console** (25/11/2026). Au **bureau la ligne n'existe pas** (retirée le
+propre bibliothèque n'est pas une action de partie, 01/12/2026). **Partie
+publiée sans fenêtre de jeu** (`running.txt` avec PID vivant, fenêtre absente
+ou lanceur devant) : la ligne devient `FORCER LA FERMETURE DU JEU`
+(`forcer_fermeture`) — la fermeture de fenêtre n'a alors aucune cible, et
+attendre la mort du processus peut durer : Goat Sim 3 met 10-15 s à sortir
+après la destruction de sa fenêtre (retries du SDK Epic/EOS), demandé le
+06/12/2026. **Ce jeu seul, jamais `killthemall`** (qui emporterait les autres
+jeux et émulateurs) : SIGTERM au lanceur `gwine`, dont le trap tue l'arbre
+Wine, les processus reparentés à systemd et démonte le `.wgp` ; pour
+`lgplaunch` (aucun trap TERM) ses enfants sont tués et il démonte en sortant ;
+sans lanceur dans la liste (`glauncher` ne publie que le jeu), arbre des PID
+publiés. Elle précède les volumes en **console** (25/11/2026).
+Au **bureau la ligne n'existe pas** (retirée le
 27/11/2026, déjà demandé — elle revenait dès qu'une app compagne tournait) :
 KWin fait Alt-Tab, et le geste reste accessible sans panneau par Home+L2/R2 —
 il n'y a plus de pages `JEU` / `FENETRES` : la ligne vit dans
@@ -441,7 +452,8 @@ un appui d'ouverture) et les réglages (catégorie `CAPTURE`) :
   1920×1080 : seize lignes, pied de page visible, aucun défilement ; quatorze
   depuis le retrait de `FERMER` et `PLEIN ECRAN`, le 25/11/2026).
 - **Ordre de l'accueil** (27/11/2026) : fenêtre active (bureau) ou
-  `FERMER LE JEU`/`FERMER L'APPLICATION` + `BASCULER SUR …` (console), volumes,
+  `FERMER LE JEU`/`FERMER L'APPLICATION` — `FORCER LA FERMETURE DU JEU` quand
+  la partie tourne sans fenêtre — + `BASCULER SUR …` (console), volumes,
   `CAPTURE ECRAN`,
   `ENREGISTRER UNE VIDEO`, `SAUVER REPLAY` (si le buffer tourne) **puis**
   l'interrupteur du replay — la sauvegarde d'abord : c'est elle qu'on vient

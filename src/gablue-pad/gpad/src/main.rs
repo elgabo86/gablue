@@ -878,10 +878,16 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     // l'état des fenêtres.
     let mut items = if dispo.console {
         let mut v = Vec::new();
-        // jamais de fermeture quand la fenêtre active est un lanceur de jeux :
-        // ce n'est pas une cible de partie, et `FERMER L'APPLICATION` y
-        // annonçait qu'on allait fermer la bibliothèque (vécu 01/12/2026)
-        if !dispo.fenetre_lanceur {
+        if dispo.jeu_publie {
+            // partie en cours sans fenêtre de jeu (fenêtre déjà détruite
+            // pendant une sortie lente, lanceur lancé sans lui) : aucune
+            // fenêtre à fermer, on force la FIN du jeu
+            v.push(Entree::Action(FORCER_FERMETURE));
+        } else if !dispo.fenetre_lanceur {
+            // jamais de fermeture quand la fenêtre active est un lanceur de
+            // jeux : ce n'est pas une cible de partie, et `FERMER
+            // L'APPLICATION` y annonçait qu'on allait fermer la bibliothèque
+            // (vécu 01/12/2026)
             v.push(Entree::Action(libelle_fermer(dispo.fenetre_jeu)));
         }
         if dispo.bascule {
@@ -974,6 +980,15 @@ fn applis_selon_jeu(applis: &mut Vec<Entree>, jeu: bool) -> bool {
     }
     change
 }
+
+/// Ligne de fermeture quand un jeu tourne **sans fenêtre** : la fermeture de
+/// fenêtre n'a plus de cible (PID 0, « FERMER: PID INCONNU »), et attendre la
+/// fin du processus peut prendre longtemps — Goat Sim 3 met 10-15 s à mourir
+/// après la destruction de sa fenêtre (retries du SDK Epic, `EOS`), d'où la
+/// demande du 06/12/2026. L'action vise **ce jeu seul** (`forcer_fermeture`) :
+/// jamais `killthemall`, qui emporterait les autres jeux et émulateurs —
+/// `TOUT FERMER` reste le geste large du menu système.
+const FORCER_FERMETURE: &str = "FORCER LA FERMETURE DU JEU";
 
 /// Libellé de la ligne de fermeture de l'accueil console : elle **dit ce
 /// qu'elle ferme** (demandé le 29/11/2026) — un jeu publié ou une application.
@@ -1115,6 +1130,10 @@ struct Dispo {
     /// la fenêtre active **est un jeu** (publication du lanceur) : la ligne
     /// `FERMER` de l'accueil console dit alors ce qu'elle ferme
     fenetre_jeu: bool,
+    /// un jeu est publié mais sa fenêtre n'est pas active : la fermeture ne
+    /// peut viser aucune fenêtre, l'accueil console propose de forcer la fin
+    /// du jeu (sortie lente : la fenêtre est déjà détruite, le processus vit)
+    jeu_publie: bool,
     /// la fenêtre active est un **lanceur de jeux** (glauncher, ES-DE) : notre
     /// propre bibliothèque, pas une cible — l'accueil console ne propose pas
     /// de la fermer (constaté le 01/12/2026)
@@ -1581,6 +1600,12 @@ struct App {
     icone_cle: String,
     /// jeu publié par glauncher (`<cache>/running.txt`) : slug et PID du jeu
     jeu: Option<JeuActif>,
+    /// un jeu est publié (`running.txt`, PID vivant) mais sa fenêtre n'est
+    /// plus la fenêtre active : lanceur lancé sans lui, ou **fenêtre déjà
+    /// détruite pendant une sortie lente** (Goat Sim 3 : 10-15 s de retries
+    /// EOS après la fermeture de sa fenêtre). L'accueil console propose alors
+    /// de forcer la fin du jeu au lieu d'une fermeture de fenêtre sans objet.
+    jeu_publie: bool,
     /// logo du jeu actif, lu dans le cache de glauncher (jamais inventé :
     /// fichier absent = pas de bandeau)
     logo: Option<Icone>,
@@ -1826,6 +1851,7 @@ fn demande_confirmation(nom: &str) -> bool {
             | "REDEMARRER"
             | "ETEINDRE"
             | "TOUT FERMER"
+            | FORCER_FERMETURE
     )
 }
 
@@ -1864,6 +1890,43 @@ fn descendants(racine: i32) -> Vec<i32> {
         }
     }
     out
+}
+
+/// Ligne de commande d'un processus (`/proc/<pid>/cmdline`, NUL → espaces).
+fn cmdline_pid(pid: i32) -> String {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|octets| String::from_utf8_lossy(&octets).replace('\0', " "))
+        .unwrap_or_default()
+}
+
+/// Ce qu'un PID publié par un lanceur désigne, du point de vue d'une
+/// fermeture forcée. Le script de lancement sait terminer SON jeu et démonter
+/// SON paquet — c'est lui qu'on signale quand il le sait ; sinon on tue le jeu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lanceur {
+    /// `gwine` : son trap SIGTERM tue l'arbre Wine, les processus reparentés à
+    /// systemd (par `WINEPREFIX`) et démonte le `.wgp`. Il n'y a donc rien à
+    /// tuer soi-même — un `bwrap` tué laisserait ses enfants vivants.
+    Gwine,
+    /// `lgplaunch` : aucun trap sur TERM (bash n'exécute pas son trap EXIT en
+    /// mourant d'un signal) — on tue ses enfants, il poursuit sa sortie
+    /// normale et démonte le `.lgp`.
+    Lgplaunch,
+}
+
+/// Reconnaît le script de lancement parmi les PID publiés. Les pids d'un
+/// `running.txt` sont ceux du jeu **et** du lanceur (`$$`) ; `glauncher`, lui,
+/// ne publie que les PID du jeu.
+fn classer_pid(pid: i32) -> Option<Lanceur> {
+    let cmdline = cmdline_pid(pid);
+    let est = |mot: &str, quoi: &str| mot == quoi || mot.ends_with(&format!("/{quoi}"));
+    if cmdline.split_whitespace().any(|mot| est(mot, "gwine")) {
+        return Some(Lanceur::Gwine);
+    }
+    if cmdline.split_whitespace().any(|mot| est(mot, "lgplaunch")) {
+        return Some(Lanceur::Lgplaunch);
+    }
+    None
 }
 
 /// Débogueurs Wine **orphelins** (jeu planté, puis son processus disparu) :
@@ -2104,6 +2167,7 @@ impl App {
             icone: None,
             icone_cle: String::new(),
             jeu: None,
+            jeu_publie: false,
             logo: None,
             logo_cle: String::new(),
             console: false,
@@ -3596,6 +3660,81 @@ impl App {
         rc == 0
     }
 
+    /// Force la fin du jeu **publié** quand sa fenêtre n'est plus là, sans
+    /// `killthemall` (qui tuerait tous les jeux Windows et émulateurs de
+    /// l'utilisateur, alors qu'un seul est visé). Trois cas, selon ce que le
+    /// `running.txt` publie :
+    ///
+    /// - `gwine` : SIGTERM au lanceur — son trap tue l'arbre Wine, les
+    ///   processus reparentés à systemd (par `WINEPREFIX`) et démonte le
+    ///   `.wgp`. Tuer son `bwrap` nous-mêmes laisserait les enfants vivants ;
+    /// - `lgplaunch` : ses enfants (le jeu) sont tués, il poursuit sa sortie
+    ///   et démonte le `.lgp` (aucun trap TERM côté bash) ;
+    /// - sans lanceur dans la liste (`glauncher` ne publie que le jeu) :
+    ///   arbre de chaque PID publié, comme la fermeture d'une fenêtre.
+    ///
+    /// Rend `true` si au moins un signal est parti : l'appelant referme alors
+    /// le panneau, sa cible n'existant plus.
+    fn forcer_fermeture(&mut self) -> bool {
+        let jeux = lire_jeux_actifs();
+        if jeux.is_empty() {
+            self.status = "FORCER: AUCUN JEU".to_string();
+            return false;
+        }
+        let mut faits = 0;
+        for jeu in &jeux {
+            let lanceur = jeu
+                .pids
+                .iter()
+                .find_map(|pid| classer_pid(*pid).map(|sorte| (*pid, sorte)));
+            match lanceur {
+                Some((pid, Lanceur::Gwine)) => {
+                    if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+                        faits += 1;
+                    }
+                }
+                Some((pid, Lanceur::Lgplaunch)) => {
+                    // enfants d'abord (le jeu, puis ses sous-processus) — sauf
+                    // `squashfuse`, qui tient le montage du pack : c'est le
+                    // launcher qui le démonte proprement en sortant
+                    for p in descendants(pid).iter().rev() {
+                        if cmdline_pid(*p).contains("squashfuse") {
+                            continue;
+                        }
+                        if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
+                            faits += 1;
+                        }
+                    }
+                }
+                None => {
+                    for pid in &jeu.pids {
+                        if *pid <= 1 {
+                            continue;
+                        }
+                        for p in descendants(*pid).iter().rev() {
+                            if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
+                                faits += 1;
+                            }
+                        }
+                        if unsafe { libc::kill(*pid, libc::SIGKILL) } == 0 {
+                            faits += 1;
+                        }
+                    }
+                    // même précaution que la fermeture d'une fenêtre : un
+                    // débogueur Wine orphelin garderait le wineserver en vie
+                    tuer_winedbg_orphelins();
+                }
+            }
+        }
+        self.status = if faits > 0 {
+            format!("FORCER: {faits} PROCESSUS")
+        } else {
+            "FORCER: ECHEC".to_string()
+        };
+        println!("FORCE FERMETURE: {faits} processus");
+        faits > 0
+    }
+
     /// Volume du sink par défaut, appliqué en direct (5 % par cran).
     fn set_vol(&mut self, v: i32) {
         self.vol = v.clamp(0, 100);
@@ -4041,6 +4180,7 @@ impl App {
             app: self.son_app.is_some(),
             bascule: self.bascule_app.is_some(),
             fenetre_jeu: self.jeu.is_some(),
+            jeu_publie: self.jeu_publie,
             fenetre_lanceur: fenetre_lanceur(&self.win.class, &self.win.desktop),
             console: self.session_console,
         }
@@ -4699,6 +4839,14 @@ impl App {
                         self.request_close();
                     }
                 }
+                FORCER_FERMETURE => {
+                    // le jeu survit à sa fenêtre : on vise CE jeu, jamais
+                    // `killthemall` (qui emporterait les autres jeux et les
+                    // émulateurs) ; le panneau se retire si le geste a porté
+                    if self.forcer_fermeture() {
+                        self.request_close();
+                    }
+                }
                 "TOUT FERMER" => {
                     // killthemall : jeux Windows/Wine/émulateurs de l'utilisateur.
                     // Après fermeture : le menu ne doit pas rester à l'écran
@@ -5187,6 +5335,10 @@ impl App {
         // menu système) : le panneau latéral n'est jamais lancé avec ce
         // drapeau, d'où un curseur resté sur `FERMER` jusqu'au 26/11/2026.
         if self.session_console {
+            // état du jeu relu AVANT la liste : entre deux ouvertures, la
+            // partie a pu disparaître (fenêtre détruite, sortie lente) et la
+            // première ligne de l'accueil dépend de `jeu_publie`
+            self.rafraichir_jeu();
             self.maj_accueil();
             if let Some(i) = curseur_console(self.session_console, self.liste()) {
                 self.selected = i;
@@ -5605,7 +5757,28 @@ impl App {
     /// au-dessus de l'en-tête) **et** l'icône de l'en-tête. Aucun visuel
     /// inventé : chemin absent du fichier ou image illisible = rien de changé.
     fn rafraichir_jeu(&mut self) {
-        self.jeu = jeu_de(&lire_jeux_actifs(), self.win.pid);
+        let jeux = lire_jeux_actifs();
+        self.jeu = jeu_de(&jeux, self.win.pid);
+        // jeu publié sans fenêtre active : sa fenêtre n'est pas (ou plus) là,
+        // mais son processus vit — l'accueil console peut le forcer
+        let jeu_publie = self.jeu.is_none() && !jeux.is_empty();
+        if jeu_publie != self.jeu_publie {
+            self.jeu_publie = jeu_publie;
+            // la tête de l'accueil change (fermeture de fenêtre ⇄ forcer la
+            // fin du jeu) : reconstruire la liste, pas seulement repeindre
+            self.maj_accueil();
+            self.dirty = true;
+            println!(
+                "JEU {}",
+                if jeu_publie {
+                    "sans fenêtre (forcer la fermeture proposée)"
+                } else if self.jeu.is_some() {
+                    "fenêtre de jeu revenue"
+                } else {
+                    "plus publié"
+                }
+            );
+        }
 
         // logo du jeu : c'est lui qui décale la mise en page
         let cle_logo = self
@@ -5957,7 +6130,7 @@ impl App {
                     cv.text(px0 + pad + inner - w, y, ">", 3, cc_dim);
                 }
                 Entree::Action(
-                    nom @ ("FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION"),
+                    nom @ ("FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION" | FORCER_FERMETURE),
                 ) => {
                     let arme = self.arme.as_deref() == Some(nom);
                     let c = if arme { cc_warn } else { color };
@@ -10198,6 +10371,39 @@ mod tests {
         });
         assert_eq!(console_jeu.first(), Some(&Entree::Action("FERMER LE JEU")));
 
+        // partie en cours SANS fenêtre de jeu (sortie lente) : aucune fenêtre
+        // à fermer, la ligne force la fin du jeu (demandé le 06/12/2026)
+        let console_sans_fenetre = accueil_items(Dispo {
+            console: true,
+            jeu_publie: true,
+            ..Dispo::default()
+        });
+        assert_eq!(
+            console_sans_fenetre.first(),
+            Some(&Entree::Action(FORCER_FERMETURE))
+        );
+        // … y compris quand la fenêtre active est redevenue un lanceur : le
+        // jeu tourne toujours, et c'est lui qu'on veut arrêter
+        let console_sans_fenetre_lanceur = accueil_items(Dispo {
+            console: true,
+            jeu_publie: true,
+            fenetre_lanceur: true,
+            ..Dispo::default()
+        });
+        assert_eq!(
+            console_sans_fenetre_lanceur.first(),
+            Some(&Entree::Action(FORCER_FERMETURE))
+        );
+        // au BUREAU, pas de ligne « forcer » : le menu console est le seul à
+        // publier les jeux (le panneau bureau ferme des fenêtres)
+        let bureau_sans_fenetre = accueil_items(Dispo {
+            jeu_publie: true,
+            ..Dispo::default()
+        });
+        assert!(!bureau_sans_fenetre.contains(&Entree::Action(FORCER_FERMETURE)));
+        // geste destructeur : second appui, comme les autres fermetures
+        assert!(demande_confirmation(FORCER_FERMETURE));
+
         // Au BUREAU, aucune ligne `BASCULER` même avec un jeu et une app
         // compagne : le geste vit en mode jeu (console), ou par Home+L2/R2.
         let bureau_bascule = accueil_items(Dispo {
@@ -10382,6 +10588,7 @@ mod tests {
             app: false,
             bascule: false,
             fenetre_jeu: false,
+            jeu_publie: false,
             fenetre_lanceur: false,
             console: true,
         };
