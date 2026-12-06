@@ -216,6 +216,8 @@ Les débits, eux, restent ce qu'ils sont — c'est juste une information :
   sinon une sauvegarde interrompue laisse un mp4 tronqué à la place du nom final.
 - **`AR30` → `XR30`** : ne pas « corriger » ce mapping, c'est ce qui rend la
   capture possible ; le vérifier si KWin change de format (le log dit le fourcc).
+  `AB30` (ABGR2101010), lui, n'est **pas** capturable — voir la section
+  suivante.
 - Le format du scanout peut changer en cours de route (HDR activé, changement de
   mode, **fermeture du jeu**) : `capture_frame` rend `-1`, et le thread vidéo
   **finalise le clip en cours, arrête l'enregistrement puis réouvre la capture**
@@ -230,7 +232,36 @@ Les débits, eux, restent ce qu'ils sont — c'est juste une information :
   galerie). **Constaté sur gen1 le 29/11/2026** : un même jeu alterne `AR30` et
   `XR30` en cours de partie, ce qui compte comme un changement de format et
   remet l'anneau à zéro à chaque alternance (même layout mémoire → un simple
-  réajustement de `cap.fourcc` suffirait ; idée, pas fait).
+  réajustement de `cap.fourcc` suffirait ; idée, pas fait). Les valeurs réelles
+  sont `AR30`/`AB30` (0x30335241/0x30334241) : l'`AB30` est refusé, cf. ci-dessous.
+- **`ABGR2101010` (AB30) : non capturable en l'état** (06/12/2026). Le scanout
+  de cette sortie 10 bpc est en `AB30`, et deux verrous se cumulent :
+  - `vaapi_drm_format_map` (ffmpeg 9.0) ne contient que `XRGB2101010` en
+    10 bits, et libva n'expose **aucun** fourcc 10 bits BGR (seul
+    `VA_FOURCC_X2R10G10B10`) : le déclarer en `XBGR2101010` faisait rejeter
+    **chaque** frame (`DRM format not supported by VAAPI`) ;
+  - KWin alloue ce buffer avec un modificateur **DCC**
+    (`0x0200000010467b04` : GFX11 64K_R_X + DCC + RETILE) que Mesa refuse
+    d'importer, en texture EGL comme en surface VAAPI (`EGL_BAD_MATCH`) ; le
+    même modifier **sans DCC** s'importe, donc c'est bien DCC qui bloque, et un
+    import sans modificateur lirait des pixels tuilés (faux).
+  Comportement retenu : `capture_ouvre` pose `non_importable`, `capture_frame`
+  rend **2**, et `thread_video` le dit **une fois**, retire la demande
+  (`rec_demande`/`replay_demande`) puis attend 200 ms. Sans ça la boucle
+  ré-essayait à ~700 img/s : 5,36 M de lignes, **557 Mo de journal** et ~7 min
+  de CPU en 2 h, et l'UI restait « en cours » pour une capture inexistante. La
+  capture repart seule si le scanout change de format (AR30/XR24).
+  Piste de correction (pas faite) : **Vulkan** importe ce modificateur
+  (vérifié sur gen1, RADV 26.2.8 : `VK_SUCCESS` pour `A2B10G10R10` + DCC en
+  `SAMPLED`/`TRANSFER_SRC`), et ffmpeg 9 fournit `vulkan_map_from_drm`,
+  `scale_vulkan` et `vulkan_map_to_vaapi` : de quoi produire du XR30 sans
+  EGL. Autre voie : le portail ScreenCast (v2), qui laisse KWin choisir le
+  format.
+- **Une demande sans mp4 doit pouvoir s'annuler** : `recorder.sh stop` ne
+  garde le garde-fou « moins de 2 s » que si un fichier est **ouvert**
+  (`file` non vide). Un `t` resté à 0 (capture jamais démarrée) le rendait
+  sinon éternel : manette et overlay ne pouvaient plus couper (vécu
+  06/12/2026), seul le tray (qui envoie `record.stop` en direct) s'en sortait.
 - **Un enregistrement lancé DANS un jeu s'arrête quand ce jeu disparaît**
   (27/11/2026, demandé) : `record.start` retient les `pids=` de `running.txt`
   (cache du launcher — `GLAUNCHER_CACHE`, puis `~/.local/share/glauncher` — ou
@@ -468,6 +499,13 @@ proprement (finalise l'enregistrement, libère DRM et VAAPI). Le démon peut
 **avoir disparu** (sortie au repos, cf. « Démon au repos ») : aucun client ne
 suppose la socket présente — `recorder.sh`/`replay.sh` le relancent, `status`
 répond « inactif (démon arrêté) ».
+
+`err` porte le **message** de la dernière erreur (chaîne échappée) ou `null` :
+il était inversé jusqu'au 06/12/2026 (`""` quand une erreur existait). Le démon
+peut **annuler une demande** qu'il ne peut pas honorer (scanout non importable,
+capture rejetée) : `recording` retombe alors à `false` **sans** qu'un
+`record.stop` ait été envoyé, et `err` dit pourquoi — un client ne doit pas
+prendre `recording` pour une promesse éternelle.
 
 `grec` est le client de cette socket pour le clavier et le `.desktop` :
 

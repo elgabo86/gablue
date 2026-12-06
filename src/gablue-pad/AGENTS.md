@@ -415,6 +415,13 @@ un appui d'ouverture) et les réglages (catégorie `CAPTURE`) :
 | CAPTURE | `QUALITE`, `CODEC`, `RESOLUTION`, `FPS REC`, `CURSEUR`, `FORMAT PHOTO`, `QUALITE PHOTO` | les réglages de l'enregistreur et des captures d'écran |
 | CAPTURE | `DUREE REPLAY`, `REPLAY AUTO` | profondeur du buffer et son démarrage automatique |
 
+- **Une demande sans fichier s'annule** : `recorder.sh stop` ne garde le
+  garde-fou « moins de 2 s » (double appui) que si un mp4 est **ouvert**
+  (`file` non vide). Sans ça, une capture jamais démarrée (scanout refusé,
+  démon sans image) laissait `t` à 0 et l'arrêt était refusé à l'infini :
+  Home+gauche et la ligne STOP ne faisaient plus rien, alors que l'overlay
+  affichait `STOP ENREGISTRER 00:00` (vécu 06/12/2026 ; seul le clic sur le
+  tray, qui envoie `record.stop` en direct, coupait).
 - **Défauts choisis pour que le fichier s'ouvre partout** : H.264 (compatibilité
   seule), résolution `SOURCE` (natif), qualité 3, 60 fps, curseur masqué —
   même si H.265 pèse 28 % de moins. `720P`/`1080P`/`1440P` sont des crans

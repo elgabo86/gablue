@@ -178,6 +178,7 @@ struct capture {
     uint32_t fourcc;
     uint64_t modifier;
     int refresh;              /* Hz du mode de l'écran capturé */
+    int non_importable;       /* format de scanout que VAAPI n'importe pas */
     cap_t caps;
     AVBufferRef *dev, *frames;
 };
@@ -265,6 +266,22 @@ static int capture_ouvre(struct capture *c, const char *card)
     enum AVPixelFormat pix = pix_du_fourcc(c->fourcc);
     if (pix == AV_PIX_FMT_NONE) { logx("fourcc 0x%08x non géré", c->fourcc); return -1; }
 
+    /* ABGR2101010 (AB30) : ni `vaapi_drm_format_map` (ffmpeg 9) ni libva n'ont
+     * de fourcc 10 bits BGR, donc `hwmap` rejette chaque frame. Pire, le
+     * scanout est alloué par KWin avec un modificateur **DCC** (constaté
+     * 06/12/2026 : 0x0200000010467b04) que Mesa refuse d'importer en texture
+     * EGL comme en surface VAAPI (« DRM format not supported », EGL_BAD_MATCH) ;
+     * un import sans modificateur lirait des pixels tuilés. La capture dans ce
+     * format est donc refusée PROPREMENT : le démon reste vivant, la demande
+     * est retirée (thread_video, r == 2) et la capture repart seule si le
+     * scanout change de format (AR30/XR24, fermeture d'un jeu, changement de
+     * mode). Voir AGENTS.md § ABGR2101010 pour la piste de correction. */
+    if (c->fourcc == DRM_FORMAT_ABGR2101010) {
+        c->non_importable = 1;
+        logx("scanout ABGR2101010 (10 bits BGR + DCC) non importable : capture refusée");
+        return 0;
+    }
+
     if (av_hwdevice_ctx_create(&c->dev, AV_HWDEVICE_TYPE_DRM, card, NULL, 0) < 0) {
         logx("hwdevice DRM: échec");
         return -1;
@@ -315,8 +332,9 @@ static uint32_t capture_fb_courant(struct capture *c)
     return fb;
 }
 
-/* 0 = ok, >0 = rien à capturer (on retente), <0 = le scanout a changé de
- * taille/format : l'appelant réouvre la capture (voir thread_video). */
+/* 0 = ok, 1 = rien à capturer (on retente), 2 = format non importable (on
+ * n'insiste pas), <0 = le scanout a changé de taille/format : l'appelant
+ * réouvre la capture (voir thread_video). */
 static int capture_frame(struct capture *c, AVFrame **out)
 {
     drmModePlane *pl = drmModeGetPlane(c->card, c->plane);
@@ -334,6 +352,8 @@ static int capture_frame(struct capture *c, AVFrame **out)
         drmModeFreeFB2(fb);
         return -1;
     }
+
+    if (c->non_importable) { drmModeFreeFB2(fb); return 2; }
 
     int fd;
     if (drmPrimeHandleToFD(c->card, fb->handles[0], O_RDONLY, &fd) < 0) {
@@ -469,6 +489,7 @@ struct etat {
     int redemarrer;      /* reload : fermer moteur + sorties, tout réouvrir */
     int reload_demande;  /* config relue : appliquée dès qu'aucun mp4 n'est ouvert */
     int auto_lance;      /* le replay tourne parce que l'automatisme l'a démarré */
+    int capture_signalee;/* format non importable déjà signalé (une fois) */
     struct garde *garde; /* maintien de la sortie audio pendant une session */
     char erreur[256];
 };
@@ -1614,6 +1635,7 @@ static void *thread_video(void *arg)
     int64_t dernier_emit = 0;
     int64_t grille = 0;          /* échéance de cadence (grille fixe) */
     int64_t nb_pts = 0;          /* index de la frame dans la grille (PTS) */
+    int echecs_filtre = 0;       /* frames refusées par le filtre, à la suite */
     AVFrame *vf = av_frame_alloc();
 
     while (!e->arret) {
@@ -1742,12 +1764,37 @@ static void *thread_video(void *arg)
             }
             logx("scanout changé : clip finalisé, capture réouverte (%dx%d)", e->cap.w, e->cap.h);
             config_res_source(e);
+            e->capture_signalee = 0;
+            e->erreur[0] = 0;
+            echecs_filtre = 0;
             dernier_fb = 0;
             grille = 0;
             nb_pts = 0;
             continue;
         }
+        if (r == 2) {
+            /* Scanout dans un format qu'on ne sait pas importer (aujourd'hui
+             * ABGR2101010 + DCC) : insister à chaque frame ne
+             * donne rien et remplissait le journal de millions de lignes.
+             * On le dit UNE fois, on retire la demande (l'UI ne peut pas
+             * rester « en cours » sans fichier) et on laisse la boucle au
+             * repos — un changement de scanout la relancera (r < 0). */
+            if (!e->capture_signalee) {
+                e->capture_signalee = 1;
+                erreur(e, "capture impossible : scanout 0x%08x (ABGR2101010) non importable",
+                       e->cap.fourcc);
+                pthread_mutex_lock(&e->verrou);
+                e->rec_demande = 0;
+                e->rec_jeu[0] = 0;
+                e->replay_demande = 0;
+                e->auto_lance = 0;
+                pthread_mutex_unlock(&e->verrou);
+            }
+            usleep(200000);
+            continue;
+        }
         if (r > 0) { usleep(500); continue; }
+        e->capture_signalee = 0;
 
         if (!e->graphe && graphe_ouvre(e) < 0) { e->arret = 1; break; }
         if (!e->t0) { e->t0 = t1; nb_pts = 0; e->dernier_idr = 0; }
@@ -1759,7 +1806,28 @@ static void *thread_video(void *arg)
             ? (nb_pts * 1000000LL) / e->cfg.plafond
             : t1 - e->t0;
         f->pts = pts;
-        if (av_buffersrc_add_frame_flags(e->src, f, 0) < 0) { av_frame_free(&f); continue; }
+        if (av_buffersrc_add_frame_flags(e->src, f, 0) < 0) {
+            av_frame_free(&f);
+            /* Un format que VAAPI refuse fait échouer *chaque* frame : sans
+             * compter ni temporiser, la boucle tournait à ~700 img/s, 5,4 M de
+             * lignes de journal et ~7 min de CPU pour rien (vécu 06/12/2026).
+             * On temporise, on le dit une fois, et une demande qui n'a jamais
+             * ouvert de mp4 est retirée : l'UI ne doit pas afficher « en
+             * cours » pour une capture qui ne démarrera pas. */
+            if (++echecs_filtre == 3) {
+                erreur(e, "capture: images rejetées par le filtre (scanout 0x%08x)",
+                       e->cap.fourcc);
+                if (!e->rec_actif) {
+                    pthread_mutex_lock(&e->verrou);
+                    e->rec_demande = 0;
+                    e->rec_jeu[0] = 0;
+                    pthread_mutex_unlock(&e->verrou);
+                }
+            }
+            if (echecs_filtre >= 3) usleep(100000);
+            continue;
+        }
+        echecs_filtre = 0;
         av_frame_free(&f);
 
         r = av_buffersink_get_frame(e->sink, vf);
@@ -2107,9 +2175,30 @@ static void repondre(int fd, const char *fmt, ...)
     (void)!write(fd, b, n + 1);
 }
 
+static void json_echappe(char *d, size_t n, const char *s)
+{
+    size_t j = 0;
+    for (; *s && j + 8 < n; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { d[j++] = '\\'; d[j++] = c; }
+        else if (c < 0x20) j += (size_t)snprintf(d + j, n - j, "\\u%04x", c);
+        else d[j++] = c;
+    }
+    d[j] = 0;
+}
+
 static void statut_json(struct etat *e, char *b, size_t n)
 {
     double t = (e->rec_actif && e->rec_debut) ? (maintenant_us() - e->rec_debut) / 1e6 : 0;
+    /* `err` doit dire l'ERREUR, pas le contraire : l'ancien format émettait
+     * "" quand une erreur existait et null sinon (inversé, constaté le
+     * 06/12/2026). Échappé pour rester du JSON valide. */
+    char erreur_json[320] = "null";
+    if (e->erreur[0]) {
+        char esc[280];
+        json_echappe(esc, sizeof esc, e->erreur);
+        snprintf(erreur_json, sizeof erreur_json, "\"%s\"", esc);
+    }
     snprintf(b, n,
              "{\"ok\":true,\"recording\":%s,\"replay\":%s,\"replay_sec\":%d,"
              "\"ring\":%.1f,\"file\":\"%s\",\"t\":%.1f,\"frames\":%" PRId64 ","
@@ -2119,7 +2208,7 @@ static void statut_json(struct etat *e, char *b, size_t n)
              e->reload_demande ? "true" : "false",
              (e->curseur_session >= 0 ? e->curseur_session : e->cfg.curseur)
                  ? "affiche" : "masque",
-             e->erreur[0] ? "\"\"" : "null");
+             erreur_json);
 }
 
 static void *thread_ctl(void *arg)
@@ -2180,6 +2269,10 @@ static void *thread_ctl(void *arg)
             }
             e->rec_fichier[0] = 0;
             e->rec_demande = 1;
+            /* une nouvelle demande efface l'erreur précédente : elle ne doit
+             * pas rester affichée pour toujours */
+            e->erreur[0] = 0;
+            e->capture_signalee = 0;
             /* Jeu en cours au moment du départ : on retient ses PID. Un
              * `running.txt` resté après un plantage porte des PID morts — on
              * ne l'arme pas, sinon l'enregistrement s'arrêterait aussitôt. */
@@ -2209,6 +2302,8 @@ static void *thread_ctl(void *arg)
             }
             e->replay_demande = 1;
             e->auto_lance = 0;          /* choix explicite de l'utilisateur */
+            e->erreur[0] = 0;
+            e->capture_signalee = 0;
             statut_json(e, js, sizeof js);
             repondre(fd, "%s", js);
         } else if (!strcmp(cmd, "replay.stop")) {

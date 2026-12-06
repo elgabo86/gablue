@@ -93,7 +93,15 @@ bip_depart() {
 
 start() {
     local r; r=$(sock '{"cmd":"status"}') || { assure_daemon || return 1; r=$(sock '{"cmd":"status"}'); }
-    [[ "$(champ "$r" recording)" == true ]] && { echo "déjà en cours : $(champ "$r" file)"; return 0; }
+    if [[ "$(champ "$r" recording)" == true ]]; then
+        # `file` vide = demande acceptée par le démon mais aucun mp4 ouvert :
+        # la capture n'a pas (encore) démarré. Le dire franchement, un
+        # « déjà en cours : » sans chemin laissait croire à un clip en cours.
+        local f; f=$(champ "$r" file)
+        if [[ -n "$f" ]]; then echo "déjà en cours : $f"
+        else echo "déjà demandé, aucun fichier ouvert (voir le démon)"; fi
+        return 0
+    fi
     bip_depart
     # Curseur de CETTE capture (`GPAD_REC_CURSEUR=affiche|masque`), posé par
     # `grec --sans-curseur` : le démon le lit dans le message, recorder.conf
@@ -124,6 +132,17 @@ stop() {
     local r; r=$(sock '{"cmd":"status"}') || { echo "pas d'enregistrement en cours"; return 0; }
     [[ "$(champ "$r" recording)" == true ]] || { echo "pas d'enregistrement en cours"; return 0; }
     local f; f=$(champ "$r" file)
+    # AUCUN fichier ouvert = la capture n'a jamais démarré (format de scanout
+    # refusé, démon qui n'a pas encore eu d'image…). Il n'y a rien à
+    # finaliser : on annule la demande tout de suite. Sans cette branche, le
+    # garde-fou « moins de 2 s » ci-dessous s'appliquait à un `t` resté à 0 :
+    # l'arrêt était refusé à l'infini, la manette et l'overlay ne pouvaient
+    # plus jamais couper (vécu 06/12/2026).
+    if [[ -z "$f" ]]; then
+        sock '{"cmd":"record.stop"}' > /dev/null
+        echo "aucune vidéo en cours (demande sans fichier), demande annulée"
+        return 0
+    fi
     # moins de 2 s : l'encodeur n'a peut-être pas encore d'image (double appui)
     if awk -v t="$(champ "$r" t)" 'BEGIN { exit !(t < 2) }'; then
         echo "trop tôt (moins de 2 s), ignoré"
