@@ -5140,6 +5140,23 @@ impl App {
             return Task::none();
         };
 
+        // Une seule partie à la fois en session console : deux jeux ouverts en
+        // même temps se disputent la manette et le son, et le second lancement
+        // ne serait de toute façon pas pilotable (l'overlay ne suit qu'un jeu).
+        // Sur le bureau, rien n'est bridé : lancer un jeu en fenêtre pendant
+        // qu'un autre tourne est un usage légitime (essai d'un paquet, idle
+        // game). `running.txt` couvre les paquets **et** les jeux Steam
+        // déclarés par `gablue-steam-run`.
+        if self.mode.is_console() {
+            if let Some(autre) = launch::autre_partie(&self.config.cache_dir(), &game.slug) {
+                self.status = Some((
+                    format!("{autre} est en cours — une partie à la fois"),
+                    true,
+                ));
+                return Task::none();
+            }
+        }
+
         let command = launch::build(&self.config, &game);
         self.noter_lancement(&game.slug);
         self.running = Some(game.name.clone());

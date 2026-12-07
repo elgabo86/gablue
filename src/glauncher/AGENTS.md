@@ -119,7 +119,8 @@ leurs icônes, pour l'interface.
   socket IPC (pause, ±5 s, sortie), barre de progression en `osd-overlay` ASS
   (fil dédié), `PR_SET_PDEATHSIG` contre les films orphelins
 - `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…)
-- `src/launch.rs` — construit la commande, lance le jeu, attend sa fin
+- `src/launch.rs` — construit la commande, refuse une seconde partie en console,
+  lance le jeu, attend sa fin
 - `src/playtime.rs` — temps de jeu cumulé, dans les dossiers de sauvegardes
   (`lgp-saves/glauncher/`, `LocalSavesWGP/glauncher/`), migration de l'ancien
   fichier du cache
@@ -1237,6 +1238,17 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `src/gablue-pad/gpad/AGENTS.md`). Le fichier est réécrit quand la liste des
   PID change (Wine forke), en écriture atomique, et retiré à la fin du jeu s'il
   est encore le nôtre.
+- **Une seule partie à la fois en session console** (07/12/2026) : avant de
+  lancer, `launch::autre_partie` relit ce même `running.txt` et refuse si un
+  **autre** slug a encore un PID vivant — deux jeux ouverts se disputent la
+  manette et le son, et l'overlay ne suit qu'un jeu. Le refus est un message
+  dans le pied de page (jamais un échec muet), et un fichier dont les PID sont
+  morts (lanceur planté) ne bloque rien. **Au bureau, aucune garde** : y lancer
+  un jeu en fenêtre pendant qu'un autre tourne est un usage légitime. Les jeux
+  **Steam** y participent par `gablue-steam-run` (`/usr/bin`, à poser dans les
+  options de lancement Steam : `gablue-steam-run --nom "Titre" -- %command%`),
+  qui écrit le même fichier avec `slug=steam-<nom>` — préfixe volontaire, pour
+  qu'une copie Steam et un `.wgp` du même titre ne se confondent pas.
 - **Poids du cache `assets/` : tout visuel est réécrit à une taille cible**
   (`covers::cible`, appliquée par `save` et par `--art`). SteamGridDB sert les
   héros en **3840×1240** (jusqu'à 12 Mo) et les grilles en 1024×1536 : cibles =

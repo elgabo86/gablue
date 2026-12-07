@@ -59,6 +59,44 @@ fn build_avec(program: String, game: &Game, options: crate::pergame::Options) ->
     Launch { program, args }
 }
 
+/// Une **autre** partie est-elle en cours ? Renvoie son nom, pour le message.
+///
+/// `running.txt` est la seule vérité partagée : ce launcher l'écrit pour un
+/// `.wgp`/`.lgp`, `gablue-steam-run` pour un jeu Steam (`slug=steam-…`, pour
+/// que deux copies du même titre ne se confondent pas). Un fichier dont aucun
+/// PID n'existe encore est un reste de plantage : il ne compte pour rien.
+///
+/// Le mode console n'autorise qu'une partie à la fois (voir `App::launch`) ;
+/// le bureau ne bride rien. Limite assumée : un paquet lancé **hors** du
+/// launcher (gwine/lgplaunch en direct) publie dans `$XDG_RUNTIME_DIR/gablue`,
+/// pas dans ce cache — il reste invisible ici.
+pub fn autre_partie(cache: &Path, slug: &str) -> Option<String> {
+    let texte = std::fs::read_to_string(kwin::running_path(cache)).ok()?;
+    let mut fichier_slug = String::new();
+    let mut nom = String::new();
+    let mut vivant = false;
+    for ligne in texte.lines() {
+        let Some((cle, valeur)) = ligne.split_once('=') else {
+            continue;
+        };
+        match cle.trim() {
+            "slug" => fichier_slug = valeur.trim().to_string(),
+            "nom" => nom = valeur.trim().to_string(),
+            "pids" => {
+                vivant = valeur
+                    .split(',')
+                    .filter_map(|p| p.trim().parse::<u32>().ok())
+                    .any(|pid| Path::new(&format!("/proc/{pid}")).exists())
+            }
+            _ => {}
+        }
+    }
+    if !vivant || fichier_slug == slug {
+        return None;
+    }
+    Some(if nom.is_empty() { fichier_slug } else { nom })
+}
+
 /// Lance le jeu et attend sa fin ; renvoie le code de sortie.
 ///
 /// Le jeu est mis en plein écran par KWin dès que sa fenêtre apparaît (voir
@@ -136,5 +174,30 @@ mod tests {
             launch.args,
             vec!["--gamescope", "--resolution", "1080", "--xbox", "/tmp/Jeu.lgp"]
         );
+    }
+
+    /// `autre_partie` : un AUTRE jeu vivant bloque (et son nom est rendu), le
+    /// nôtre non, un fichier dont les PID sont morts (reste de plantage) ne
+    /// bloque rien, et l'absence de fichier laisse lancer.
+    #[test]
+    fn une_seule_partie_a_la_fois() {
+        let cache = std::env::temp_dir().join(format!("glauncher-partie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        let chemin = crate::kwin::running_path(&cache);
+        let moi = std::process::id();
+
+        assert_eq!(autre_partie(&cache, "jeu-a"), None, "aucun fichier");
+
+        std::fs::write(&chemin, format!("slug=jeu-b\nnom=Jeu B\npids={moi}\n")).unwrap();
+        assert_eq!(autre_partie(&cache, "jeu-a").as_deref(), Some("Jeu B"));
+
+        assert_eq!(autre_partie(&cache, "jeu-b"), None, "notre propre partie");
+
+        // au-delà de pid_max : aucun /proc, donc un reste de plantage
+        std::fs::write(&chemin, "slug=jeu-c\nnom=Jeu C\npids=2147483646\n").unwrap();
+        assert_eq!(autre_partie(&cache, "jeu-a"), None, "reste de plantage");
+
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }

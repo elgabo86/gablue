@@ -937,23 +937,52 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     items
 }
 
-/// Entrées du menu qui **lancent des jeux** : la bibliothèque et le frontend
-/// d'émulation. Elles ne s'ouvrent pas par-dessus une partie en cours.
+/// Entrées du menu qui **lancent des jeux** : la bibliothèque, le frontend
+/// d'émulation et Steam (Big Picture). Elles ne s'ouvrent pas par-dessus une
+/// partie en cours.
 fn lanceur_de_jeu(nom: &str) -> bool {
-    matches!(nom, "GLAUNCHER" | "EMULATIONSTATION")
+    matches!(nom, "GLAUNCHER" | "EMULATIONSTATION" | "STEAM")
 }
 
-/// La fenêtre active est-elle un **lanceur de jeux** (glauncher, ES-DE) ?
-/// Mêmes motifs que la page APPLIS (`motifs_appli`), sur la classe et le nom
-/// `.desktop` seulement : un titre de jeu peut contenir n'importe quoi.
-fn fenetre_lanceur(class: &str, desktop: &str) -> bool {
+/// Frontend que l'ouverture de `nom` fait fermer (« un seul frontend vivant »).
+///
+/// Steam et ES-DE se remplacent l'un l'autre : deux frontends à la fois se
+/// disputent la manette et l'input grab. `fermer-applis` fait le travail en
+/// épargnant la cible. La bibliothèque n'est pas un frontend : elle **épargne
+/// Steam** (voir `fermer_autres_applis`), sinon y revenir tuerait Big Picture
+/// et le jeu en cours — et `BASCULER SUR GLAUNCHER` n'aurait plus de retour.
+fn frontend_remplace(nom: &str) -> Option<&'static str> {
+    match nom {
+        "STEAM" => Some("EMULATIONSTATION"),
+        "EMULATIONSTATION" => Some("STEAM"),
+        _ => None,
+    }
+}
+
+/// Correspondance classe/desktop d'une appli du menu (minuscules, testés en
+/// sous-chaîne) — sauf **Steam**, comparé à l'identique : un jeu Steam porte
+/// une classe `steam_app_<appid>` ou `steam_proton`, et `contains("steam")`
+/// prendrait le jeu pour le client (activation au lieu de lancement, bascule
+/// et « lanceurs masqués » faux). Vécu au banc le 07/12/2026.
+fn appli_correspond(nom: &str, class: &str, desktop: &str) -> bool {
     let class = class.to_lowercase();
     let desktop = desktop.to_lowercase();
-    ["GLAUNCHER", "EMULATIONSTATION"].iter().any(|nom| {
-        motifs_appli(nom)
-            .iter()
-            .any(|m| class.contains(m) || desktop.contains(m))
-    })
+    if nom == "STEAM" {
+        return class == "steam" || desktop == "com.valvesoftware.steam";
+    }
+    motifs_appli(nom)
+        .iter()
+        .any(|m| class.contains(m) || desktop.contains(m))
+}
+
+/// La fenêtre active est-elle un **lanceur de jeux** (glauncher, ES-DE,
+/// Steam) ? Sur la classe et le nom `.desktop` seulement : un titre de jeu peut
+/// contenir n'importe quoi. La correspondance est celle de la page APPLIS
+/// (`appli_correspond`), donc Steam y est comparé à l'identique.
+fn fenetre_lanceur(class: &str, desktop: &str) -> bool {
+    ["GLAUNCHER", "EMULATIONSTATION", "STEAM"]
+        .iter()
+        .any(|nom| appli_correspond(nom, class, desktop))
 }
 
 /// Insère ou retire les **lanceurs de jeux** de la liste des applis selon
@@ -961,13 +990,17 @@ fn fenetre_lanceur(class: &str, desktop: &str) -> bool {
 ///
 /// `GLAUNCHER` cachait déjà l'écran noir d'une bibliothèque par-dessus le jeu ;
 /// ES-DE est un lanceur au même titre (signalé le 29/11/2026 : il pouvait
-/// démarrer pendant une partie). Pure et testée : une condition inversée
-/// réinsérait les lignes à chaque passe (`APPLIS avec GLAUNCHER` en boucle, vu
-/// au banc le 29/11/2026).
+/// démarrer pendant une partie), et Steam (Big Picture) aussi — un jeu Steam
+/// déclaré (`gablue-steam-run`) écrit le même `running.txt`. Pure et testée :
+/// une condition inversée réinsérait les lignes à chaque passe (`APPLIS avec
+/// GLAUNCHER` en boucle, vu au banc le 29/11/2026).
 fn applis_selon_jeu(applis: &mut Vec<Entree>, jeu: bool) -> bool {
     let mut change = false;
     // places d'origine, juste après l'en-tête de fenêtre
-    for (i, nom) in ["GLAUNCHER", "EMULATIONSTATION"].into_iter().enumerate() {
+    for (i, nom) in ["GLAUNCHER", "EMULATIONSTATION", "STEAM"]
+        .into_iter()
+        .enumerate()
+    {
         let e = Entree::Appli(nom);
         let present = applis.contains(&e);
         if jeu && present {
@@ -1761,6 +1794,7 @@ fn desktop_appli(nom: &str) -> &'static str {
     match nom {
         "GLAUNCHER" => "glauncher",
         "EMULATIONSTATION" => "esde",
+        "STEAM" => "com.valvesoftware.Steam",
         "YOUTUBE" => "rocks.shy.VacuumTube",
         "GABLUE TV" => "gablue-tv",
         "JELLYFIN" => "org.jellyfin.JellyfinDesktop",
@@ -1771,6 +1805,9 @@ fn desktop_appli(nom: &str) -> &'static str {
 /// Classes / desktopFileName par lesquels reconnaître la fenêtre d'une appli du
 /// menu (minuscules, testés en sous-chaîne). Une appli absente d'ici n'a pas
 /// d'activation possible : son script est toujours lancé.
+///
+/// **Steam n'est pas dans cette table** : sa comparaison est exacte et vit dans
+/// `appli_correspond` (`steam_app_<appid>` est un jeu, pas le client).
 fn motifs_appli(nom: &str) -> &'static [&'static str] {
     match nom {
         "GLAUNCHER" => &["glauncher"],
@@ -3546,18 +3583,34 @@ impl App {
     /// appli qui tourne doit l'amener au premier plan, jamais la relancer ni la
     /// fermer (l'ancienne bascule la tuait).
     fn fenetre_appli(&mut self, nom: &str) -> Option<Fenetre> {
-        let motifs = motifs_appli(nom);
-        if motifs.is_empty() {
-            return None;
-        }
+        // Pas de test sur `motifs_appli` : Steam n'y figure pas, sa
+        // comparaison exacte vit dans `appli_correspond`, et une appli
+        // inconnue n'y correspond simplement à rien.
         let liste = self.lire_fenetres()?;
-        liste.into_iter().find(|f| {
-            let classe = f.class.to_lowercase();
-            let desktop = f.desktop.to_lowercase();
-            motifs
-                .iter()
-                .any(|m| classe.contains(m) || desktop.contains(m))
-        })
+        liste
+            .into_iter()
+            .find(|f| appli_correspond(nom, &f.class, &f.desktop))
+    }
+
+    /// Le frontend tourne-t-il avec un **jeu affiché** ? Ni Steam ni ES-DE ne
+    /// publient de `running.txt` (seuls les jeux déclarés le font) : on regarde
+    /// les fenêtres — une fenêtre dont le PID descend de celle du frontend est
+    /// le jeu qu'il a lancé (émulateur d'ES-DE, jeu Steam). Fermer le frontend
+    /// tuerait ce jeu : l'appelant demande alors confirmation.
+    fn frontend_joue(&mut self, nom: &str) -> bool {
+        let Some(front) = self.fenetre_appli(nom) else {
+            return false;
+        };
+        if front.pid <= 1 {
+            return false;
+        }
+        let Some(liste) = self.lire_fenetres() else {
+            return false;
+        };
+        let arbre = descendants(front.pid);
+        liste
+            .iter()
+            .any(|w| w.pid > 1 && w.pid != front.pid && arbre.contains(&w.pid))
     }
 
     /// Fenêtre précédente/suivante (L2/R2), sans ouvrir la liste.
@@ -4526,11 +4579,20 @@ impl App {
     /// une app ferme les autres (`scripts/fermer-applis`, qui épargne celle
     /// qu'on va activer). Demandé le 29/11/2026 : plusieurs apps pouvaient
     /// tourner ensemble en mode jeu (Gablue TV + YouTube + Jellyfin).
+    ///
+    /// Depuis le 07/12/2026 la même règle remplace les **frontends** : ouvrir
+    /// Steam ferme ES-DE, ouvrir ES-DE ferme Steam. La bibliothèque, elle,
+    /// épargne Steam — y revenir ne doit pas tuer Big Picture ni son jeu.
     fn fermer_autres_applis(&mut self, sauf: &str) {
         if !self.session_console {
             return;
         }
         let sauf = sauf.replace(' ', "");
+        let sauf = if sauf == "GLAUNCHER" {
+            "GLAUNCHER,STEAM".to_string()
+        } else {
+            sauf
+        };
         lancer_script("FERMERAPPLIS", &[&sauf]);
         println!("APPLI {sauf}: fermeture des autres applis");
     }
@@ -4631,6 +4693,25 @@ impl App {
                 return;
             }
         }
+        // Un frontend remplace l'autre (`frontend_remplace`) : s'il a un jeu à
+        // l'écran, le fermer le tuerait (émulateur d'ES-DE, jeu Steam déclaré
+        // ou non). On ne le devine que par les fenêtres — même geste que les
+        // sorties de session, second appui.
+        if let Entree::Appli(nom) = item {
+            if let Some(autre) = frontend_remplace(nom) {
+                // Un appui sur un frontend **déjà ouvert** ne fait que
+                // l'activer : il ne ferme rien, donc rien à confirmer.
+                if self.arme.as_deref() != Some(nom)
+                    && self.fenetre_appli(nom).is_none()
+                    && self.frontend_joue(autre)
+                {
+                    self.arme = Some(nom.to_string());
+                    self.status = format!("{autre} A UN JEU — A POUR FERMER ET LANCER {nom}");
+                    println!("APPLI {nom}: {autre} joue, confirmation demandee");
+                    return;
+                }
+            }
+        }
         self.arme = None;
         match item {
             // les lignes de réglage n'ont rien à valider : gauche/droite agit
@@ -4701,6 +4782,7 @@ impl App {
                 let script = match nom {
                     "GLAUNCHER" => "toggle-glauncher",
                     "EMULATIONSTATION" => "toggle-es",
+                    "STEAM" => "toggle-steam",
                     "YOUTUBE" => "toggle-yt",
                     "GABLUE TV" => "toggle-tv",
                     "JELLYFIN" => "toggle-jellyfin",
@@ -6210,13 +6292,24 @@ impl App {
                                        (self.vol / 5) as usize, sel);
                 }
                 Entree::Appli(nom) => {
+                    // armé : remplacer un frontend qui a un jeu à l'écran le
+                    // tuerait, la ligne passe en rouge avec la confirmation
+                    let arme = self.arme.as_deref() == Some(nom);
+                    let color = if arme { cc_warn } else { color };
                     let cle = format!("{}|", desktop_appli(nom));
                     let mut dec = 0;
                     if let Some(Some(ic)) = self.icones.get(&cle) {
                         cv.icone(px0 + pad + 34, y - 6, 30, ic);
                         dec = 38;
                     }
-                    cv.text_fit(px0 + pad + 36 + dec, y, nom, 3, color, inner - 36 - dec);
+                    let max = inner
+                        - 36
+                        - dec
+                        - if arme { self.hint_ok_largeur(&cv) + 10 } else { 0 };
+                    cv.text_fit(px0 + pad + 36 + dec, y, nom, 3, color, max);
+                    if arme {
+                        self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
+                    }
                 }
                 Entree::Autre(idx) => {
                     let (titre, actif, cle) = match self.fenetres.get(idx) {
@@ -8915,6 +9008,7 @@ fn main() {
         Entree::Fenetre,
         Entree::Appli("GLAUNCHER"),
         Entree::Appli("EMULATIONSTATION"),
+        Entree::Appli("STEAM"),
         Entree::Appli("YOUTUBE"),
         Entree::Appli("GABLUE TV"),
     ];
@@ -10295,6 +10389,7 @@ mod tests {
                 Entree::Fenetre,
                 Entree::Appli("GLAUNCHER"),
                 Entree::Appli("EMULATIONSTATION"),
+                Entree::Appli("STEAM"),
                 Entree::Appli("YOUTUBE"),
             ]
         };
@@ -10303,7 +10398,7 @@ mod tests {
         assert_eq!(
             liste,
             vec![Entree::Fenetre, Entree::Appli("YOUTUBE")],
-            "les deux lanceurs sont partis"
+            "les trois lanceurs sont partis"
         );
         assert!(!applis_selon_jeu(&mut liste, true), "idempotent");
         assert!(applis_selon_jeu(&mut liste, false), "remis à la fin du jeu");
@@ -10311,15 +10406,43 @@ mod tests {
         assert!(!applis_selon_jeu(&mut liste, false), "idempotent");
     }
 
-    /// Seuls la bibliothèque et le frontend d'émulation sont des **lanceurs de
-    /// jeux** : eux seuls sont masqués/refusés pendant une partie.
+    /// Seuls la bibliothèque, le frontend d'émulation et Steam sont des
+    /// **lanceurs de jeux** : eux seuls sont masqués/refusés pendant une partie.
     #[test]
     fn lanceurs_de_jeux_identifies() {
         assert!(lanceur_de_jeu("GLAUNCHER"));
         assert!(lanceur_de_jeu("EMULATIONSTATION"), "ES-DE lance des jeux");
+        assert!(lanceur_de_jeu("STEAM"), "Big Picture lance des jeux");
         assert!(!lanceur_de_jeu("GABLUE TV"));
         assert!(!lanceur_de_jeu("YOUTUBE"));
         assert!(!lanceur_de_jeu("JELLYFIN"));
+    }
+
+    /// Un seul frontend vivant : Steam et ES-DE se remplacent. La bibliothèque
+    /// n'en ferme aucun (elle épargne Steam : `BASCULER SUR GLAUNCHER` doit y
+    /// revenir).
+    #[test]
+    fn frontends_qui_se_remplacent() {
+        assert_eq!(frontend_remplace("STEAM"), Some("EMULATIONSTATION"));
+        assert_eq!(frontend_remplace("EMULATIONSTATION"), Some("STEAM"));
+        assert_eq!(frontend_remplace("GLAUNCHER"), None);
+        assert_eq!(frontend_remplace("YOUTUBE"), None);
+    }
+
+    /// Steam est comparé à l'**identique** : `contains("steam")` prendrait un
+    /// jeu Steam (`steam_app_<appid>`, `steam_proton`) pour le client —
+    /// activation au lieu de lancement, bascule faussée et lignes de frontend
+    /// masquées à tort. Les autres applis gardent la sous-chaîne.
+    #[test]
+    fn steam_reconnu_a_l_identique() {
+        assert!(appli_correspond("STEAM", "Steam", ""), "le client, casse comprise");
+        assert!(
+            appli_correspond("STEAM", "", "com.valvesoftware.Steam"),
+            "desktopFileName du flatpak"
+        );
+        assert!(!appli_correspond("STEAM", "steam_app_570", ""));
+        assert!(!appli_correspond("STEAM", "steam_proton", ""));
+        assert!(appli_correspond("EMULATIONSTATION", "org.kde.es-de", ""));
     }
 
     /// La fenêtre active est-elle un lanceur ? Classe et nom `.desktop`
@@ -10329,10 +10452,18 @@ mod tests {
         assert!(fenetre_lanceur("glauncher", "glauncher"));
         assert!(fenetre_lanceur("esde", "esde"));
         assert!(fenetre_lanceur("org.kde.es-de", ""));
+        assert!(fenetre_lanceur("steam", "steam"), "le client Steam");
+        assert!(
+            fenetre_lanceur("", "com.valvesoftware.Steam"),
+            "desktopFileName du flatpak"
+        );
         assert!(!fenetre_lanceur("gwine", "gwine"));
         assert!(!fenetre_lanceur("rocks.shy.VacuumTube", ""));
-        // un titre qui parle d'ES-DE ne suffit pas : seule la classe compte
+        // un jeu Steam n'est pas le client : comparaison exacte
         assert!(!fenetre_lanceur("steam_proton", "steam"));
+        assert!(!fenetre_lanceur("steam_app_570", ""));
+        // ni une fenêtre quelconque : seules la classe et le desktop comptent
+        assert!(!fenetre_lanceur("autre", "org.kde.konsole"));
     }
 
     /// Présence conditionnelle sur l'accueil : bascule seulement avec une app

@@ -1,0 +1,132 @@
+#!/usr/bin/bash
+# gablue-steam-run - déclare un jeu Steam à la session gaming.
+#
+# Steam ne publie rien : `gpad` et `glauncher` ne savent pas qu'un jeu Steam
+# tourne, donc l'overlay n'affiche ni son nom ni son logo, `gpad-rec`
+# n'étiquette pas les clips, et la règle « une partie à la fois » est aveugle.
+# Ce lanceur écrit le même `running.txt` que glauncher, puis exécute la
+# commande Steam telle quelle :
+#
+#   options de lancement (Steam) :
+#   gablue-steam-run --nom "Hades II" -- %command%
+#
+#   `--logo`/`--icone` sont facultatifs : les PNG publiés dans le cache de
+#   glauncher (`assets/logos/<clé>.png`) sont repris par l'overlay.
+#
+# Le fichier porte `slug=steam-<nom>` : distinct des paquets `.wgp`/`.lgp` du
+# même titre, et c'est ce slug que `glauncher` compare pour refuser une
+# deuxième partie en session console.
+set -uo pipefail
+
+NOM=""
+LOGO=""
+ICONE=""
+
+usage() {
+    echo "usage : gablue-steam-run [--nom <titre>] [--logo <png>] [--icone <png>] -- <commande…>" >&2
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --nom)
+            [ $# -ge 2 ] || usage
+            NOM=$2
+            shift 2
+            ;;
+        --logo)
+            [ $# -ge 2 ] || usage
+            LOGO=$2
+            shift 2
+            ;;
+        --icone)
+            [ $# -ge 2 ] || usage
+            ICONE=$2
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -h | --help) usage ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || usage
+
+NOM=${NOM:-Jeu Steam}
+SLUG="steam-$(printf '%s' "$NOM" |
+    tr '[:upper:]' '[:lower:]' |
+    sed -e 's/[^a-z0-9]\+/-/g' -e 's/^-//' -e 's/-$//')"
+[ "$SLUG" = "steam-" ] && SLUG="steam-jeu"
+
+# Cache de glauncher, mêmes règles que gpad (`GLAUNCHER_CACHE` au banc, sinon
+# la clé `cache_dir` du `config.toml`, sinon le défaut de l'image).
+cache_glauncher() {
+    if [ -n "${GLAUNCHER_CACHE:-}" ]; then
+        printf '%s\n' "$GLAUNCHER_CACHE"
+        return
+    fi
+    local home="${HOME:-}" cfg valeur
+    cfg="${XDG_CONFIG_HOME:-$home/.config}/glauncher/config.toml"
+    if [ -f "$cfg" ]; then
+        valeur=$(sed -n 's/^[[:space:]]*cache_dir[[:space:]]*=[[:space:]]*//p' "$cfg" |
+            head -1 | sed 's/[[:space:]]*$//' | tr -d '"')
+        if [ -n "$valeur" ]; then
+            case "$valeur" in
+                "~/"*) printf '%s/%s\n' "$home" "${valeur#"~/"}" ;;
+                *) printf '%s\n' "$valeur" ;;
+            esac
+            return
+        fi
+    fi
+    printf '%s\n' "$home/.local/share/glauncher"
+}
+
+# Une partie déjà publiée et VIVANTE n'est jamais écrasée : gpad attribuerait
+# la fenêtre du jeu précédent au mauvais nom. Le lancement continue, sans
+# étiquette — Steam ne doit pas refuser de démarrer pour de la comptabilité.
+publier() {
+    local dir fichier tmp autre p vivant=0
+    dir=$(cache_glauncher)
+    mkdir -p "$dir" 2> /dev/null || return 1
+    fichier="$dir/running.txt"
+    if [ -f "$fichier" ]; then
+        autre=$(sed -n 's/^pids=//p' "$fichier" | tr ',' ' ')
+        for p in $autre; do
+            [ -d "/proc/$p" ] && vivant=1
+        done
+        if [ "$vivant" = 1 ]; then
+            echo "gablue-steam-run : une autre partie est publiée, pas d'étiquette" >&2
+            return 1
+        fi
+    fi
+    tmp="$fichier.part"
+    {
+        printf 'slug=%s\n' "$SLUG"
+        printf 'nom=%s\n' "$NOM"
+        printf 'pids=%s\n' "$$"
+        if [ -n "$LOGO" ] && [ -f "$LOGO" ]; then printf 'logo=%s\n' "$LOGO"; fi
+        if [ -n "$ICONE" ] && [ -f "$ICONE" ]; then printf 'icone=%s\n' "$ICONE"; fi
+    } > "$tmp" 2> /dev/null && mv -f "$tmp" "$fichier" 2> /dev/null || {
+        rm -f "$tmp" 2> /dev/null
+        return 1
+    }
+    RUNNING_FILE="$fichier"
+    return 0
+}
+
+# Retire le fichier seulement s'il porte encore NOS pids : deux jeux ne se
+# volent pas la publication.
+nettoyer() {
+    local fichier="${RUNNING_FILE:-}"
+    [ -n "$fichier" ] || return 0
+    [ -f "$fichier" ] || return 0
+    if grep -qxF "pids=$$" "$fichier" 2> /dev/null; then
+        rm -f "$fichier" 2> /dev/null
+    fi
+}
+trap nettoyer EXIT
+
+publier || true
+"$@"

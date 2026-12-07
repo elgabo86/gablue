@@ -44,6 +44,9 @@ chmod +x /usr/bin/wgp-thumbnailer
 chmod +x /usr/bin/ds2xbox
 chmod +x /usr/bin/gpad
 chmod +x /usr/bin/grec
+# Déclare un jeu Steam à la session gaming (running.txt de l'overlay) : les
+# options de lancement Steam l'appellent, rien ne l'installe ailleurs.
+chmod +x /usr/bin/gablue-steam-run
 # Enregistreur : drmModeGetFB2 (capture KMS) exige CAP_SYS_ADMIN sur un FB
 # qu'on n'a pas créé. Motif Sunshine : la file capability est posée sur CE
 # binaire seulement, et le drapeau n'est monté en EFFECTIVE que le temps de

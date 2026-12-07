@@ -1,6 +1,7 @@
 #!/usr/bin/bash
 # fermer-applis - ferme les applications du menu Applications :
-#   EmulationStation (ES-DE), YouTube (VacuumTube), Gablue TV (tvqt), Jellyfin.
+#   EmulationStation (ES-DE), Steam (Big Picture), YouTube (VacuumTube),
+#   Gablue TV (tvqt), Jellyfin.
 #
 # Distinct de killthemall : celui-ci vise les jeux Windows/Wine et les
 # émulateurs, et il ne touche pas à ces applis. « TOUT FERMER » du menu console
@@ -9,10 +10,13 @@
 # ES-DE est fermé **avec l'émulateur qu'il a lancé** (enfant du frontend) :
 # tuer le seul ES-DE l'orphelinait à systemd et le jeu continuait sans menu
 # pour y revenir. Enfants d'abord, TERM (l'émulateur peut sauvegarder), puis
-# KILL borné s'il reste vivant.
+# KILL borné s'il reste vivant. Même logique pour Steam : `flatpak kill`
+# emporte Big Picture **et le jeu Steam en cours** (enfant du client), ce qui
+# est voulu — un seul frontend vivant.
 #
 # Usage : fermer-applis [sauf]
-#   `sauf` = appli du menu à **épargner** (« GABLUE TV », « YOUTUBE », …).
+#   `sauf` = appli(s) du menu à **épargner** (« GABLUE TV », « YOUTUBE », …),
+#   une ou plusieurs séparées par des virgules (« GLAUNCHER,STEAM »).
 #   L'overlay s'en sert en session console : une seule app compagne à la fois,
 #   ouvrir la suivante ferme les autres sans tuer celle qu'on active.
 set -uo pipefail
@@ -21,8 +25,21 @@ ESDE=${ESDE:-$HOME/AppImages/esde.appimage}
 TVQT=${TVQT:-/usr/bin/tvqt}
 FLATPAK=${FLATPAK:-flatpak}
 
-# nom du menu Applications, normalisé (majuscules, sans espaces ni tirets)
+# noms du menu Applications, normalisés (majuscules, sans espaces ni tirets)
 sauf=$(printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]' | tr -d ' -')
+
+# L'appli est-elle épargnée ? Plusieurs jetons pour un même nom (alias), et
+# comparaison sur des jetons entiers : un « STEAM » épargné n'épargne pas autre
+# chose par sous-chaîne.
+epargne() {
+    local jeton
+    for jeton in "$@"; do
+        case ",$sauf," in
+            *",$jeton,"*) return 0 ;;
+        esac
+    done
+    return 1
+}
 
 # Motifs PRÉCIS : `pkill -f` matche aussi un shell qui se contente de citer le
 # nom du fichier (vécu : un test du script a tué son propre shell). Le point est
@@ -63,16 +80,9 @@ fermer_arbre() {
 }
 
 n=0
-case "$sauf" in
-    EMULATIONSTATION | ESDE | ESDEDE) esde_sauf=1 ;;
-    *) esde_sauf=0 ;;
-esac
-case "$sauf" in
-    GABLUETV | TVQT) tv_sauf=1 ;;
-    *) tv_sauf=0 ;;
-esac
 
-if [ "$esde_sauf" = 0 ] && pgrep -u "$USER" -f "$PAT_ESDE" > /dev/null 2>&1; then
+if ! epargne EMULATIONSTATION ESDE ESDEDE &&
+    pgrep -u "$USER" -f "$PAT_ESDE" > /dev/null 2>&1; then
     for p in $(pgrep -u "$USER" -f "$PAT_ESDE"); do
         fermer_arbre "$p"
     done
@@ -82,16 +92,24 @@ if [ "$esde_sauf" = 0 ] && pgrep -u "$USER" -f "$PAT_ESDE" > /dev/null 2>&1; the
     echo "ES-DE ferme (emulateur inclus)"
     n=$((n + 1))
 fi
-if [ "$tv_sauf" = 0 ] && pgrep -u "$USER" -f "$PAT_TV" > /dev/null 2>&1; then
+if ! epargne GABLUETV TVQT &&
+    pgrep -u "$USER" -f "$PAT_TV" > /dev/null 2>&1; then
     pkill -u "$USER" -f "$PAT_TV"
     echo "Gablue TV ferme"
     n=$((n + 1))
 fi
-for app in rocks.shy.VacuumTube org.jellyfin.JellyfinDesktop; do
-    case "$app:$sauf" in
-        rocks.shy.VacuumTube:YOUTUBE) continue ;;
-        org.jellyfin.JellyfinDesktop:JELLYFIN) continue ;;
+# Steam : `flatpak kill` emporte Big Picture et le jeu en cours (enfant du
+# client). Un seul frontend vivant — ouvrir ES-DE ferme Steam, et l'inverse.
+for app in com.valvesoftware.Steam rocks.shy.VacuumTube org.jellyfin.JellyfinDesktop; do
+    case "$app" in
+        com.valvesoftware.Steam) jeton=STEAM ;;
+        rocks.shy.VacuumTube) jeton=YOUTUBE ;;
+        org.jellyfin.JellyfinDesktop) jeton=JELLYFIN ;;
+        # nouvelle appli : son identifiant flatpak ne correspond à aucun jeton
+        # de `sauf`, donc elle est fermée (le défaut sûr)
+        *) jeton=$app ;;
     esac
+    epargne "$jeton" && continue
     if "$FLATPAK" ps 2>/dev/null | grep -q "$app"; then
         "$FLATPAK" kill "$app"
         echo "$app ferme"

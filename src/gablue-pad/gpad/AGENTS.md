@@ -288,6 +288,7 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
 |---|---|---|
 | `GLAUNCHER` | `glauncher` | `scripts/toggle-glauncher` → `/usr/bin/glauncher` (plein écran par défaut) |
 | `EMULATIONSTATION` | `esde`, `es-de`, `emulationstation` | `scripts/toggle-es` → `~/AppImages/esde.appimage` (plein écran par nature ; **lanceur de jeux**, masqué pendant une partie comme `GLAUNCHER`) |
+| `STEAM` | `steam` **à l'identique**, ou desktopFileName `com.valvesoftware.Steam` | `scripts/toggle-steam` → `flatpak run com.valvesoftware.Steam -bigpicture` (**lanceur de jeux**, masqué pendant une partie comme `GLAUNCHER`) |
 | `YOUTUBE` | `vacuumtube` | `scripts/toggle-yt` → `flatpak run … --fullscreen` |
 | `GABLUE TV` | `tvqt`, `gablue_tv`, `gablue-tv` | `scripts/toggle-tv` → `/usr/bin/tvqt --fullscreen` |
 | `JELLYFIN` | `jellyfin` | `scripts/toggle-jellyfin` → `flatpak run … --fullscreen` (ligne **ajoutée seulement si** `flatpak list --app` le contient) |
@@ -296,22 +297,42 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
   ferme jamais** (l'ancienne bascule la tuait — pénible en usage manette). Le
   panneau lit les fenêtres (`lire_fenetres`, même `lister.js` que la page
   Fenêtres, sans changer de page), cherche une fenêtre dont la class ou le
-  desktopFileName contient un motif de `motifs_appli`, puis active son UUID
+  desktopFileName contient un motif de `appli_correspond`, puis active son UUID
   (`activer_par_uuid`, le script KWin de la page Fenêtres). Statut `YOUTUBE:
-  ACTIVE`.
-- **Les lanceurs de jeux (`GLAUNCHER`, `EMULATIONSTATION`) disparaissent de la
-  liste tant qu'un jeu tourne** (`maj_applis`, relue à chaque passe du panneau
-  visible, `lire_jeux_actifs`). Ouvrir la bibliothèque **ou ES-DE** par-dessus
-  un jeu plein écran laissait un écran noir et interrompait la partie (signalé
-  le 29/11/2026) : ES-DE est un lanceur, pas une appli compagne. L'appui est en
-  plus refusé si la ligne était encore affichée le temps d'une passe
-  (`GLAUNCHER: JEU EN COURS`, `EMULATIONSTATION: JEU EN COURS`).
+  ACTIVE`. **Steam échappe à la sous-chaîne** : sa class est comparée à
+  l'identique (`steam`), sinon `steam_app_<appid>` — la class d'un jeu Steam —
+  ferait activer le jeu au lieu de Big Picture.
+- **Les lanceurs de jeux (`GLAUNCHER`, `EMULATIONSTATION`, `STEAM`)
+  disparaissent de la liste tant qu'un jeu tourne** (`maj_applis`, relue à
+  chaque passe du panneau visible, `lire_jeux_actifs`). Ouvrir la bibliothèque,
+  ES-DE **ou Steam** par-dessus un jeu plein écran laissait un écran noir et
+  interrompait la partie (signalé le 29/11/2026) : ce sont des lanceurs, pas des
+  applis compagnes. L'appui est en plus refusé si la ligne était encore
+  affichée le temps d'une passe (`GLAUNCHER: JEU EN COURS`,
+  `EMULATIONSTATION: JEU EN COURS`, `STEAM: JEU EN COURS`). Un jeu Steam n'est
+  vu par cette règle que s'il est **déclaré** (`gablue-steam-run` écrit le même
+  `running.txt`) ; sinon c'est la confirmation ci-dessous qui protège.
+- **Un seul frontend vivant** (07/12/2026) : ouvrir `STEAM` ferme ES-DE et
+  l'inverse — `frontend_remplace` le dit, `fermer-applis` l'applique en
+  épargnant la cible. La **bibliothèque** n'en ferme aucun : `fermer-applis`
+  reçoit `GLAUNCHER,STEAM` (liste de `sauf` séparée par des virgules), sinon
+  `BASCULER SUR GLAUNCHER` tuerait Big Picture et le jeu Steam en cours.
+  **Si le frontend qui va être fermé a un jeu à l'écran**, la ligne s'arme
+  (« STEAM A UN JEU — A POUR FERMER ET LANCER … ») : ni Steam ni ES-DE ne
+  publient de `running.txt` propres, la seule preuve est une **fenêtre dont le
+  PID descend de celle du frontend** (`frontend_joue`), et le second appui
+  consomme comme les sorties de session. Sans fenêtre descendante, la
+  permutation reste immédiate (pas de confirmation sur le geste courant).
 - **Une seule application compagne à la fois en session console** : avant
   d'activer ou de lancer une appli, `fermer-applis <nom>` ferme les autres
-  (ES-DE, VacuumTube, Gablue TV, Jellyfin) en **épargnant** celle qu'on ouvre
-  (argument `sauf` du script). Plusieurs apps pouvaient tourner ensemble en mode
-  jeu (signalé le 29/11/2026). Au bureau, rien n'est fermé : plusieurs apps y
-  sont normales. **ES-DE part avec son émulateur** : `fermer-applis` tue
+  (ES-DE, **Steam**, VacuumTube, Gablue TV, Jellyfin) en **épargnant** celle
+  qu'on ouvre (argument `sauf` du script, qui accepte une **liste** séparée par
+  des virgules : la bibliothèque épargne `GLAUNCHER,STEAM`). Fermer Steam
+  emporte Big Picture **et son jeu en cours** (`flatpak kill`) : c'est ce qui
+  rend la permutation des frontends vraie, et c'est pour ça que la
+  bibliothèque, elle, l'épargne. Plusieurs apps pouvaient tourner ensemble en
+  mode jeu (signalé le 29/11/2026). Au bureau, rien n'est fermé : plusieurs apps
+  y sont normales. **ES-DE part avec son émulateur** : `fermer-applis` tue
   l'**arbre** de processus (le runtime AppImage ne pousse que `es-de` et
   `squashfuse` ; l'émulateur est un enfant de `es-de`), enfants d'abord, TERM
   puis KILL borné à 1 s, et démonte le squashfuse. Tuer le seul runtime

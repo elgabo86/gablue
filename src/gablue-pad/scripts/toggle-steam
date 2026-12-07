@@ -1,0 +1,34 @@
+#!/usr/bin/bash
+# toggle-steam - ouvre Steam en mode Big Picture (client flatpak).
+#
+# Même contrat que toggle-es / toggle-glauncher : le menu Applications ACTIVE
+# une appli ouverte, il ne la tue jamais. La fermeture passe par
+# `fermer-applis` (un seul frontend à la fois) ou « TOUT FERMER ».
+#
+# `-bigpicture` est passé au client : c'est le Gamepad UI, plein écran, dans
+# KWin. Pas de session gamescope (décidé le 06/12/2026 : aucun gain de fps,
+# latence gagnée marginale, et on perdrait l'overlay, la bascule et le bureau) ;
+# gamescope reste un choix PAR JEU, via les options de lancement Steam.
+set -uo pipefail
+
+APP=${STEAM_APP:-com.valvesoftware.Steam}
+
+# Steam tourne déjà ? `flatpak ps` lit l'état réel côté hôte ; `pgrep -x steam`
+# est le repli quand `flatpak ps` manque ou ne voit pas l'instance. Jamais
+# `pgrep -f steam` : les jeux Steam portent `steam_app_<appid>`.
+deja() {
+    if command -v flatpak > /dev/null 2>&1 &&
+        flatpak ps --columns=application 2> /dev/null | grep -qx "$APP"; then
+        return 0
+    fi
+    pgrep -u "$USER" -x steam > /dev/null 2>&1
+}
+
+if deja; then
+    echo "Steam deja ouverte"
+else
+    # setsid et trois flux redirigés : Steam survit au script (règle du dépôt
+    # pour tout processus longue durée).
+    setsid flatpak run "$APP" -bigpicture < /dev/null > /dev/null 2>&1 &
+    echo "Steam lancee"
+fi
