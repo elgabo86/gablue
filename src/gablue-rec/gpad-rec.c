@@ -1187,32 +1187,24 @@ static void config_res_source(struct etat *e)
     }
 }
 
-/* Barème : débit de base à 1080p60 en H.264 (le cas de référence), puis
- * mise à l'échelle par pixels et par fps. Le HEVC prend 28 % de moins. */
-static void debit_du_niveau(struct etat *e, int64_t *vbr, int64_t *maxr, int *qp)
+/* QP par niveau, en qualité CONSTANTE (CQP) : les quatre premiers crans sont
+ * exactement les presets de gpu-screen-recorder sur VAAPI (35/30/25/22, lus
+ * dans son source `recorder/video_codec.c`), le cinquième pousse un cran plus
+ * loin (20).
+ *
+ * Pourquoi CQP et plus de VBR : sur AMD/VCN, un VBR à budget par image donnait
+ * un QP qui ne descendait jamais vraiment (mesuré QP 30 sur tous les clips
+ * « haute »), d'où du flou et des blocs dans les dégradés ; en plus le budget
+ * était divisé par la cadence DÉCLARÉE (165 fps) alors que le jeu n'émet que
+ * ~107 images/s, donc le débit réel restait ~2/3 de la cible. gsr ne plafonne
+ * pas non plus : la qualité est fixée à l'image, la taille suit le contenu.
+ * Conséquence assumée : plus de « cran poids léger » — les tailles varient. */
+static int qp_du_niveau(int qualite)
 {
-    static const int64_t base[6][2] = {
-        {0, 0}, {3000000, 5000000}, {6000000, 10000000},
-        {10000000, 16000000}, {16000000, 26000000}, {0, 0},
-    };
-    int q = e->cfg.qualite;
-    *vbr = base[q][0];
-    *maxr = base[q][1];
-    *qp = 20;
-    if (!*vbr) return;                       /* niveau 5 : CQP */
-    /* La taille qui compte est celle de l'ENCODEUR (après le scale_vaapi) :
-     * c'est la seule qui ne peut pas être périmée après un reload. */
-    int w = e->enc ? e->enc->width : 0, h = e->enc ? e->enc->height : 0;
-    if (w <= 0 || h <= 0) { w = e->cfg.res_w; h = e->cfg.res_h; }
-    double px = (double)w * h / (1920.0 * 1080.0);
-    double fr = e->fps_enc / 60.0;
-    if (fr < 0.5) fr = 0.5;
-    double k = px * fr;
-    if (strcmp(e->cfg.codec, "h264")) k *= 0.72;   /* HEVC */
-    *vbr = (int64_t)(*vbr * k);
-    *maxr = (int64_t)(*maxr * k);
-    if (*vbr < 2000000) *vbr = 2000000;
-    if (*maxr < *vbr) *maxr = *vbr * 3 / 2;
+    static const int qp[6] = { 0, 35, 30, 25, 22, 20 };
+    if (qualite < 1) qualite = 1;
+    if (qualite > 5) qualite = 5;
+    return qp[qualite];
 }
 
 static int graphe_ouvre(struct etat *e)
@@ -1276,26 +1268,16 @@ static int encodeur_ouvre(struct etat *e, AVFrame *vf)
     else
         e->enc->profile = e->cfg.dix_bits ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_HEVC_MAIN;
 
-    int64_t vbr, maxr;
-    int qp;
-    debit_du_niveau(e, &vbr, &maxr, &qp);
-    if (vbr) {
-        av_opt_set(e->enc->priv_data, "rc_mode", "VBR", 0);
-        e->enc->bit_rate = vbr;
-        e->enc->rc_max_rate = maxr;
-        e->enc->rc_buffer_size = (int)maxr * 2;
-    } else {
-        av_opt_set(e->enc->priv_data, "rc_mode", "CQP", 0);
-        av_opt_set_int(e->enc->priv_data, "qp", qp, 0);
-    }
+    int qp = qp_du_niveau(e->cfg.qualite);
+    av_opt_set(e->enc->priv_data, "rc_mode", "CQP", 0);
+    av_opt_set_int(e->enc->priv_data, "qp", qp, 0);
     /* un I-frame forcé doit être un vrai IDR, sinon le mp4 démarré en cours
      * de route référence des images absentes */
     av_opt_set(e->enc->priv_data, "forced_idr", "1", 0);
     if (avcodec_open2(e->enc, c, NULL) < 0) { erreur(e, "avcodec_open2 %s_vaapi", e->cfg.codec); return -1; }
     e->enc_ouvert = 1;
-    logx("encodeur: %s_vaapi %dx%d %s %s%s%" PRId64 " Mbit/s", e->cfg.codec, e->enc->width, e->enc->height,
-         vbr ? "VBR" : "CQP", e->cfg.dix_bits ? "10 bits " : "8 bits ", vbr ? "cible " : "",
-         vbr ? vbr / 1000000 : 0);
+    logx("encodeur: %s_vaapi %dx%d CQP qp=%d %s", e->cfg.codec, e->enc->width, e->enc->height,
+         qp, e->cfg.dix_bits ? "10 bits" : "8 bits");
     return 0;
 }
 

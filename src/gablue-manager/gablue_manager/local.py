@@ -3752,8 +3752,11 @@ def write_recorder_conf(text: str, values: dict[str, str]) -> str:
 
 
 #: Débit de base en Mbit/s à 1080p60 en H.264, par niveau de qualité
-#: (table du démon : `debit_du_niveau`). Le niveau 5 est en CQP : variable.
-RECORDER_BITRATE: dict[str, float] = {"1": 3.0, "2": 6.0, "3": 10.0, "4": 16.0, "5": 14.5}
+#: (table du démon : `qp_du_niveau` — CQP 35/30/25/22/20, les quatre premiers
+#: crans étant les presets de gpu-screen-recorder). Le CQP n'a aucun plafond :
+#: ces valeurs sont un ordre de grandeur mesuré (testsrc2 1440p60), pas une
+#: cible — la taille suit le contenu.
+RECORDER_BITRATE: dict[str, float] = {"1": 3.0, "2": 6.8, "3": 13.8, "4": 18.5, "5": 21.1}
 
 
 def _screen_mode() -> tuple[int, int] | None:
@@ -3780,14 +3783,14 @@ def recorder_estimate(values: dict[str, str]) -> tuple[float, float]:
     """`(Go par heure, Mo pour 30 s)` estimés pour ces réglages.
 
     Même modèle que `gpad-rec` : base 1080p60 H.264, mise à l'échelle par
-    pixels et par fps, HEVC 28 % plus léger. Le mode `flips` (sans plafond)
-    dépend du jeu : on l'estime à 90 fps, la mesure faite sur cette machine.
+    pixels et par fps, HEVC 28 % plus léger. L'encodeur est en **qualité
+    constante** (CQP, comme gpu-screen-recorder) : ce chiffre est un ordre de
+    grandeur sur du contenu détaillé, pas une cible — une scène calme pèse
+    bien moins, du grain ou des particules bien plus. Le mode `flips` dépend
+    du jeu : on l'estime à 90 fps, la mesure faite sur cette machine.
     """
     qualite = str(values.get("qualite", "3"))
-    mbit = RECORDER_BITRATE.get(qualite, 10.0)
-    # le VBR tient ~82 % de sa cible (mesuré 8,1 Mbit/s pour une cible de 10)
-    if qualite != "5":
-        mbit *= 0.82
+    mbit = RECORDER_BITRATE.get(qualite, 13.8)
     if values.get("codec") == "h265":
         mbit *= 0.72
     reso = str(values.get("resolution", "source"))

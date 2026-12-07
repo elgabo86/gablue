@@ -142,9 +142,11 @@ HUD y perd ; garder le natif ne coûte que du disque. `720p`, `1080p` et `1440p`
 restent des crans explicites pour qui veut un fichier léger, ou un envoi qui
 passe sous les 10 Mo de Discord gratuit.
 
-Conséquence assumée : à 1440p natif, 30 s pèsent **~55 Mo** (6,4 Go/h en q3 à
-60 fps) au lieu de ~31 Mo en 1080p. Le poids est le seul prix — la
-compatibilité ne dépend que du codec.
+Conséquence assumée : en qualité constante (niveau 3 = QP 25), à 1440p natif et
+`fps=flips`, 30 s pèsent **~190 Mo** (≈ 22 Go/h) sur une scène chargée, contre
+~50 Mo en 1080p à 60 fps. Le poids est le seul prix — la compatibilité ne dépend
+que du codec. Qui veut l'ordre de grandeur de gpu-screen-recorder doit garder
+son `fps` à 60 : le QP est identique, il y a simplement ~2,75× moins d'images.
 
 **Un seul geste pour sauver un replay** — Home+haut quand le buffer tourne
 (sinon il le démarre), ou la ligne `SAUVER REPLAY` du panneau, présente
@@ -187,15 +189,17 @@ démarre le replay, sa disparition l'arrête. Un `replay.stop` manuel coupe
 l'automatisme pour la session en cours (`auto_lance`) : un replay arrêté pendant
 la partie ne redémarre pas tout seul.
 
-Les débits, eux, restent ce qu'ils sont — c'est juste une information :
+L'encodeur n'a **plus de plafond de débit** (CQP, comme gpu-screen-recorder) :
+pour viser un poids, on joue sur la résolution, le cran et la durée, pas sur un
+débit nominal. Ordres de grandeur pour un envoi :
 
-| Destination | Cible | 30 s pèsent |
+| Destination | Réglage réaliste | 30 s pèsent |
 |---|---|---|
-| Discord sans Nitro | ≤ 10 Mo → 2,5 Mbit/s (ou couper à 15 s) | ~9 Mo |
-| Discord Nitro | 8-12 Mbit/s | 30-45 Mo |
-| WhatsApp | 720p, ~4 Mbit/s (re-encodé côté serveur) | ~15 Mo |
+| Discord sans Nitro | cran 1, 1080p, 60 fps (ou couper à 15 s) | ~11 Mo |
+| Discord Nitro | cran 2-3, 1080p, 60 fps | ~25-52 Mo |
+| WhatsApp | 720p, cran 1 (re-encodé côté serveur) | ~6 Mo |
 | Telegram (document) | aucune limite pratique | — |
-| YouTube (lien privé) | 12-16 Mbit/s, 1440p accepté (meilleure source pour son VP9/AV1) | ~50 Mo |
+| YouTube (lien privé) | cran 3-4, 1440p (meilleure source pour son VP9/AV1) | ~90-130 Mo |
 
 - Coût mesuré d'une conversion vers le partage sur cette machine (VAAPI,
   1440p HEVC → 1080p H.264, `+faststart`) : **0,73 s pour 5,9 s de clip**, soit
@@ -213,8 +217,10 @@ Les débits, eux, restent ce qu'ils sont — c'est juste une information :
   propre (vidange encodeur + `av_write_trailer`). Le `SIGINT` sur un `flatpak
   run` ne finalisait rien — c'est le bug qu'on supprime.
 - **Le buffer de replay vit en RAM** (`/dev/shm` ou memfd), jamais dans `/tmp`
-  sur disque ni dans `$HOME` : 30 s à 25 Mbit/s ≈ 95 Mo, et rien ne doit toucher
-  le disque tant que le joueur ne demande pas la sauvegarde.
+  sur disque ni dans `$HOME` : en CQP, 30 s à 1440p pèsent **~190 Mo** au
+  niveau 3 (~50 Mbit/s) et jusqu'à ~375 Mo au niveau 5 (~100 Mbit/s) sur une
+  scène chargée — rien ne doit toucher le disque tant que le joueur ne demande
+  pas la sauvegarde.
 - **Un seul écrivain par fichier** : sauvegarde en `.part` + `rename` atomique,
   sinon une sauvegarde interrompue laisse un mp4 tronqué à la place du nom final.
 - **`AR30` → `XR30`** : ne pas « corriger » ce mapping, c'est ce qui rend la
@@ -417,17 +423,12 @@ l'overlay le dise. `reload` et SIGHUP forcent la même relecture.
 - **Un `reload` ne doit pas perdre la résolution de l'écran** : `resolution=source`
   laisse 0x0 dans la config, et la taille réelle n'était posée qu'au démarrage.
   Après la première relecture de `recorder.conf` (le moindre réglage écrit par
-  `gpad`/Gablue Manager), le barème calculait `0 × écran` et tombait sur le
-  **plancher de 2 Mbit/s** : 1920x1080@144 encodé dix fois trop léger, replay
-  sauvegardé à **0,86 Mbit/s** (constaté sur gen1 le 29/11/2026, journal :
-  `cible 2 Mbit/s` à chaque ouverture suivant un `config relue (reload)`).
-  `config_res_source` repose la taille de la capture après chaque reload **et**
-  après une réouverture de capture ; le barème lit en plus la taille de
-  **l'encodeur** (celle d'après `scale_vaapi`), qui ne peut pas être périmée.
-  Banc sur gen1 (1920x1080@144, qualite 3, cible attendue 24 Mbit/s) : image non
-  corrigée **24 → 2 Mbit/s** après un `reload`, binaire corrigé **24 → 24** ;
-  fichier réel 20,5 Mbit/s (enregistrement) et 19,0 (replay remuxé) là où le
-  replay de la veille pesait 0,86 Mbit/s.
+  `gpad`/Gablue Manager), `scale_vaapi` recevait `0x0` : graphe refusé, capture
+  perdue. `config_res_source` repose la taille de la capture après chaque reload
+  **et** après une réouverture de capture. Le même trou, du temps du barème VBR,
+  encodait dix fois trop léger (replay à 0,86 Mbit/s, « cible 2 Mbit/s » dans le
+  journal, constaté sur gen1 le 29/11/2026) : ce symptôme-là a disparu avec le
+  CQP, l'invariant sur la taille reste.
 
 Les variables d'environnement (`RECORD_DIR`, `RECORD_RES`, `RECORD_FPS`,
 `RECORD_AUDIO`, `REPLAY_SEC`) restent prioritaires pour le banc.
@@ -435,63 +436,58 @@ Les variables d'environnement (`RECORD_DIR`, `RECORD_RES`, `RECORD_FPS`,
 | Clé | Défaut | Effet |
 |---|---|---|
 | `codec` | `h264` | `h264` (High, compatible partout) ou `h265` (HEVC Main) |
-| `qualite` | `3` | 1-5, voir table ci-dessous |
+| `qualite` | `3` | 1-5 = QP 35/30/25/22/20 (qualité constante, presets de gpu-screen-recorder, voir table ci-dessous) |
 | `fps` | `flips` | `flips` = AUTO, une frame par changement de scanout (défaut) ; `60`, `120`, `144`… = cadence fixe bornée |
 | `replay_sec` | `30` | profondeur du buffer |
 | `curseur` | `masque` | `masque` ou `affiche` (mélangé dans la surface, cf. plus haut) |
 | `dix_bits` | `0` | `1` = HEVC Main10 (P010), inutile en H.264 |
-| `resolution` | `source` | `source` (natif, barème sur la taille réelle), ou une taille en `LxH` : `1280x720`, `1920x1080`, `2560x1440` |
+| `resolution` | `source` | `source` (natif), ou une taille en `LxH` : `1280x720`, `1920x1080`, `2560x1440` — seul levier de poids avec le cran et les fps |
 | `audio` | `default_output` | `default_output` ou `none` |
 | `auto_replay` | `0` | `1` = replay automatique dès qu'un `.lgp`/`.wgp` tourne |
 | `quitter_apres` | `600` | secondes de repos avant que le démon **sorte** (0 = jamais) — voir « Démon au repos » |
 | `dossier` | `~/Vidéos/Captures` | sortie des fichiers ; **vide = défaut** (un outil qui « remet par défaut » retire juste la valeur) |
 
-Niveaux de qualité — base **1080p60 en H.264** (le cas par défaut), puis
-`× pixels/1080p × fps/60`, le HEVC retirant 28 % :
+Niveaux de qualité — **qualité constante (CQP)**, le modèle de
+gpu-screen-recorder sur AMD/VAAPI : les quatre premiers crans reprennent
+**exactement** ses presets (`medium` 35, `high` 30, `very_high` 25, `ultra` 22,
+lus dans son source `recorder/video_codec.c`), le cinquième pousse à QP 20. La
+même échelle vaut en H.264 et en HEVC, comme chez lui. Aucun plafond de débit :
+la taille suit le contenu (gpu-screen-recorder ne plafonne pas non plus).
 
-| Niveau | Nom | VBR | maxrate | 30 s en 1080p60 H.264 |
+| Niveau | Nom | QP | base mesurée 1080p60 H.264 | 30 s en 1080p60 |
 |---|---|---|---|---|
-| 1 | Économique | 3 Mbit/s | 5 | ~9 Mo (passe en Discord gratuit) |
-| 2 | Normal | 6 Mbit/s | 10 | ~18 Mo |
-| 3 | Haute (défaut) | 10 Mbit/s | 16 | **29 Mo mesurés** (8,1 Mbit/s) |
-| 4 | Très haute | 16 Mbit/s | 26 | ~48 Mo |
-| 5 | Maximale | CQP 20 (qualité constante, aucun plafond) | — | variable |
+| 1 | Économique | 35 | ~3 Mbit/s | ~11 Mo |
+| 2 | Normale | 30 | ~6,8 Mbit/s | ~25 Mo |
+| 3 | Haute (défaut) | 25 (= `very_high`, le défaut de gsr) | ~14 Mbit/s | ~52 Mo |
+| 4 | Très haute | 22 (= `ultra`) | ~18,5 Mbit/s | ~69 Mo |
+| 5 | Maximale | 20 | ~21 Mbit/s | ~79 Mo |
 
-Mesuré en H.264 **1080p**, niveau 3, 30 s de motif très détaillé en mouvement :
-**29,1 Mo, 8,1 Mbit/s, 53 img/s réelles → 3,4 Go/h** (au même niveau en `source`
-1440p : ~1,78× le débit, ~55 Mo / 6,4 Go/h). Le même clip
-en `fps=flips` (89,8 img/s réelles, écran 165 Hz) : **47,9 Mo → 5,6 Go/h** —
-c'est le prix du mode sans plafond.
+La colonne « base » est un **ordre de grandeur** (mesuré sur `testsrc2` 1440p60,
+converti en bits/pixel), pas une cible : en CQP, c'est le contenu qui décide.
+Mesuré ici :
 
+- `testsrc2` 1440p60 : QP 35 → 5,3 Mbit/s, QP 30 → 12,1, QP 25 → 24,5,
+  QP 22 → 33,0, QP 20 → 37,6.
+- Zelda OoT (Ship of Harkinian, décor chargé) 1440p à ~107 img/s réelles :
+  QP 30 → 31,5 Mbit/s, QP 23 → 36, QP 20 → **99,6 Mbit/s** (≈ 45 Go/h). Une
+  scène calme pèse dix fois moins ; du grain ou des particules peuvent monter
+  bien au-dessus.
 
-**En VFR, le débit suit la cadence DÉCLARÉE à l'encodeur.** Le contrôle de débit
-calcule un budget *par image* : si on déclare 60 fps en émettant 120-165 flips,
-le débit réel double (mesuré : 12,4 Mbit/s pour une cible à 10). D'où le défaut
-`fps=60`, et en mode `flips` la cadence déclarée est le rafraîchissement réel de
-l'écran, lu dans le mode DRM.
+**Pourquoi plus de VBR** (07/12/2026) : le barème VBR donnait au contrôle de
+débit un budget *par image* dérivé de la cadence DÉCLARÉE. En `fps=flips` on
+déclare le rafraîchissement (165 Hz) alors qu'un jeu n'émet que ~107 images/s :
+le débit réel plafonnait à ~2/3 de la cible (31 Mbit/s pour 48 visés) et le QP
+ne descendait jamais vraiment — **QP 30 constant** sur tous les clips, donc du
+flou et des blocs dans les dégradés (ciel, nuages). Un VBR qui monte à 40 Mbit/s
+descend bien à QP 24 (mesuré), mais on ne l'atteignait jamais. En CQP, la
+cadence déclarée ne touche plus la qualité : elle ne fixe que la cadence
+d'émission et le GOP.
 
-
-**La taille du fichier suit le débit, pas la résolution.** Réduire `resolution`
-ne réduit le volume *que* parce que le barème est multiplié par
-`pixels/1440p` (et `fps/60`) — un VBR à débit constant produirait le même
-fichier en 1080p qu'en 1440p, avec juste moins de détail. Le downscale lui-même
-est gratuit (VPP côté GPU), mais il est **bilinéaire** (Mesa n'expose pas de
-lanczos) : le texte fin du HUD y perd.
-
-Mesuré le 20/11/2026 sur du contenu en mouvement (fenêtre 1600x900 rejouée en
-boucle, 3 s par prise) :
-
-| Réglage | Taille mesurée | Débit | Ordre de grandeur (1 h) |
-|---|---|---|---|
-| q3 VBR, 1440p | 12,24 Mo | 34,3 Mbit/s (rafale, se stabilise vers 26) | ≈ 11,7 Go |
-| q5 CQP 20, 1440p | 8,95 Mo | 25,1 Mbit/s | ≈ 11 Go (sans plafond) |
-| q3 VBR, 1080p | 7,79 Mo | 21,9 Mbit/s | ≈ 6,6 Go |
-| q5 CQP 20, 1080p | 5,15 Mo | 14,5 Mbit/s | ≈ 6,5 Go |
-
-Le CQP (niveau 5) sort parfois **plus petit** que le VBR à qualité égale, mais il
-n'a **aucun plafond** : sur du grain, des particules ou une scène très détaillée
-il peut monter à plusieurs centaines de Mbit/s. C'est pour ça qu'il n'est pas le
-défaut, malgré sa qualité.
+**La taille suit le contenu et la résolution.** À QP égal, réduire `resolution`
+réduit le volume proportionnellement aux pixels : c'est le seul levier de poids
+qui reste. Le downscale est gratuit (VPP côté GPU) mais **bilinéaire** (Mesa
+n'expose pas de lanczos) : le texte fin du HUD y perd. Pour un envoi léger :
+cran 1 en 1080p60 (~11 Mo/30 s) plutôt que 1440p en `flips`.
 
 ## Démon au repos : il sort seul
 

@@ -30,7 +30,7 @@ l'accueil ; chaque ligne de réglage se manipule **au gauche/droite**, appliqué
 | `AFFICHAGE` / `MANGOHUD` | 3 positions, `MASQUE` **à gauche** → `PAR DEFAUT` → `HORIZONTAL` | `mangohud.sh set-vue` — **même source que le dialogue « MangoHud… » de Gablue Manager** (`~/.config/MangoHud/MangoHud.conf`), voir plus bas |
 | `AFFICHAGE` / `FPS` | 7 positions, `30` → `48` → `60` → `90` → `120` → `165` → `INF` | `mangohud.sh set-fps` ; une limite **hors crans** (MangoJuice, dialogue « MangoHud… » de Gablue Manager) est affichée **telle quelle** et le curseur se pose sur le cran le plus proche — le premier gauche/droite repart de la vraie valeur (`refresh_mangohud` → `fps_reel`) |
 | `AFFICHAGE` / `VRR` | **interrupteur** (A) | VRR **automatique** (Adaptive Sync de KWin) sur toutes les sorties capables ↔ désactivé : `vrr.sh toggle` → `kscreen-doctor output.<nom>.vrrpolicy.automatic\|never` |
-| `CAPTURE` / `QUALITE` | 5 positions, 1..5 (**3**) | `qualite` dans `recorder.conf` (barème des débits : `../../gablue-rec/AGENTS.md`) |
+| `CAPTURE` / `QUALITE` | 5 positions, 1..5 (**3**) | `qualite` dans `recorder.conf` (QP par niveau, qualité constante : `../../gablue-rec/AGENTS.md`) |
 | `CAPTURE` / `CODEC` | 2 positions, **`H.264`** → `H.265` | `codec` ; H.264 par défaut **pour que le fichier s'ouvre partout** |
 | `CAPTURE` / `RESOLUTION` | 4 positions, `720P` → `1080P` → `1440P` → **`SOURCE`** | `resolution` (`1280x720`, `1920x1080`, `2560x1440`, `source`) ; `SOURCE` par défaut (natif), les tailles fixes servent au partage léger |
 | `CAPTURE` / `FPS REC` | 4 positions, **`60`** → `120` → `144` → `FLIPS` | `fps` (plafond d'émission ; `flips` = taux réel des flips) |
