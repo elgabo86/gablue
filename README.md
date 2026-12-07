@@ -27,7 +27,7 @@ Images and the system are continuously updated, following the latest Fedora rele
 
 | Component | Version |
 |---|---|
-| Last build | 2026-12-06 |
+| Last build | 2026-12-07 |
 | Fedora | 45 |
 | Kernel (OGC) | 7.3.6 (rev 4.1) |
 | Mesa (Terra) | 26.3.1 |
