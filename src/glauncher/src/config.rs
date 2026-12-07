@@ -442,6 +442,9 @@ pub fn expand(path: &str) -> PathBuf {
 pub struct Options {
     pub config: Option<PathBuf>,
     pub windowed: bool,
+    /// Plein écran **demandé explicitement**, même hors session console :
+    /// l'overlay manette ouvre ainsi la bibliothèque plein écran au bureau.
+    pub fullscreen: bool,
     pub dirs: Vec<PathBuf>,
     pub columns: Option<usize>,
     pub cell_size: Option<u32>,
@@ -480,6 +483,7 @@ Usage : glauncher [options]
   --columns <n>        nombre de colonnes de la grille
   --cell <pixels>      largeur d'une vignette
   --windowed           fenêtre au lieu du plein écran
+  --fullscreen         plein écran même hors session console (overlay manette)
   --simulate [secondes]
                        lance un faux jeu (sleep) pour tester l'écran noir
   --play <n>           lance le jeu n° n (1 = premier) dès le démarrage
@@ -547,6 +551,7 @@ impl Options {
                     index += 1;
                 }
                 "--windowed" => opts.windowed = true,
+                "--fullscreen" => opts.fullscreen = true,
                 "--simulate" => {
                     // argument optionnel : on ne consomme le suivant que si c'est un nombre
                     let mut seconds = 5;
@@ -843,6 +848,18 @@ mod tests {
 
     fn dirs(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// `--fullscreen` est la demande inverse de `--windowed` : l'overlay
+    /// manette ouvre la bibliothèque plein écran même depuis le bureau.
+    #[test]
+    fn options_de_plein_ecran() {
+        let opts = Options::parse(vec!["--fullscreen".into()]).unwrap();
+        assert!(opts.fullscreen, "demande explicite");
+        assert!(!opts.windowed);
+        let opts = Options::parse(vec!["--windowed".into()]).unwrap();
+        assert!(opts.windowed);
+        assert!(!opts.fullscreen);
     }
 
     #[test]

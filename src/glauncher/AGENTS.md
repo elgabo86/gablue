@@ -32,15 +32,19 @@ système au-delà de `unsquashfs` (icône dans un `.wgp`), `qdbus6`/`qdbus` (ple
   sans barre de titre (20/11). En plein écran KWin n'en dessine pas, donc le
   drapeau fixe convient aux deux modes ; `Message::ToggleFullscreen` ne fait
   que changer de `window::Mode`.
-- **Plein écran = session console seulement** : `main.rs` ouvre la fenêtre avec
-  `fullscreen: config.fullscreen && mode.is_console()`, et `App::fullscreen` est
-  initialisé sur la fenêtre RÉELLE (sinon le premier `F11` ne ferait rien). Sur
-  le bureau, le launcher s'ouvre en **fenêtre** (1280×720, décorée) : plein
-  écran, il passait devant la barre des tâches et l'utilisateur ne pouvait plus
-  rejoindre ses autres fenêtres (constaté 29/11/2026, « basculer sur les autres
-  fenêtres »). `--windowed` et `F11` restent les leviers explicites. Vérifié
-  sous un `kwin_wayland --virtual` (aucune fenêtre chez l'utilisateur) :
-  `fullScreen=false` en mode desktop, `true` en mode console.
+- **Plein écran = session console, ou demande explicite** : `main.rs` ouvre la
+  fenêtre avec `plein_ecran(options.fullscreen, config.fullscreen,
+  session.is_console())`, et `App::fullscreen` est initialisé sur la fenêtre
+  RÉELLE (sinon le premier `F11` ne ferait rien). Sur le bureau, sans demande,
+  le launcher s'ouvre en **fenêtre** (1280×720, décorée) : plein écran, il
+  passait devant la barre des tâches et l'utilisateur ne pouvait plus rejoindre
+  ses autres fenêtres (constaté 29/11/2026, « basculer sur les autres
+  fenêtres »). `--fullscreen` est la demande inverse — c'est ce que passe
+  `toggle-glauncher`, donc l'entrée de l'**overlay manette** ouvre la
+  bibliothèque plein écran même au bureau ; `--windowed` et `F11` restent les
+  autres leviers. Vérifié sous un `kwin_wayland --virtual` (aucune fenêtre chez
+  l'utilisateur) : `fullScreen=false` en mode desktop sans drapeau, `true` en
+  mode console.
 - Réglages : le launcher lit `~/.config/glauncher/config.toml` et ne l'écrit
   **le launcher, lui, n'écrit QUE trois clés** — `game_dirs`, `music` et
   `music_volume` —, chacune en préservant commentaires, ordre et clés inconnues

@@ -10,8 +10,10 @@ GLAUNCHER=${GLAUNCHER:-/usr/bin/glauncher}
 if pgrep -u "$USER" -x glauncher > /dev/null 2>&1; then
     echo "glauncher deja lance"
 else
-    # plein écran par défaut (config.toml) ; le jeu lancé est mis en plein
-    # écran par KWin depuis le launcher lui-même
-    "$GLAUNCHER" > /dev/null 2>&1 &
+    # `--fullscreen` : la bibliothèque s'ouvre en PLEIN ÉCRAN même depuis le
+    # bureau Plasma (sans le drapeau, le launcher y ouvre une fenêtre — plein
+    # écran, il enfermerait l'utilisateur, 29/11/2026). F11 rend la fenêtre.
+    # Le jeu lancé est mis en plein écran par KWin depuis le launcher lui-même.
+    "$GLAUNCHER" --fullscreen > /dev/null 2>&1 &
     echo "glauncher lance"
 fi

@@ -286,7 +286,7 @@ reconnaissent à leur chevron, et toutes les lignes ont la même hauteur.
 
 | Ligne | Fenêtre reconnue (class/desktop) | Lancement (si absente) |
 |---|---|---|
-| `GLAUNCHER` | `glauncher` | `scripts/toggle-glauncher` → `/usr/bin/glauncher` (plein écran par défaut) |
+| `GLAUNCHER` | `glauncher` | `scripts/toggle-glauncher` → `/usr/bin/glauncher --fullscreen` (plein écran **même depuis le bureau** ; sans le drapeau le launcher y ouvre une fenêtre) |
 | `EMULATIONSTATION` | `esde`, `es-de`, `emulationstation` | `scripts/toggle-es` → `~/AppImages/esde.appimage` (plein écran par nature ; **lanceur de jeux**, masqué pendant une partie comme `GLAUNCHER`) |
 | `STEAM` | `steam` **à l'identique**, ou desktopFileName `com.valvesoftware.Steam` | `scripts/toggle-steam` → `flatpak run com.valvesoftware.Steam -bigpicture` (**lanceur de jeux**, masqué pendant une partie comme `GLAUNCHER`) |
 | `YOUTUBE` | `vacuumtube` | `scripts/toggle-yt` → `flatpak run … --fullscreen` |
