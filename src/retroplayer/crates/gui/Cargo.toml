@@ -1,0 +1,12 @@
+[package]
+name = "retroplayer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+retroplayer-core = { path = "../core" }
+# **Wayland natif** (règle de la maison : GUI Wayland, jamais X11) : en
+# XWayland l'app_id n'est qu'un WM_CLASS et KWin affiche l'icône générique.
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+anyhow = "1"
