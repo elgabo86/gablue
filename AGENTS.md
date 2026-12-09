@@ -226,6 +226,12 @@ avec ce qu'il contient — y glisser du code inachevé d'une autre session casse
 le build pour tout le monde (vécu 21/11/2026 : `git add -A` a embarqué du
 retroplayer en cours).
 
+- **Avant toute session de travail : `git pull --rebase`** sur la branche
+  courante — d'autres sessions poussent sur `main` ; sans pull on lit et on
+  modifie une base périmée (conflit, fichier déjà corrigé ailleurs, build `[all]`
+  déclenché sur un état ancien). Si l'arbre contient du travail d'autrui, le
+  pull refuse : ne pas le contourner (`stash`/`clean` interdits ci-dessous),
+  le signaler et traiter d'abord les chemins non concernés.
 - **Jamais `git add -A`, `git add .`, `git commit -a`, `git commit --all`** :
   indexer uniquement les chemins de la tâche, explicitement
   (`git add files/scripts/build-c src/gablue-pad/...`).
