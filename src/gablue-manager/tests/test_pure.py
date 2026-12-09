@@ -3002,13 +3002,41 @@ class KeyReadyTest(unittest.TestCase):
         self.assertFalse(ssh.key_ready(None))
 
 
+class ErrorSummaryTest(unittest.TestCase):
+    """Le motif montré à l'utilisateur est la vraie erreur, pas un warning.
+
+    `ssh` préfixe ses échecs d'un « Warning: Permanently added … to the list of
+    known hosts » : prendre la dernière ligne brute affichait cet accueil
+    rassurant au lieu de « Connection refused » (vécu 09/12/2026, IdeaPad7).
+    """
+
+    def test_skips_the_known_hosts_warning(self):
+        text = (
+            "Warning: Permanently added '192.168.1.156' (ED25519) to the list "
+            "of known hosts.\n"
+            "ssh: connect to host 192.168.1.156 port 22: Connection refused"
+        )
+        self.assertEqual(
+            ssh.error_summary(text),
+            "ssh: connect to host 192.168.1.156 port 22: Connection refused",
+        )
+
+    def test_empty(self):
+        self.assertEqual(ssh.error_summary(""), "")
+        self.assertEqual(ssh.error_summary(None), "")
+
+    def test_truncates(self):
+        self.assertEqual(len(ssh.error_summary("x" * 500, limit=10)), 10)
+
+
 class InstallKeyOrderTest(unittest.TestCase):
     """L'ordre clé/empreinte : l'épinglage passe AVANT le verdict de succès."""
 
     host = {"user": "gab", "host": "192.168.1.113", "port": 22,
             "addresses": [], "active": ""}
 
-    def _install(self, info, password="", trust=True, state=None):
+    def _install(self, info, password="", trust=True, state=None,
+                 on_copy=None):
         calls = {"pin": 0, "copy": 0, "probe": 0, "trust": 0}
         saved = (ssh.key_status, ssh.ensure_local_key, ssh.trust_host_key,
                  ssh.probe_key, ssh._run_with_password, ssh.host_key_state)
@@ -3027,7 +3055,7 @@ class InstallKeyOrderTest(unittest.TestCase):
             ok, message = ssh.install_key(
                 self.host, password, lambda *_a: None, None,
                 lambda _prints: (calls.__setitem__("trust", calls["trust"] + 1)
-                                 or trust), info,
+                                 or trust), info, on_copy,
             )
         finally:
             (ssh.key_status, ssh.ensure_local_key, ssh.trust_host_key,
@@ -3091,6 +3119,47 @@ class InstallKeyOrderTest(unittest.TestCase):
         self.assertIn("changé", message)
         self.assertEqual(calls["pin"], 0)
         self.assertEqual(calls["copy"], 0)
+
+    def test_unreachable_post_reports_the_ssh_reason_and_copies_nothing(self):
+        """Poste muet : le motif dit pourquoi, et rien ne part.
+
+        La sonde ratée était réutilisée telle quelle : chaque tentative
+        échouait sans même retenter la connexion, même une fois le poste
+        revenu (vécu 09/12/2026, IdeaPad7 injoignable puis joignable).
+        """
+        ok, message, calls = self._install(
+            {"authenticated": False, "state": "unreachable", "raw": "",
+             "fingerprints": [], "stored": [],
+             "error": ("Warning: Permanently added 'ideapad7' (ED25519) to the "
+                       "list of known hosts.\n"
+                       "ssh: connect to host ideapad7 port 22: "
+                       "Connection refused")},
+            password="secret",
+        )
+        self.assertFalse(ok)
+        self.assertIn("ne répond pas", message)
+        self.assertIn("Connection refused", message)
+        self.assertEqual(calls["copy"], 0)
+        self.assertEqual(calls["probe"], 0)
+
+    def test_on_copy_fires_only_when_the_copy_really_starts(self):
+        seen = []
+        ok, _message, _calls = self._install(
+            {"authenticated": False, "state": "unknown", "raw": "",
+             "fingerprints": [], "stored": [], "error": ""},
+            password="secret", on_copy=lambda: seen.append("copie"),
+        )
+        self.assertTrue(ok)
+        self.assertEqual(seen, ["copie"])
+        seen.clear()
+        ok, _message, _calls = self._install(
+            {"authenticated": False, "state": "unreachable", "raw": "",
+             "fingerprints": [], "stored": [],
+             "error": "ssh: connect to host x port 22: Connection refused"},
+            password="secret", on_copy=lambda: seen.append("copie"),
+        )
+        self.assertFalse(ok)
+        self.assertEqual(seen, [])
 
     def test_refused_key_copies_with_password(self):
         ok, _message, calls = self._install(

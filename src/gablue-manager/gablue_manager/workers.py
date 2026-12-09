@@ -63,13 +63,16 @@ class KeyInstallWorker(QThread):
     done = Signal(bool, str)
 
     def __init__(self, host: dict, password: str, parent=None,
-                 prescan: dict | None = None):
+                 prescan: dict | None = None, on_copy=None):
         super().__init__(parent)
         self._host = dict(host)
         self._password = password
         # Résultat de la sonde du dialogue (une connexion) : il porte les clés
         # annoncées et le fait que la clé est refusée, plus besoin de rescanner.
         self._prescan = prescan
+        # Appelé au moment où la copie démarre réellement : le dialogue s'en
+        # sert pour ne pas annoncer « ajout interrompu » avant même la copie.
+        self._on_copy = on_copy
         self.cancel = threading.Event()
         self.trust_event = threading.Event()
         self.trust_answer = False
@@ -88,7 +91,7 @@ class KeyInstallWorker(QThread):
         try:
             ok, message = install_key(
                 self._host, self._password, self.log.emit, self.cancel,
-                self._ask_trust, self._prescan,
+                self._ask_trust, self._prescan, self._on_copy,
             )
         except Exception as exc:
             ok, message = False, str(exc)

@@ -18,11 +18,23 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..ssh import host_key_state, key_ready, trust_host_key
+from ..ssh import error_summary, host_key_state, key_ready, trust_host_key
 from ..uiutil import restyle_label
 from ..util import address_text, display_name
 from ..workers import KeyInstallWorker, KeyProbeWorker
 from .host import HostDialog
+
+# Workers détachés d'un dialogue fermé pendant leur passe. Un QThread détruit
+# au vol fait tomber le processus : on le laisse finir seul (sa sonde est
+# bornée par les délais ssh) et on le détruit sur `finished`.
+_ORPHAN_WORKERS: set = set()
+
+def _orphan(worker) -> None:
+    worker.setParent(None)
+    _ORPHAN_WORKERS.add(worker)
+    worker.finished.connect(
+        lambda w=worker: (_ORPHAN_WORKERS.discard(w), w.deleteLater())
+    )
 
 class KeyInstallDialog(QDialog):
     """Copie la clé publique, avec invite de mot de passe et journal."""
@@ -42,6 +54,13 @@ class KeyInstallDialog(QDialog):
         self._prescan = prescan
         self._success = False
         self._message = ""
+        # Sonde déjà conclue ? Une sonde RATÉE (poste muet) n'est jamais
+        # réutilisée : elle ne prouve rien et condamnait le dialogue à échouer
+        # même après le retour du poste (vécu 09/12/2026, bdc/IdeaPad7).
+        self._probed = prescan is not None
+        self._start_after_probe = False
+        self._copy_started = False
+        self._closed = False
 
         self.setWindowTitle(f"Clé SSH — {display_name(self._host)}")
         self.setModal(True)
@@ -113,6 +132,11 @@ class KeyInstallDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        self.retry_button = QPushButton("Réessayer", self)
+        self.retry_button.setObjectName("accent")
+        self.retry_button.clicked.connect(self._retry_probe)
+        self.retry_button.setVisible(False)
+        buttons.addWidget(self.retry_button)
         self.close_button = QPushButton("Fermer", self)
         self.close_button.setObjectName("ghost")
         self.close_button.clicked.connect(self.reject)
@@ -138,22 +162,52 @@ class KeyInstallDialog(QDialog):
 
     # -- vérification préalable ---------------------------------------------
     def _probe(self) -> None:
-        # La vérification est bornée par les délais de ssh (4 s) : laisser la
+        # La vérification est bornée par les délais de ssh (8 s) : laisser la
         # fenêtre se fermer pendant ce temps détruirait le thread en vol.
         self.close_button.setEnabled(False)
+        self.retry_button.setEnabled(False)
         worker = KeyProbeWorker(self._host, self)
         worker.done.connect(self._probe_done)
         self._probe_worker = worker
         worker.start()
 
+    def _retry_probe(self) -> None:
+        """Resonde le poste avant toute nouvelle tentative.
+
+        Le pré-scan d'un poste muet est jeté : réutilisé, il faisait échouer
+        chaque essai même une fois le poste revenu — le dialogue devenait une
+        impasse, à fermer et rouvrir depuis l'ajout (vécu 09/12/2026,
+        IdeaPad7 injoignable un instant puis joignable).
+        """
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        self._prescan = None
+        self._probed = False
+        self.retry_button.setVisible(False)
+        self.result_label.setVisible(False)
+        self.log_view.setVisible(False)
+        self.form_box.setVisible(False)
+        restyle_label(self.status_label, "hint")
+        self.status_label.setText("Vérification de la clé sur le poste…")
+        self._probe()
+
     def _probe_done(self, info: dict) -> None:
         self._probe_worker = None
+        if self._closed:
+            # Sonde détachée d'un dialogue déjà fermé : son résultat ne doit
+            # ni installer le poste ni rouvrir une boîte.
+            return
         # Gardé pour l'installation : une seule connexion aura servi à la fois
         # à connaître l'empreinte et à savoir que la clé est refusée.
         self._prescan = info
+        self._probed = True
         self.close_button.setEnabled(True)
+        self.retry_button.setEnabled(True)
         authenticated = bool(info.get("authenticated"))
         if key_ready(info):
+            self.retry_button.setVisible(False)
             self.title.setText(
                 f"Clé déjà installée sur {display_name(self._host)}"
             )
@@ -170,10 +224,11 @@ class KeyInstallDialog(QDialog):
             self.adjustSize()
             return
         restyle_label(self.status_label, "hint")
+        self.retry_button.setVisible(False)
         state = info.get("state", "")
         error = (info.get("error") or "").strip()
         low = error.lower()
-        last = error.splitlines()[-1] if error else ""
+        last = error_summary(error)
         if state == "unknown":
             # Empreinte jamais vue. Deux cas très différents : la clé passe
             # déjà (il ne reste que la confiance) ou sshd la refuse (il faut le
@@ -201,25 +256,48 @@ class KeyInstallDialog(QDialog):
         elif "not allowed at this time" in low or "connection reset" in low:
             self.status_label.setText(
                 "Le poste limite temporairement les connexions de cette "
-                "machine (sshd). Patientez une minute, puis réessayez."
+                "machine (sshd). Patientez une minute, puis « Réessayer »."
             )
             self._message = "poste temporairement limité (sshd)"
+            self.retry_button.setVisible(True)
         elif state == "unreachable":
+            # Le vrai motif de ssh vaut mieux qu'un « réessayez dans un
+            # instant » : il dit *quoi* corriger (adresse, port, sshd, réseau).
             self.status_label.setText(
-                "Poste injoignable pour l'instant : réessayez dans un instant."
+                "Le poste ne répond pas"
+                + (f" ({last})" if last else "") + ".\n"
+                "Vérifiez l'adresse, le port et que le serveur SSH du poste "
+                "est démarré, puis « Réessayer »."
             )
-            self._message = "poste injoignable"
+            restyle_label(self.status_label, "warn")
+            self._message = "poste injoignable" + (f" — {last}" if last else "")
+            self.retry_button.setVisible(True)
+            # Aucun mot de passe ne fera répondre la machine : le champ reste
+            # masqué et rien ne part tant que la sonde n'a pas abouti.
+            self.form_box.setVisible(False)
+            self._start_after_probe = False
+            self.adjustSize()
+            return
         else:
             self.status_label.setText(
                 f"La clé n'est pas encore acceptée ({last})." if last else
                 "La clé n'est pas encore acceptée par ce poste."
             )
             self._message = last or "clé refusée par le poste"
+            # Clé refusée alors que le poste répond : après avoir corrigé le
+            # poste (droits ou SELinux de ~/.ssh), « Réessayer » recopie sans
+            # fermer le dialogue.
+            self.retry_button.setVisible(not authenticated)
         # La clé déjà acceptée n'a besoin d'aucun mot de passe : seul
         # l'épinglage reste à faire, il démarre tout seul. Sinon le champ
         # apparaît et Entrée lance la copie.
         self.form_box.setVisible(not authenticated)
-        if authenticated:
+        if self._start_after_probe:
+            # L'utilisateur avait demandé la copie alors que la sonde était
+            # muette : la sonde refaite aboutit, on reprend son geste.
+            self._start_after_probe = False
+            QTimer.singleShot(0, self._start)
+        elif authenticated:
             self._auto_start()
         else:
             self.password_edit.setEnabled(True)
@@ -240,8 +318,17 @@ class KeyInstallDialog(QDialog):
     def _start(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        info = self._prescan or {}
+        if not (info.get("raw") or info.get("authenticated")):
+            # Sonde muette : la copie ne peut pas aboutir, et le résultat figé
+            # condamnait le dialogue. On resonde, puis on reprend le geste.
+            self._start_after_probe = True
+            self._retry_probe()
+            return
         password = self.password_edit.text()
-        authenticated = bool((self._prescan or {}).get("authenticated"))
+        authenticated = bool(info.get("authenticated"))
         if not authenticated and not password:
             # Le motif doit être VRAI : sans mot de passe, ce n'est pas
             # l'empreinte qui bloque (le pré-scan laissait son texte traîner).
@@ -264,12 +351,19 @@ class KeyInstallDialog(QDialog):
         self.status_label.setText("Copie de la clé en cours…")
         restyle_label(self.status_label, "hint")
 
-        worker = KeyInstallWorker(self._host, password, self, self._prescan)
+        worker = KeyInstallWorker(
+            self._host, password, self, self._prescan,
+            on_copy=self._mark_copy,
+        )
         worker.log.connect(self._append_log)
         worker.confirm_host_key.connect(self._ask_host_key)
         worker.done.connect(self._finished)
         self._worker = worker
         worker.start()
+
+    def _mark_copy(self) -> None:
+        """La copie a réellement démarré (appelé depuis le thread du worker)."""
+        self._copy_started = True
 
     def _confirm_host_key(self) -> bool:
         """Empreinte : question et épinglage AVANT la copie, sur ce thread.
@@ -361,6 +455,10 @@ class KeyInstallDialog(QDialog):
         self.result_label.style().polish(self.result_label)
 
     def _finished(self, ok: bool, message: str) -> None:
+        if self._closed:
+            # Copie annulée par la fermeture : ne rien installer, ne rien
+            # afficher (le poste est déjà écarté par le motif de fermeture).
+            return
         self._success = ok
         self._message = message
         authenticated = bool((self._prescan or {}).get("authenticated"))
@@ -392,12 +490,23 @@ class KeyInstallDialog(QDialog):
 
     def abort(self) -> None:
         """Annule et ferme sans demander (fermeture de la fenêtre principale)."""
+        self._closed = True
         if self._probe_worker is not None and self._probe_worker.isRunning():
             self._probe_worker.wait(5000)
         self._cancel_worker()
         self.accept()
 
     def reject(self) -> None:
+        self._closed = True
+        # La croix / Échap ferment le dialogue même quand la sonde tourne : la
+        # détacher évite de détruire un QThread en vol (celui-ci fait tomber le
+        # processus). Sa sonde est bornée par les délais ssh.
+        probe = self._probe_worker
+        if probe is not None and probe.isRunning():
+            if not self._probed and not self._message:
+                self._message = "vérification de la clé interrompue"
+            _orphan(probe)
+            self._probe_worker = None
         self._cancel_worker()
         super().reject()
 
@@ -405,15 +514,27 @@ class KeyInstallDialog(QDialog):
         """Arrête la copie en cours et consigne l'interruption.
 
         Une copie interrompue n'est ni une empreinte refusée ni un mot de
-        passe faux : le motif rapporté (« Postes non ajoutés ») doit le dire.
+        passe faux : le motif rapporté (« Postes non ajoutés ») doit le dire,
+        et seulement si la copie avait vraiment commencé.
         """
-        if self._worker is None or not self._worker.isRunning():
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.cancel.set()
+            self._worker.trust_event.set()   # débloque l'attente d'empreinte
+            if not self._worker.wait(3000):
+                _orphan(self._worker)
+        elif self._worker is None and not self._success:
+            # Fermé avant toute tentative, sonde comprise.
+            if not self._message and not self._probed:
+                self._message = "vérification de la clé interrompue"
             return
-        self._worker.cancel.set()
-        self._worker.trust_event.set()   # débloque l'attente d'empreinte
-        self._worker.wait(3000)
+        else:
+            return
         if not self._success:
-            self._message = "ajout interrompu avant la fin de la copie"
+            self._message = (
+                "ajout interrompu avant la fin de la copie"
+                if self._copy_started else
+                "vérification interrompue avant la copie"
+            )
 
     def key_installed(self) -> bool:
         return self._success

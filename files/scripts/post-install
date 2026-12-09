@@ -482,3 +482,13 @@ install -Dm644 /usr/share/ublue-os/gablue/kio/konsolerun.desktop \
     /usr/share/kio/servicemenus/konsolerun.desktop
 install -Dm644 /usr/share/ublue-os/gablue/udev/99-thinkpad-thresholds-udev.rules \
     /usr/lib/udev/rules.d/99-thinkpad-thresholds-udev.rules
+
+# Table de substitutions SELinux d'ostree : la version de selinux-policy
+# substitue /var/home -> /home, l'inverse de ce qu'il faut ici (/home est un
+# lien vers /var/home). Les règles de file_contexts.homedirs, écrites en
+# /var/home/..., ne s'appliquent alors plus : ~/.ssh tombe en default_t et sshd
+# refuse authorized_keys — la clé s'installe (ssh-copy-id réussit) mais la
+# connexion sans mot de passe échoue, sans aucune trace côté client (vécu
+# 09/12/2026, IdeaPad7 : impossible d'ajouter le poste dans Gablue Manager).
+install -Dm644 /usr/share/ublue-os/gablue/selinux/file_contexts.subs_dist \
+    /etc/selinux/targeted/contexts/files/file_contexts.subs_dist

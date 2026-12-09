@@ -84,4 +84,5 @@ while read -r source cible; do
 done <<'OVERRIDES'
 /usr/share/ublue-os/gablue/kio/konsolerun.desktop /usr/share/kio/servicemenus/konsolerun.desktop
 /usr/share/ublue-os/gablue/udev/99-thinkpad-thresholds-udev.rules /usr/lib/udev/rules.d/99-thinkpad-thresholds-udev.rules
+/usr/share/ublue-os/gablue/selinux/file_contexts.subs_dist /etc/selinux/targeted/contexts/files/file_contexts.subs_dist
 OVERRIDES

@@ -68,6 +68,20 @@ def probe_key(host: dict) -> tuple[bool, str]:
     detail = (result.stderr or "").strip().splitlines()
     return False, detail[-1] if detail else f"ssh a retourné {result.returncode}"
 
+def error_summary(text: str, limit: int = 140) -> str:
+    """Dernière ligne utile d'une sortie ssh, sans les avertissements.
+
+    `ssh` préfixe ses vraies erreurs d'un « Warning: Permanently added … to the
+    list of known hosts » : garder la dernière ligne brute aurait affiché un
+    message d'accueil rassurant à la place de « Connection refused ».
+    """
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if not line or line.lower().startswith("warning:"):
+            continue
+        return line[:limit]
+    return ""
+
 def _fingerprints(keys_text: str) -> list[str]:
     """Empreintes SHA256 lisibles à partir de lignes known_hosts (-F)."""
     if not keys_text.strip():
@@ -139,10 +153,13 @@ def scan_host_keys(host: dict, address: str = "") -> tuple[str, bool, str]:
                  "-o", f"UserKnownHostsFile={path}",
                  "-o", "GlobalKnownHostsFile=/dev/null",
                  "-o", "UpdateHostKeys=no",
-                 "-o", "ConnectTimeout=5",
+                 # Plus large que la sonde de fond (4 s) : un portable qui
+                 # sort de veille met plusieurs secondes à répondre, et cette
+                 # connexion-là est interactive (elle décide de l'ajout).
+                 "-o", "ConnectTimeout=8",
                  "-p", str(host["port"]),
                  ssh_target(host, address), "true"],
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, text=True, timeout=25,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return "", False, str(exc)
@@ -530,7 +547,8 @@ def _run_with_password(command: list[str], password: str,
     return code, output
 
 def install_key(host: dict, password: str, log, cancel=None,
-                ask_trust=None, prescan: dict | None = None) -> tuple[bool, str]:
+                ask_trust=None, prescan: dict | None = None,
+                on_copy=None) -> tuple[bool, str]:
     """Crée la clé si besoin, la copie avec ssh-copy-id, puis vérifie.
 
     `ask_trust(empreintes)` est appelé au premier contact : la GUI affiche les
@@ -584,9 +602,11 @@ def install_key(host: dict, password: str, log, cancel=None,
         if looks_penalized(info.get("error", "")):
             return False, ("le poste a temporairement bloqué cette machine "
                            "(limite sshd) — attendez une minute, puis réessayez")
-        return False, ("aucune clé annoncée par le poste — injoignable, ou "
-                       "connexions temporairement limitées (sshd) ; attendez "
-                       "une minute puis réessayez")
+        detail = error_summary(info.get("error", ""))
+        return False, ("le poste ne répond pas"
+                       + (f" ({detail})" if detail else
+                          " — injoignable, ou connexions temporairement "
+                          "limitées (sshd)"))
 
     # Une clé déjà acceptée ne dispense PAS de l'épinglage ci-dessus : le
     # `known_hosts` jetable du pré-scan ne dit rien du vrai fichier. Le succès
@@ -599,6 +619,8 @@ def install_key(host: dict, password: str, log, cancel=None,
         return False, "mot de passe requis pour copier la clé"
 
     log(f"Copie de {PUBLIC_KEY.name} vers {address_text(host)}…\n")
+    if on_copy is not None:
+        on_copy()               # la copie commence vraiment : pour l'annulation
     command = [
         SSH_COPY_ID,
         # `-f` : sans lui, ssh-copy-id ouvre une connexion de plus pour tester
