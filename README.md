@@ -17,8 +17,7 @@ Images and the system are continuously updated, following the latest Fedora rele
 - **Gamepad shortcuts** — native C daemon for system actions via controller
 - **Flatpak** and **brew** ready out of the box
 - **Automatic weekly updates** — system and flatpaks staged in the background
-- **gremote** — remote desktop between Gablue machines: RDP tunnelled in SSH, no port opened, sound and a per-session password. Reuses the host's Plasma session, or creates a virtual one when nobody is logged in, so several accounts can work without touching the physical screen
-- **gablue-manager** — one window for this machine and the remote ones: SSH hosts, remote desktop, sftp files, terminal, remote shutdown/reboot/update, network discovery, local system options (CPU mitigations, CPUID, HDMI 2.1, image variant) and extra apps to install, update or remove (games, emulators, tools), here or over SSH
+- **gablue-manager** — one window for this machine and the remote ones: SSH hosts, sftp files, terminal, remote shutdown/reboot/update, network discovery, local system options (CPU mitigations, CPUID, HDMI 2.1, image variant) and extra apps to install, update or remove (games, emulators, tools), here or over SSH
 - Optional **DX mode** with Docker, Libvirt, QEMU, and ROCm for AMD
 
 ## Current Versions
@@ -58,93 +57,6 @@ Images are signed with Cosign. Public key available in this repository.
 ```bash
 cosign verify --key cosign.pub ghcr.io/elgabo86/gablue-main:latest
 ```
-
-## Remote desktop
-
-`gremote` shows another Gablue machine's desktop in a window. It attaches to the
-host's Plasma session over RDP, tunnelled inside SSH: nothing is exposed on the
-network, the RDP password is drawn per session, and the sound comes back through
-a PipeWire tunnel on **its own SSH connection**, so a video burst no longer
-blocks it behind itself. **If nobody is logged in, it creates the session
-first** (`gremote-session@<user>.service`): you log in with your own SSH account
-and get your own desktop, which survives the disconnect. The session is **virtual** —
-KWin renders off-screen, with no DRM device, no VT and no seat — so several
-accounts can be connected at the same time (gab and bdc), and the physical screen
-keeps showing the greeter. The rule is: **an existing graphical session for that
-account is reused** (a physical one is shared — the server's screen then shows
-what the client does), and a **virtual** one is created only when there is none.
-`--no-start` keeps the explicit-failure behaviour.
-
-```bash
-gremote gab@sucina                    # existing Plasma session, RDP + sound
-gremote gab@sucina:2323               # SSH on a non-standard port
-gremote -p 2323 gab@sucina            # same, explicit option
-gremote --rdp-port 13390 gab@sucina   # use another local tunnel port
-gremote --no-launch gab@sucina        # print the client line instead of running it
-gremote --no-audio gab@sucina         # no sound tunnel: sound stays on the host
-gremote --no-start gab@sucina         # never create a session, fail if none
-```
-
-The old waypipe mode (nested KWin, `-a`, `-s`, `--video`, `--codec`, `--quality`,
-`--bpf`, `--compress`, `--no-gpu`, `--clean`) was removed on 02/11/2026 — RDP is
-the only transport now, and the removed code stays in the git history.
-
-The local client is `sdl-freerdp` (SDL3, native Wayland — no XWayland in the
-image/input path). `wlfreerdp` is not used: FreeRDP deprecated it in favour of the
-SDL3 client. A virtual session follows the window (`+dynamic-resolution`); a
-physical session cannot change resolution without resizing the real screen, so it
-is shown 1:1 at the remote resolution. The automatic scaling and aspect-ratio
-handling tried with `xfreerdp` were removed on 14/11/2026. The RDP password never
-appears on a command line (readable by any local user through `ps`): it is piped
-to the client's `/from-stdin:force`.
-
-One passwordless SSH key (`ssh-key-add`) and `AllowStreamLocalForwarding` on the
-remote sshd are all it needs.
-
-`gablue-manager` (menu → Gablue Manager) does the same graphically: it lists the hosts
-with latency, shows whether the key is accepted (green online, orange key
-refused, purple unknown host fingerprint, grey offline), launches the remote
-desktop, Dolphin (`sftp://`) or an SSH terminal in one click, opens a new
-desktop window on every click (the second client takes over the first, and its
-exit code is not reported as a failure), can close that session from the card
-menu, reboots / shuts down / updates a host, discovers machines on the local
-network, and copies the
-key to a new host — the password is asked once and never stored. It can also
-turn the local SSH server on or off, switch the local network announcement of that
-server (`/etc/avahi/services/ssh.service`) on or off, and manage this machine:
-Gablue image, Flatpak and gwine updates, plus the advanced options that used to
-live in the old `gablue-config` dialog (CPU mitigations, CPUID fix, Bluetooth
-ERTM, CPUID fault emulation), the gwine settings (async DXVK, X11 or experimental
-Wayland, Sony pads as Xbox 360), the Plasma foreground booster and Tailscale —
-the login server URL is asked on enable, never hardcoded. Every one of those
-updates and options is also available **on the remote hosts**, from each host's
-menu; kernel, CPUID and Tailscale changes go through NOPASSWD helpers, so no
-password is asked on a Gablue image. Operations run in their own window:
-several hosts can be updated or reconfigured at the same time.
-
-**No authorisation prompts in the remote desktop.** polkit treats a seatless
-session as *not local*, so it falls back on `implicit_any` instead of
-`implicit_active`: plasmashell's Flatpak appstream refresh, fwupd, tuned and 177
-other actions popped an authentication dialog that nobody could answer, while a
-session at the seat asks nothing. `70-gremote-seatless-active.rules` grants those
-sessions exactly what an *active local* session already gets without a password —
-a list generated at image build time by `/usr/libexec/gablue-polkit-active-list`,
-so it follows the installed packages. It cannot be computed at runtime: polkit 127
-no longer exposes the action's implicit values to rules, and a rule that asks
-polkitd for them (spawning `pkaction --verbose`) deadlocks and is killed after
-15 s, which delays every check and then shows the dialog anyway. The grant is
-restricted to `wheel` members: without that, any non-local subject would qualify,
-including a plain user's process in a remote SSH session (measured: a `nobody`
-process got `app-update` and `power-off` for free). Anything that needs a password
-at the physical console still needs one here.
-
-Installing or uninstalling a Flatpak from Discover is `auth_admin` by policy, even
-for an active session; Fedora's own rule opens it to `wheel` users but only when
-`subject.local` is true, i.e. at the seat. `71-gremote-wheel-flatpak.rules` mirrors
-that rule minus the seat clause, so a remote desktop installs what the same wheel
-user installs at the keyboard. One deliberate exception to the parity:
-`NetworkManager.network-control` stays refused (`60-gremote-seatless.rules`), so
-the network applet cannot cut the link the session runs on.
 
 ## Contributing
 
