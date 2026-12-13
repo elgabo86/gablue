@@ -78,6 +78,21 @@ dans `/usr/share/ublue-os/gablue/scripts/killthemall`, exporté au service par
   unité déjà active garde l'environnement de la session précédente). Le script
   ne fait rien si l'unité est masquée (`gablue-pad off`). L'aller desktop →
   console était déjà couvert par `gablue-gaming-session` (même `restart`).
+  **Il réarme aussi l'audio HDMI** au retour de la session console (13/12/2026,
+  gen1 + AOC 24G2WG3) : en quittant, la console rend l'écran et le moniteur
+  perd sa poignée de main audio — plus aucun son par l'écran alors que tout est
+  sain côté logiciel (PCM ALSA `RUNNING` 48 kHz, codec HDA programmé, ELD
+  valide, volumes à 100 %, aucun flux muet) et qu'un modeset ne change rien ;
+  seule une extinction/rallumage de l'écran rendait le son. Le script consomme
+  donc le drapeau `$XDG_RUNTIME_DIR/gablue/session-console` posé par
+  `gablue-gaming-session` (dans `/run/user`, donc jamais périmé après un
+  redémarrage) et, **seulement si le défaut audio est une sortie `hdmi`**, fait
+  un cycle `kscreen-doctor --dpms off`, 2 s, `--dpms on` — l'équivalent
+  logiciel du cycle d'alimentation de l'écran. Le bloc passe **avant** le
+  coupe-circuit `gablue-pad off` : l'audio ne dépend pas de l'option manette.
+  Validé par un aller-retour réel le 13/12/2026 (console puis retour bureau, le
+  script voit le drapeau, cycle DPMS au login, bip de contrôle entendu sur la
+  sortie de l'écran — le son manquait auparavant dans exactement ce scénario).
 - **Écran du panneau** : en double écran, le résident vise l'écran **qui a le
   focus** (`org.kde.KWin.activeOutputName`) et ne recrée sa surface que si
   l'écran change — layer-shell fige l'écran à la création, donc un résident

@@ -25,6 +25,20 @@ log() { printf 'gablue-gaming: %s\n' "$*" >&2; }
 : "${XDG_CURRENT_DESKTOP:=GablueGaming:KDE}"
 export XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CURRENT_DESKTOP
 
+# Retour vers la session bureau : en quittant, la console rend l'écran au
+# compositeur de Plasma et le moniteur perd sa POIGNÉE DE MAIN AUDIO HDMI —
+# l'image et le son du jeu restaient corrects, mais au retour plus aucun son
+# par l'écran alors que tout est sain côté logiciel (PCM ALSA `RUNNING` en
+# 48 kHz, codec programmé, ELD valide, volumes à 100 %, flux non muets) ;
+# seule une extinction/rallumage de l'écran rendait le son (mesuré le
+# 13/12/2026 sur gen1 + AOC 24G2WG3). Ce drapeau, consommé par
+# `session-start.sh`, fait faire au retour le cycle DPMS qui réarme l'audio.
+# Dans /run/user (vidé à chaque démarrage) : un drapeau laissé par une session
+# tuée au SIGKILL ne survit pas au redémarrage suivant.
+RT_SESSION=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+mkdir -p "$RT_SESSION/gablue" 2>/dev/null && : > "$RT_SESSION/gablue/session-console" 2>/dev/null \
+    || log "drapeau de session console non posé (pas de réarmement audio au retour)"
+
 # Bouton power, veille, DPMS : sans powerdevil, logind applique son défaut
 # (HandlePowerKey=poweroff) et le bouton ÉTEINT la machine au lieu de la
 # mettre en veille. Lancé comme unité utilisateur : c'est ainsi que Plasma le

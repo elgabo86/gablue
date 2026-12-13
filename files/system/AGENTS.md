@@ -48,7 +48,13 @@
   `DesktopNames` (« clé non standard ») : c'est une clé SDDM, Plasma utilise
   la même, l'avertissement est attendu.
 - **gablue-gaming-session** : KWin **nu** (`--drm --xwayland`), sans
-  plasmashell — ni panneaux, ni notifications, ni Discover. Garantit
+  plasmashell — ni panneaux, ni notifications, ni Discover. Il **pose le
+  drapeau `$XDG_RUNTIME_DIR/gablue/session-console`** : `session-start.sh`, au
+  retour vers Plasma, en déduit qu'il faut réarmer l'audio HDMI par un cycle
+  `kscreen-doctor --dpms off/on` — en quittant, la console rend l'écran et le
+  moniteur perd sa poignée de main audio, le son ne revenant sinon qu'après une
+  extinction/rallumage de l'écran (mesuré le 13/12/2026 sur gen1 + AOC 24G2WG3 ;
+  mécanique et étendue du correctif → `src/gablue-pad/AGENTS.md`). Garantit
   lui-même les trois variables `XDG_*` (utile lancé depuis un VT, sans
   greeter), démarre `plasma-powerdevil.service` (sans lui, logind applique son
   défaut `HandlePowerKey=poweroff` : le bouton power ÉTEINT la machine au lieu
