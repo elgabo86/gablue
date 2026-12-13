@@ -15,6 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Sourcer tous les modules
 source "$SCRIPT_DIR/lib/core.sh"
+source "$SCRIPT_DIR/lib/init-lock.sh"
 source "$SCRIPT_DIR/lib/parse-args.sh"
 source "$SCRIPT_DIR/lib/xbox.sh"
 source "$SCRIPT_DIR/lib/mangohud.sh"
@@ -252,6 +253,13 @@ _run_init_with_feedback() {
 }
 
 check_prefix_or_offer_init() {
+    # Une init en cours reconstruit le préfixe : ne pas le tester pendant
+    # l'opération, et ne pas lancer une seconde init concurrente.
+    if ! gwine_wait_init_done; then
+        echo "Erreur: impossible d'attendre la fin de l'initialisation de gwine." >&2
+        exit 1
+    fi
+
     if [ -d "$HOME_REAL/Windows/Prefix" ] && [ -f "$HOME_REAL/Windows/Prefix/system.reg" ]; then
         return 0
     fi
@@ -483,6 +491,15 @@ main() {
         fi
     fi
     
+    # Verrou de lancement : placé après l'init automatique (qui doit pouvoir
+    # prendre le portail exclusif), mais avant toute utilisation du runner ou
+    # du préfixe. Si une init démarre entre les deux, le lancement attend ici.
+    if [ -n "$fullpath" ] && [ "${init_mode:-false}" != true ]; then
+        if ! gwine_game_lock_enter; then
+            error_exit "Impossible de verrouiller le préfixe Wine"
+        fi
+    fi
+
     # Initialiser les chemins du runner
     init_runner_paths
 

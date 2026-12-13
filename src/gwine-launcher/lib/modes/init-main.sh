@@ -36,6 +36,14 @@ check_updates_mode() {
 
 init_prefix_only() {
 
+    # Portail exclusif : les nouveaux lancements attendent, et une seule init
+    # tourne à la fois. Les jeux déjà actifs ne sont arrêtés qu'après la garde
+    # « déjà à jour » ci-dessous — une init sans changement ne coupe pas une
+    # partie.
+    if ! gwine_init_lock_enter; then
+        error_exit "Impossible de prendre le verrou d'initialisation"
+    fi
+
     # `gwine --init` est la voie de mise à jour (gablue-manager, poste local
     # ou distant) : sans nouveau composant et avec un préfixe sain, ne rien
     # refaire. `--force` réinitialise le préfixe à la demande, et `--offline`
@@ -65,6 +73,12 @@ init_prefix_only() {
         echo "Utilisez 'gwine --init --force' pour réinitialiser le préfixe."
         progress_done "Tous les composants sont déjà à jour — préfixe Wine conservé."
         exit 0
+    fi
+
+    # Une reconstruction va réellement avoir lieu : arrêter les jeux avant de
+    # toucher au préfixe, puis garder l'exclusivité jusqu'à la fin.
+    if ! gwine_init_lock_stop_games; then
+        error_exit "Impossible d'arrêter les jeux gwine en cours"
     fi
 
     echo "Initialisation du préfixe Wine..."

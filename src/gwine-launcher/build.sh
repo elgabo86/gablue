@@ -13,6 +13,7 @@ OUTPUT_FILE="$SCRIPT_DIR/gwine-standalone.sh"
 # car les fichiers de redirection utilisent des chemins relatifs qui ne fonctionnent pas en standalone
 LIB_FILES=(
     "lib/core.sh"
+    "lib/init-lock.sh"
     "lib/parse-args.sh"
     "lib/xbox.sh"
     "lib/mangohud.sh"

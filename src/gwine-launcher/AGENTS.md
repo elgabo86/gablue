@@ -23,6 +23,7 @@ src/gwine-launcher/
 ├── lib/                     # Bibliothèques modulaires
 │   └── AGENTS.md            # Architecture, modules, points techniques
 │   ├── core.sh              # Variables globales et fonctions utilitaires
+│   ├── init-lock.sh         # Exclusion init/jeux (portail + verrou préfixe)
 │   ├── parse-args.sh        # Analyse des arguments CLI et aide
 │   ├── xbox.sh              # Gestion ds2xbox (émulation Xbox, compteur références)
 │   ├── runner.sh            # Gestion des runners Wine/Proton
@@ -140,6 +141,13 @@ src/gwine-launcher/
 réinitialise le préfixe que si un composant manque ou a une nouvelle version
 (runner gwine, DXVK/GPLAsync, VKD3D, D7VK, NVAPI, Mono/Gecko, wincomponents) ;
 sinon il rend la main sans rien toucher. `--force` réinitialise même à jour.
+
+Les initialisations sont sérialisées par `init-gate.lock`. Quand une
+reconstruction est nécessaire, `--init` arrête les jeux gwine actifs (TERM,
+puis KILL après 15 s), attend la libération du préfixe
+(`active-prefix.lock`), puis initialise. Les lancements arrivés pendant ce
+temps sont mis en attente et repartent ensuite. `--init --check` et une init
+« déjà à jour » ne touchent pas à la partie.
 
 `--init --check` répond à « qu'est-ce qui peut être mis à jour ? » sans rien
 télécharger ni installer : une ligne `component|clé|actuelle|disponible` par

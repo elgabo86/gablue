@@ -11,7 +11,7 @@ show_help() {
     echo ""
     echo "Options:"
     echo "  --help            Afficher cette aide"
-    echo "  --init            Initialiser/réinitialiser le préfixe Wine (seulement si un composant a changé)"
+    echo "  --init            Initialiser/réinitialiser le préfixe Wine (arrête les jeux si reconstruction)"
     echo "  --force           Forcer la réinitialisation complète du préfixe (avec --init)"
     echo "  --offline         Mode offline pour --init (vérifie que les composants sont en cache)"
     echo "  --check           Avec --init : dire quelles mises à jour existent, sans rien installer"
