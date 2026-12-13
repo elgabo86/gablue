@@ -240,7 +240,13 @@ fn decode_uncached(zxtune: &Path, track: &Track) -> Result<Decoded> {
         // boucle **du fichier** (tag ID666), pas une détection : `passes` reste
         // vide pour que la GUI annonce « boucle du format »
         (Some((start, end)), None)
-    } else if crate::psf::length_fade(&track.file).is_some() {
+    } else if crate::psf::length_fade(&track.file).is_some()
+        && !crate::psf::is_n64_usf(&track.file)
+    {
+        // PSF : `length` vaut N tours, la période se retrouve dans le rendu.
+        // USF N64 exclu : son rendu ne porte pas de répétition fiable, la piste
+        // boucle sur le fichier entier (le `[TAG]` ne sert qu'au fondu, retiré
+        // par la copie `fade=0`).
         let found = crate::loopdetect::detect(&pcm, channels, rate, total)
             .map(|e| (e.start, e.start + e.period, e.passes));
         match found {

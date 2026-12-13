@@ -172,6 +172,11 @@ et le nombre de tours en quelques centaines de ms.
   Le rendu de lecture est fait depuis une copie `.[stem].__nofade.psf` (tag `fade=0`,
   même dossier pour que `_lib=` résolve), supprimée juste après ; `walk()` ignore les
   fichiers cachés pour qu'elle ne devienne jamais une piste.
+  **Les sets N64 (`.usf`/`.miniusf`) portent le même bloc `[TAG]`** (`length=2:25`,
+  `fade=10`) : `psf::is_psf_like` doit donc les inclure, sinon zxtune rend le fondu
+  dans les 2:25 et « la fin de chanson a un fade out » même en boucle (vécu 13/12,
+  Zelda OoT « Title Theme » : queue à −44 dB au lieu de −32). Mesure du correctif :
+  RMS par seconde des 15 dernières secondes d'un `decode::decode`, avant/après.
 - **Boucle officielle des `.spc` (SNES)** : le tag ID666 texte la porte —
   « seconds until loop » (3 chiffres à 0xA9) + fondu (`0xAC`, ms) — et zxtune la
   respecte (595 s de boucle + 10 s de fondu = WAV de 605 s). `spc::loop_window`
@@ -266,16 +271,18 @@ et le nombre de tours en quelques centaines de ms.
   de fois (`total / P > 8`) est un motif, pas la boucle, et est écarté. L'analyse est
   refaite à chaque décodage (elle vit dans l'entrée du cache mémoire) : pas de fichier
   annexe à versionner.
-- **Formats sans aucune longueur (USF/miniusf N64, SPC sans `.m3u`) : la boucle
-  reste le fichier entier**, et c'est mesuré, pas un oubli. Le rendu d'un tour ne
-  contient aucune répétition exploitable (corrélation max 0,28 sur « World Map »),
-  et `--loop` de zxtune relance le module toutes les `length` au lieu de révéler le
-  point de boucle (relevé 21/11 sur « World Map » : audio continu, mais la
-  corrélation tombe à 0 aux redémarrages du module). Le rendu en mode boucle ne
-  peut pas être récupéré en flux : `filename=/dev/stdout` ne rend que l'en-tête
-  (156 octets), le backend WAV écrit un en-tête provisoire et a besoin d'un fichier
-  cherchable. La piste boucle donc sur `total`, ce qui inclut l'intro éventuelle —
-  le manuel A/B reste la solution pour ces sets.
+- **Boucle des USF/miniusf N64 : le fichier entier**, et c'est mesuré, pas un oubli.
+  Le `[TAG]` y donne bien `length`/`fade` (voir plus haut : ils servent à retirer le
+  fondu), mais la période ne se détecte pas dans le rendu — corrélation max 0,28 sur
+  « World Map », et `--loop` de zxtune relance le module toutes les `length` au lieu
+  de révéler le point de boucle (relevé 21/11 : audio continu, mais la corrélation
+  tombe à 0 aux redémarrages du module) → `decode` exclut ces formats de la branche
+  de détection PSF (`psf::is_n64_usf`) et la piste boucle sur `total`, ce qui inclut
+  l'intro éventuelle — le manuel A/B reste la solution pour ces sets. Le rendu en
+  mode boucle ne peut pas être récupéré en flux : `filename=/dev/stdout` ne rend que
+  l'en-tête (156 octets), le backend WAV écrit un en-tête provisoire et a besoin d'un
+  fichier cherchable. Même conclusion pour un SPC sans `.m3u` : aucune longueur
+  déclarée, la boucle reste le fichier entier.
 - **Blanc numérique de tête de rendu : retiré du PCM** (vécu 21/11 sur FF8
   « Force Your Way », 36 ms ; étendu le 26/11). zxtune écrit **des zéros exacts**
   au début de chaque WAV rendu — la montée en régime de son moteur : mesuré

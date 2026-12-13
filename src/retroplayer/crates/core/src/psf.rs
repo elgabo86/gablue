@@ -1,20 +1,30 @@
-//! Tags PSF/PSF2 : bloc `[TAG]` en fin de fichier, `clé=valeur` en UTF-8.
+//! Tags PSF/PSF2/USF : bloc `[TAG]` en fin de fichier, `clé=valeur` en UTF-8.
 //!
 //! `length` (durée rendue, fondu compris) et `fade` (fondu final, inclus dans
 //! `length`) sont les deux clés utiles : zxtune applique le fondu *dans* la
 //! durée rendue, donc une boucle naïve rejouerait le fondu à chaque tour.
+//!
+//! Les sets N64 (`.usf`/`.miniusf`) portent le **même** bloc : ils déclarent
+//! `length=2:25`/`fade=10`, et sans cette extension zxtune rendait le fondu
+//! dans la durée — « la fin de chanson a un fade out » même en boucle (vécu
+//! 13/12, Zelda OoT « Title Theme » : queue à −44 dB au lieu de −32).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-/// Formats PSF (le bloc `[TAG]` n'existe que là).
+/// Formats PSF (bloc `[TAG]`) : PS1, PS2 et USF N64.
 fn is_psf_like(path: &Path) -> bool {
     matches!(
         path.extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
-        Some("psf") | Some("minipsf") | Some("psf2") | Some("minipsf2")
+        Some("psf")
+            | Some("minipsf")
+            | Some("psf2")
+            | Some("minipsf2")
+            | Some("usf")
+            | Some("miniusf")
     )
 }
 
@@ -78,6 +88,19 @@ pub fn length_fade(path: &Path) -> Option<(f64, f64)> {
         return None;
     }
     Some((length, get("fade").unwrap_or(0.0)))
+}
+
+/// Sets N64 (`.usf`/`.miniusf`) : même bloc `[TAG]`, mais leur boucle ne se
+/// détecte pas dans le rendu (mesuré 21/11 : corrélation max 0,28) → la piste
+/// boucle sur le fichier entier ; seul le fondu est retiré.
+pub fn is_n64_usf(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("usf") | Some("miniusf")
+    )
 }
 
 /// Écrit à côté du fichier une copie dont le tag `fade` vaut 0, pour que
@@ -144,6 +167,24 @@ mod tests {
         std::fs::write(&p, &data).unwrap();
         assert_eq!(length_fade(&p), Some((95.0, 7.0)));
         assert_eq!(value(&p, "title").as_deref(), Some("Caverne"));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn n64_usf_sans_fondu() {
+        let dir = std::env::temp_dir().join("retroplayer-psf-usf-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.miniusf");
+        let mut data = b"PSF!\x18\0\0\0SR64".to_vec();
+        data.extend_from_slice(
+            b"\n[TAG]\n_lib=NUS-CZLE-USA.usflib\nlength=2:25\nfade=10\ntitle=Titre\n",
+        );
+        std::fs::write(&p, &data).unwrap();
+        assert_eq!(length_fade(&p), Some((145.0, 10.0)));
+        let copy = no_fade_copy(&p).expect("copie sans fondu");
+        assert_eq!(value(&copy, "fade").as_deref(), Some("0"));
+        assert_eq!(value(&copy, "_lib").as_deref(), Some("NUS-CZLE-USA.usflib"));
+        let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&p);
     }
 }
