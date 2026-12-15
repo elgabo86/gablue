@@ -48,6 +48,9 @@ avec deux paramètres :
   `Info(...)` a gagné un 6e argument : JS et Rust doivent bouger ensemble) ;
 - ordre de parcours **stable** : `frameGeometry` (gauche→droite, puis
   haut→bas), départage par `internalId`. Jamais `stackingOrder`.
+- `__MASQUER_LAUNCHER__` : `true` en console quand un jeu tourne
+  (`masquer_launcher_au_cycle`), écarte la fenêtre `glauncher` (l'écran noir
+  resté derrière le jeu) de la liste parcourue.
 
 Repli si l'UUID est inconnu : `workspace.activeWindow`, puis bord de liste.
 Mesuré : L2 ×4 puis R2 ×4 parcourent 4 fenêtres et reviennent exactement sur

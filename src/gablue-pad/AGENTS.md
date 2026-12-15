@@ -363,7 +363,9 @@ panneau (signalé le 06/12/2026).
 résident) : même bascule sans ouvrir le menu — R2 vers l'app, L2 vers le jeu.
 Au bureau (aucun jeu publié) les deux cyclent **toutes** les fenêtres dans
 l'ordre de la pile, R2 en avant, L2 en arrière (`CYCLE_JS`, même ancre que le
-cyclage du panneau). Deux pièges trouvés en le testant le 23/11/2026 :
+cyclage du panneau). **En console pendant une partie, glauncher n'est pas une
+cible du cyclage** (écran noir derrière le jeu) : L2/R2 l'écartent comme le
+panneau ouvert. Deux pièges trouvés en le testant le 23/11/2026 :
 (1) pas de garde « déjà sur la cible » — une app lancée pendant une partie est
 *active* sous la fenêtre plein écran, donc la garde refusait la bascule qui
 sert justement à révéler l'app ; la direction s'applique toujours, rejouée elle

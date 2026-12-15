@@ -945,6 +945,11 @@ l'activer.
 et parcourant un ordre **stable** (position à l'écran), jamais `stackingOrder` —
 celui-ci change à chaque activation, ce qui faisait rebondir L2 sur les deux
 dernières fenêtres au lieu de parcourir la pile (constaté à l'usage, 17/11/2026).
+**En console pendant une partie, la fenêtre de glauncher (l'écran noir resté
+derrière le jeu) est retirée du cycle** (`__MASQUER_LAUNCHER__`, calculé par
+`masquer_launcher_au_cycle` : session console + `lire_jeux_actifs` non vide) —
+L2/R2 ne doit pas basculer sur du noir ni masquer le jeu. Le même script sert
+au panneau et au combo hors panneau (`bascule_combo` → `cycler_fenetres`).
 Détail du script et de la signature D-Bus : `kwin/AGENTS.md`.
 
 Les icônes sont préchargées **à l'ouverture de la liste** (SVG rastérisé une

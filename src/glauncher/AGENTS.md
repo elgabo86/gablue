@@ -1023,6 +1023,17 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   par `evaluateScript` réécrirait `plasma-org.kde.plasma.desktop-appletsrc`
   (écarté le 22/11). Vérifié par capture de la bande du bas pendant le
   lancement : 0 image de barre sur 561.
+- **Focus rendu au jeu après un popup de lancement** (15/12/2026) : quand un jeu
+  ouvre d'abord un popup (confirmation/choix de gwine ou lgplaunch, dialogue du
+  jeu), l'écran noir du launcher peut redevenir la fenêtre active quand le popup
+  se ferme ; le jeu déjà plein écran restait alors derrière lui. `rendreFocus`
+  (appelée par le balayage, `windowAdded` et `surActivation`) rend le focus au
+  jeu plein écran non encore « rendu au bureau » **seulement** si la fenêtre
+  active est celle du launcher (ou aucune) : une app compagne ou un popup encore
+  ouvert ne sont jamais volés, et un jeu rendu au bureau (Alt-Tab) non plus. Le
+  garde-fou `MAX_AU_DESSUS` retire `keepAbove` sans marquer la fenêtre « rendue
+  au bureau » si elle n'a jamais été devant, pour qu'elle puisse encore reprendre
+  le focus après la fermeture du popup.
 - **Filet `uncurtain` en fin de partie** : si le jeu meurt avant que le script
   n'ait rendu la main, `kwin::release` charge un dernier script (nom unique par
   relève : KWin renvoie `-1` pour un nom déjà pris) qui retire `keepAbove` de la

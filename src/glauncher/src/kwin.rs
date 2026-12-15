@@ -513,6 +513,18 @@ function rendreAuBureau(w, k) {{
     console.info("glauncher : barre Plasma rendue au bureau");
 }}
 
+// L'écran noir du launcher a repris le focus (popup refermé, fenêtre du jeu
+// arrivée derrière lui) : rendre la main au jeu déjà plein écran, sinon on
+// reste bloqué sur l'écran noir. Jamais si une autre fenêtre est devant (app
+// compagne, popup encore ouvert) ni si le jeu a déjà été rendu au bureau.
+function rendreFocus(jeu, k) {{
+    if (!jeu || jeu.deleted || rendues[k] || !jeu.fullScreen) return;
+    const act = workspace.activeWindow;
+    if (act === jeu) return;
+    if (act && Number(act.pid) !== LAUNCHER) return;
+    workspace.activeWindow = jeu;
+}}
+
 // Garde l'écran noir actif tant que la fenêtre du jeu n'est pas plein écran.
 function couvrir(jeu) {{
     if (jeu.fullScreen) {{
@@ -547,6 +559,7 @@ function traiter(w) {{
     }}
     if (!rendues[k] && !w.keepAbove) devantLaBarre(w, true);
     couvrir(w);
+    if (!rendues[k]) rendreFocus(w, k);
     if (rendues[k]) return;
     if (w.fullScreen && w === workspace.activeWindow) {{
         if (auDessus[k] === undefined) auDessus[k] = Date.now();
@@ -554,12 +567,36 @@ function traiter(w) {{
     }} else {{
         auDessus[k] = undefined;
     }}
-    if (age > MAX_AU_DESSUS) rendreAuBureau(w, k);
+    if (age > MAX_AU_DESSUS) {{
+        if (w === workspace.activeWindow) {{
+            rendreAuBureau(w, k);
+        }} else {{
+            // garde-fou : ne plus couvrir la barre, mais ne pas marquer la
+            // fenêtre « rendue au bureau » si elle n'a jamais été devant
+            // (popup encore ouvert) — elle doit encore pouvoir prendre le focus
+            devantLaBarre(w, false);
+            auDessus[k] = undefined;
+            decouvrir();
+        }}
+    }}
 }}
 
 function sweep() {{
     const list = workspace.windowList ? workspace.windowList() : workspace.clientList();
     for (let i = 0; i < list.length; i++) traiter(list[i]);
+}}
+
+// Le launcher vient de reprendre le focus (popup refermé) : rendre au jeu tout
+// de suite plutôt que d'attendre le balayage, qui laisserait voir l'écran noir.
+function surActivation(w) {{
+    if (w && Number(w.pid) === LAUNCHER) {{
+        const list = workspace.windowList ? workspace.windowList() : workspace.clientList();
+        for (let i = 0; i < list.length; i++) {{
+            if (estJeu(list[i])) rendreFocus(list[i], cle(list[i]));
+        }}
+        return;
+    }}
+    traiter(w);
 }}
 
 sweep();
@@ -568,7 +605,7 @@ devantLaBarre(fenetreLauncher(), true);
 const added = workspace.windowAdded ? workspace.windowAdded : workspace.clientAdded;
 if (added && added.connect) added.connect(traiter);
 const activated = workspace.windowActivated ? workspace.windowActivated : workspace.clientActivated;
-if (activated && activated.connect) activated.connect(traiter);
+if (activated && activated.connect) activated.connect(surActivation);
 
 // une fenêtre créée pendant une relève du script n'attend pas la suivante
 const timer = new QTimer();
@@ -834,6 +871,14 @@ mod tests {
         assert!(body.contains("JEUNE = 3000"), "un plein écran retiré n'est pas remis");
         assert!(body.contains("workspace.activeWindow = launcher"), "l'écran noir couvre");
         assert!(body.contains("w.fullScreen = true"));
+        assert!(
+            body.contains("function rendreFocus") && body.contains("Number(act.pid) !== LAUNCHER"),
+            "le jeu reprend le focus quand l'écran noir du launcher l'a récupéré"
+        );
+        assert!(
+            body.contains("function surActivation") && body.contains("activated.connect(surActivation)"),
+            "la reprise du focus par le launcher rend la main au jeu sans attendre le balayage"
+        );
         assert!(body.contains("windowAdded"), "les fenêtres tardives sont visées");
         assert!(
             body.contains("windowActivated"),

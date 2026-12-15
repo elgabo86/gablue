@@ -3630,7 +3630,11 @@ impl App {
         // les deux dernières fenêtres).
         let script = CYCLE_JS
             .replace("__CIBLE__", &self.win.uuid)
-            .replace("__SENS__", if sens < 0 { "-1" } else { "1" });
+            .replace("__SENS__", if sens < 0 { "-1" } else { "1" })
+            .replace(
+                "__MASQUER_LAUNCHER__",
+                if self.masquer_launcher_au_cycle() { "true" } else { "false" },
+            );
         let chemin = format!("/tmp/opencode/kwin-cycle-{}.js", std::process::id());
         let chemin = chemin.as_str();
         if std::fs::write(chemin, script).is_err() {
@@ -4553,6 +4557,13 @@ impl App {
         self.cycler_fenetres(sens);
     }
 
+    /// En console, pendant une partie, le cycle L2/R2 ne doit pas tomber sur
+    /// l'écran noir de glauncher resté derrière le jeu : ce n'est pas une cible
+    /// de bascule, et y aller affiche juste du noir et masque le jeu.
+    fn masquer_launcher_au_cycle(&self) -> bool {
+        self.session_console && !lire_jeux_actifs().is_empty()
+    }
+
     /// Active la fenêtre suivante (`sens > 0`) ou précédente dans la pile —
     /// script KWin jetable, même ancre que le cyclage du panneau (UUID de la
     /// fenêtre active, jamais devinée).
@@ -4564,7 +4575,11 @@ impl App {
         };
         let script = CYCLE_JS
             .replace("__CIBLE__", &self.win.uuid)
-            .replace("__SENS__", &sens.to_string());
+            .replace("__SENS__", &sens.to_string())
+            .replace(
+                "__MASQUER_LAUNCHER__",
+                if self.masquer_launcher_au_cycle() { "true" } else { "false" },
+            );
         let chemin = format!("/tmp/opencode/kwin-cycle-{}.js", std::process::id());
         if std::fs::write(&chemin, script).is_err() {
             println!("CYCLE: ECRITURE IMPOSSIBLE");
@@ -8277,14 +8292,20 @@ const PAS_MIN: Duration = Duration::from_millis(140);
 const TAILLE_GLYPHE: i32 = 24;
 
 /// Script KWin jetable du cyclage L2/R2 : `__CIBLE__` = UUID de la fenêtre
-/// active, `__SENS__` = -1 (précédente) / +1 (suivante).
+/// active, `__SENS__` = -1 (précédente) / +1 (suivante),
+/// `__MASQUER_LAUNCHER__` = `true` en console pendant une partie (l'écran noir
+/// de glauncher reste ouvert derrière le jeu et ne doit pas être une cible).
 const CYCLE_JS: &str = r#"var cible = "__CIBLE__";
 var sens = __SENS__;
+var masquerLauncher = __MASQUER_LAUNCHER__;
 var ws = workspace.stackingOrder;
 var l = [];
 for (var i = 0; i < ws.length; i++) {
     var w = ws[i];
     if (!w.normalWindow || w.skipTaskbar || !w.resourceClass) {
+        continue;
+    }
+    if (masquerLauncher && String(w.resourceClass) === "glauncher") {
         continue;
     }
     l.push(w);
