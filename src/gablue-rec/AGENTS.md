@@ -295,6 +295,15 @@ débit nominal. Ordres de grandeur pour un envoi :
   Levier de banc : `GPAD_EGL=1` force la conversion même sur `AR30` (seul moyen
   de tester cette voie sans redémarrer KWin). Le démon garde 4 BO de
   destination (8 Mo chacun en 1080p) tant que la capture est ouverte.
+- **Plage colorimétrique : `scale_vaapi` sort en FULL range BT.709 par défaut**
+  (mesuré 15/12/2026 : rouge `(255,0,0)` → `Y=55 U=98 V=255`), et sans tag VUI
+  (`video_signal_type_present_flag=0`) les lecteurs supposent limited → vidéo
+  plus sombre et fade (noirs écrasés, blancs/couleurs saturés ; luminance
+  moyenne 21,5 au lieu de 33,7 sur une frame de jeu). Le graphe force donc
+  `out_range=limited:out_color_matrix=bt709` et l'encodeur pose
+  `AVCOL_RANGE_MPEG` + BT.709 (primaires/transfert/matrice), recopiés dans les
+  `codecpar` mp4 et TS — même espace que `rgb_vers_yuv` du curseur. Les vieux
+  clips (full-range non tagués) ne sont pas retagés.
 - **Voie Vulkan mesurée puis écartée (06/12/2026)** : le banc complet a été
   écrit et exécuté sur le vrai scanout. Ce qui **marche** : RADV importe le
   buffer AB30+DCC de KWin (liste de modificateurs ; la création « explicit »

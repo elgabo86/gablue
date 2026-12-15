@@ -1210,7 +1210,15 @@ static int qp_du_niveau(int qualite)
 static int graphe_ouvre(struct etat *e)
 {
     char chaine[256];
-    snprintf(chaine, sizeof chaine, "hwmap=mode=read:derive_device=vaapi,scale_vaapi=w=%d:h=%d:format=%s",
+    /* Sans out_range/out_color_matrix, VAAPI VPP sort en FULL range BT.709
+     * (mesuré : rouge (255,0,0) -> Y=55 U=98 V=255) alors que le flux n'était
+     * pas tagué : les lecteurs supposent limited et écrasent les noirs/tons
+     * sombres, saturent les blancs — vidéo plus sombre et fade. On force
+     * limited BT.709, le standard H.264/HEVC, et on le tague à l'encodeur
+     * (voir encodeur_ouvre) : le curseur (rgb_vers_yuv) est déjà dans cet
+     * espace. */
+    snprintf(chaine, sizeof chaine,
+             "hwmap=mode=read:derive_device=vaapi,scale_vaapi=w=%d:h=%d:format=%s:out_range=limited:out_color_matrix=bt709",
              e->cfg.res_w, e->cfg.res_h,
              (e->cfg.dix_bits && !strcmp(e->cfg.codec, "h265")) ? "p010" : "nv12");
 
@@ -1263,6 +1271,12 @@ static int encodeur_ouvre(struct etat *e, AVFrame *vf)
     e->enc->gop_size = e->fps_enc;
     e->enc->max_b_frames = 0;
     e->enc->hw_frames_ctx = av_buffer_ref(vf->hw_frames_ctx);
+    /* mêmes paramètres que scale_vaapi : limited BT.709, écrits dans le VUI
+     * et recopiés dans les codecpar mp4/TS par avcodec_parameters_from_context */
+    e->enc->color_range = AVCOL_RANGE_MPEG;
+    e->enc->colorspace = AVCOL_SPC_BT709;
+    e->enc->color_primaries = AVCOL_PRI_BT709;
+    e->enc->color_trc = AVCOL_TRC_BT709;
     if (!strcmp(e->cfg.codec, "h264"))
         e->enc->profile = AV_PROFILE_H264_HIGH;
     else
