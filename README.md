@@ -26,9 +26,9 @@ Images and the system are continuously updated, following the latest Fedora rele
 
 | Component | Version |
 |---|---|
-| Last build | 2026-12-13 |
+| Last build | 2026-12-15 |
 | Fedora | 45 |
-| Kernel (OGC) | 7.3.6 (rev 4.1) |
+| Kernel (OGC) | 7.3.8 (rev 4.1) |
 | Mesa (Terra) | 26.3.2 |
 | KDE Plasma | 6.8.4 |
 | NVIDIA (open) | 620.85.02 |
