@@ -7,7 +7,15 @@
 setup_wine_environment() {
     local exe_path="$1"
     local env_vars="${2:-}"
-    
+
+    # Préchargements destinés au seul processus Wine (runtime CPU + shim
+    # statfs). Ne jamais les exporter dans le shell gwine : avec WINEPREFIX
+    # défini, le constructeur de LinUwUx coûte ~0,5 s par processus ; chaque
+    # commande interne (cat /proc, awk, readlink, sleep, pgrep…) prendrait
+    # 0,5 s et le lancement ~20 s (vécu 18/12/2026). Accumulés ici puis
+    # transmis au seul Wine par sandbox.sh ou launcher-main.sh.
+    GWINE_WINE_PRELOAD=""
+
     export WINEPREFIX="$HOME_REAL/Windows/Prefix"
     mkdir -p "$WINEPREFIX"
     
@@ -152,7 +160,7 @@ setup_wine_environment() {
                 fi
             fi
             if [ -f "$shim64" ] && [ -f "$shim32" ]; then
-                export LD_PRELOAD="$GWINE_LIB_DIR/\$LIB/composefs_statfs_shim.so${LD_PRELOAD:+:$LD_PRELOAD}"
+                GWINE_WINE_PRELOAD="$GWINE_LIB_DIR/\$LIB/composefs_statfs_shim.so${GWINE_WINE_PRELOAD:+:$GWINE_WINE_PRELOAD}"
                 echo "Overlayfs statfs shim active (rootfs f_bavail=0)"
             fi
         fi
@@ -163,6 +171,15 @@ setup_wine_environment() {
     # LinUwUx par défaut, Artitux pour les releases Artifact (artifact.dll).
     if command -v runtime_enable_for_exe &>/dev/null; then
         runtime_enable_for_exe "$exe_path"
+    fi
+
+    # LD_PRELOAD effectif du processus Wine : runtimes gwine (ordre
+    # runtime:shim) puis éventuel LD_PRELOAD hérité de la session (ex.
+    # gablue-composefs-fix). Non exporté : seuls bwrap/le lancement Wine
+    # le posent dans l'environnement de l'enfant.
+    GWINE_WINE_LD_PRELOAD="$GWINE_WINE_PRELOAD"
+    if [ -n "${LD_PRELOAD:-}" ]; then
+        GWINE_WINE_LD_PRELOAD="${GWINE_WINE_LD_PRELOAD:+${GWINE_WINE_LD_PRELOAD}:}${LD_PRELOAD}"
     fi
 
     # Configuration du cache DXVK - utiliser le chemin standard avec symlink

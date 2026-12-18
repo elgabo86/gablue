@@ -288,11 +288,15 @@ build_bwrap_env_vars() {
     bwrap_add --setenv WINE "$WINE_BIN"
     bwrap_add --setenv PATH "$PATH"
     
-    if [ -n "${LD_PRELOAD:-}" ]; then
-        bwrap_add --setenv LD_PRELOAD "$LD_PRELOAD"
-    else
-        bwrap_add --setenv LD_PRELOAD ""
+    # Préchargements Wine (runtime CPU + shim statfs) accumulés à part :
+    # le shell gwine ne doit pas les hériter (constructeur LinUwUx ~0,5 s
+    # par processus avec WINEPREFIX). On transmet le LD_PRELOAD effectif
+    # au seul processus lancé dans bwrap.
+    local wine_ld_preload="${GWINE_WINE_LD_PRELOAD:-}"
+    if [ -z "$wine_ld_preload" ] && [ -n "${LD_PRELOAD:-}" ]; then
+        wine_ld_preload="$LD_PRELOAD"
     fi
+    bwrap_add --setenv LD_PRELOAD "$wine_ld_preload"
     
     [ -n "${WINE_TMPDIR:-}" ] && bwrap_add --setenv WINE_TMPDIR "$WINE_TMPDIR"
     [ -n "${TMP:-}" ] && bwrap_add --setenv TMP "$TMP"

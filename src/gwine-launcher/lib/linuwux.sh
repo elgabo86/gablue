@@ -123,9 +123,13 @@ linuwux_profil_possible() {
     return 0
 }
 
-# Pose LD_PRELOAD pour le lancement courant. Appelée par
-# setup_wine_environment() une fois le préfixe préparé, donc seuls le jeu et
-# ses processus Wine héritent du runtime (pas les installateurs ni wineboot).
+# Ajoute le runtime aux préchargements du futur processus Wine. Appelée par
+# setup_wine_environment() une fois le préfixe préparé : on n'exporte jamais
+# LD_PRELOAD dans le shell gwine, sinon chaque commande interne (cat, awk,
+# readlink, sleep, pgrep…) charge LinUwUx et paie ~0,5 s de constructeur avec
+# WINEPREFIX défini (~20 s de latence au lancement, vécu 18/12/2026). Seuls
+# le jeu et ses processus Wine héritent du runtime (pas les installateurs ni
+# wineboot).
 linuwux_enable_for_exe() {
     linuwux_init_paths
     local exe="$1"
@@ -141,7 +145,7 @@ linuwux_enable_for_exe() {
     linuwux_profil_possible || return 0
     linuwux_ensure || return 0
 
-    export LD_PRELOAD="$LINUWUX_SO${LD_PRELOAD:+:$LD_PRELOAD}"
+    GWINE_WINE_PRELOAD="$LINUWUX_SO${GWINE_WINE_PRELOAD:+:$GWINE_WINE_PRELOAD}"
 }
 
 ################################################################################
@@ -297,7 +301,7 @@ artitux_enable_for_exe() {
     artitux_profil_possible || return 0
     artitux_ensure || return 0
 
-    export LD_PRELOAD="$ARTITUX_SO${LD_PRELOAD:+:$LD_PRELOAD}"
+    GWINE_WINE_PRELOAD="$ARTITUX_SO${GWINE_WINE_PRELOAD:+:$GWINE_WINE_PRELOAD}"
 }
 
 # Répartiteur : Artitux pour les releases Artifact, LinUwUx sinon. Les deux

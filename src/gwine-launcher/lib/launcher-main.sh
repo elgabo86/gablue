@@ -168,29 +168,38 @@ launch_wine_game() {
     local wine_pid=""
     
     if [ "$nosandbox_mode" = true ]; then
+        # LD_PRELOAD des runtimes gwine réservé au processus Wine : jamais
+        # exporté dans le shell, pour ne pas ralentir les commandes internes.
+        local wine_ld_preload="${GWINE_WINE_LD_PRELOAD:-${LD_PRELOAD:-}}"
         if [ "${_GWINE_USING_KERNEL_OVERLAY:-false}" = "true" ]; then
             # Kernel overlay sans sandbox : wrapper wine dans unshare
-            local kernel_cmd
+            local kernel_cmd kernel_preload_env=""
             kernel_cmd="$(_gwine_kernel_overlay_mount_script)"
+            if [ -n "$wine_ld_preload" ]; then
+                kernel_preload_env="LD_PRELOAD=$(printf '%q' "$wine_ld_preload") "
+            fi
             if [ "$use_mangohud" = true ]; then
                 export MANGOHUD=1
-                kernel_cmd+="exec env MANGOHUD=1 \"$MANGOHUD_BIN\" \"$WINE_BIN\" \"$exe_path\" $game_args"
+                kernel_cmd+="exec env ${kernel_preload_env}MANGOHUD=1 \"$MANGOHUD_BIN\" \"$WINE_BIN\" \"$exe_path\" $game_args"
             else
-                kernel_cmd+="exec \"$WINE_BIN\" \"$exe_path\" $game_args"
+                kernel_cmd+="exec env ${kernel_preload_env}\"$WINE_BIN\" \"$exe_path\" $game_args"
             fi
             echo "Lancement avec kernel overlayfs (unshare, sans sandbox)..."
             unshare -U -m --map-root-user bash -c "$kernel_cmd" </dev/null &
             wine_pid=$!
             GWINE_GAME_PID=$wine_pid
             export GWINE_GAME_PID
-        elif [ "$use_mangohud" = true ]; then
-            export MANGOHUD=1
-            env MANGOHUD=1 "$MANGOHUD_BIN" "$WINE_BIN" "$exe_path" $game_args </dev/null &
-            wine_pid=$!
-            GWINE_GAME_PID=$wine_pid
-            export GWINE_GAME_PID
         else
-            "$WINE_BIN" "$exe_path" $game_args </dev/null &
+            local -a wine_env=(env)
+            if [ -n "$wine_ld_preload" ]; then
+                wine_env+=("LD_PRELOAD=$wine_ld_preload")
+            fi
+            if [ "$use_mangohud" = true ]; then
+                export MANGOHUD=1
+                "${wine_env[@]}" MANGOHUD=1 "$MANGOHUD_BIN" "$WINE_BIN" "$exe_path" $game_args </dev/null &
+            else
+                "${wine_env[@]}" "$WINE_BIN" "$exe_path" $game_args </dev/null &
+            fi
             wine_pid=$!
             GWINE_GAME_PID=$wine_pid
             export GWINE_GAME_PID
