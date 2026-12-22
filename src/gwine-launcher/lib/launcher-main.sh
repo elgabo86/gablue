@@ -20,6 +20,7 @@ launch_wine_game() {
     fi
     
     apply_padfix_setting
+    ensure_display_deviceclass_links
     
     require_wine
     

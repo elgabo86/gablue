@@ -366,6 +366,85 @@ restore_padfix_setting() {
     fi
 }
 
+# Répare les liens DeviceClasses des adaptateurs d'affichage
+#
+# win32u (link_device) crée la sous-clé `#` (avec Control\Linked=1) des
+# interfaces display en REG_OPTION_VOLATILE : au boot suivant le GPU est relu
+# depuis le registre sans rejouer link_device, la sous-clé a disparu, SetupDi
+# n'énumère plus aucun adaptateur display et wbemprox échoue sur
+# Win32_VideoController. Les jeux qui interrogent WMI sans gérer l'échec
+# crashent (DOOM 64/KEX : page fault après `SELECT VideoProcessor`, vécu
+# 22/12/2026, Wine 11.0.485256). On réécrit ces sous-clés dans system.reg
+# avant le lancement ; idempotent (seules les manquantes sont ajoutées).
+ensure_display_deviceclass_links() {
+    local SYSTEM_REG="$WINEPREFIX/system.reg"
+
+    [ -f "$SYSTEM_REG" ] || return 0
+
+    local added
+    added="$(awk -v ts="$(date +%s)" '
+        function norm(s) { gsub(/\\\\/, "|", s); return s }
+        BEGIN {
+            bs = "\\"
+            # GUID_DEVINTERFACE_DISPLAY_ADAPTER et GUID_DEVINTERFACE_DISPLAY_DEVICE_ARRIVAL
+            want["{1CA05180-A699-450A-9A0C-DE4FBE3DDD89}"] = 1
+            want["{5B45201D-F2F2-4F3B-85BB-30FF1F953599}"] = 1
+        }
+        {
+            lines[NR] = $0
+            if (/^\[/) {
+                raw = $0
+                sub(/^\[/, "", raw)
+                sub(/\].*$/, "", raw)
+                paths[NR] = raw
+                npaths[NR] = norm(raw)
+            }
+        }
+        END {
+            for (i = 1; i <= NR; i++) {
+                if (!(i in npaths)) continue
+                present[npaths[i]] = 1
+                n = split(npaths[i], p, "|")
+                # System|ControlSet001|Control|DeviceClasses|{GUID}|<name>
+                if (n == 6 && p[1] == "System" && p[3] == "Control" && p[4] == "DeviceClasses" && (p[5] in want))
+                    candidates[i] = 1
+            }
+            for (i = 1; i <= NR; i++) {
+                if (!(i in candidates)) continue
+                path = npaths[i]
+                if (present[path "|#|Control"]) continue
+                instance = ""
+                for (j = i + 1; j <= NR && lines[j] != ""; j++) {
+                    if (lines[j] ~ /^"DeviceInstance"=/) {
+                        instance = lines[j]
+                        sub(/^"DeviceInstance"="/, "", instance)
+                        sub(/"$/, "", instance)
+                        break
+                    }
+                }
+                if (instance == "") continue
+                split(path, p, "|")
+                guid = p[5]
+                inst = instance
+                gsub(/\\\\/, "#", inst)
+                print ""
+                if (!present[path "|#"]) {
+                    print "[" paths[i] bs bs "#] " ts
+                    print "\"SymbolicLink\"=\"" bs bs bs bs "?" bs bs inst "#" guid "\""
+                    print ""
+                }
+                print "[" paths[i] bs bs "#" bs bs "Control] " ts
+                print "\"Linked\"=dword:00000001"
+            }
+        }
+    ' "$SYSTEM_REG")"
+
+    if [ -n "$added" ]; then
+        printf '%s\n' "$added" >> "$SYSTEM_REG"
+        echo "Liens DeviceClasses display réparés"
+    fi
+}
+
 # Configure les clés de registre pour SDL Input (DInput/XInput mapping)
 # Usage: configure_sdl_input_registry
 configure_sdl_input_registry() {

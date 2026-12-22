@@ -258,6 +258,7 @@ launch_joypad_test() {
     ensure_wineprefix
     
     apply_padfix_setting
+    ensure_display_deviceclass_links
     
     echo "WINEPREFIX: $WINEPREFIX"
     echo "Utilitaire: joy.cpl (Panneau de configuration des manettes)"
