@@ -1,0 +1,12 @@
+# Nettoyage des montages morts sous /run/media après arrachage d'un disque
+# externe (câble coupé). Un montage encore occupé (processus dont le cwd ou un
+# fichier ouvert vit dessus) survit à la disparition du périphérique : udisks
+# ne peut pas le démonter, et au rebranchement le disque prend un autre nom
+# (t51 au lieu de t5), donc un autre chemin que celui de config.toml.
+#
+# Le helper tourne en root (udev) : seul root peut démonter un montage dont la
+# source a disparu. Sur remove, pas de filtre ID_FS_USAGE : la base udev peut
+# être incomplète au retrait d'un périphérique ; sur add, on cible les systèmes
+# de fichiers pour ne pas lancer le script à chaque événement bloc inutile.
+ACTION=="remove", SUBSYSTEM=="block", RUN+="/usr/libexec/gablue-clean-stale-media"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/libexec/gablue-clean-stale-media"

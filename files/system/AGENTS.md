@@ -296,6 +296,21 @@ Drop-ins dans `*.service.d/`, appliqués à l'échelle du système (priorité pl
   (constaté au banc). Testé au banc le 23/11/2026 (montage/parcours d'un
   évènement udev factice/démontage, guetteur de session) ; le branchement réel
   en session console reste à vérifier.
+- **Nettoyage des montages morts** (`/usr/lib/udev/rules.d/99-gablue-stale-media.rules`
+  + `/usr/libexec/gablue-clean-stale-media`) : sur `remove` de tout périphérique
+  bloc et sur `add` d'un système de fichiers, un helper root parcourt
+  `/run/media/*/*` et, si la source est `missing disk` ou un `/dev/...` absent,
+  fait `umount -l` puis `rmdir` du dossier vide (jamais de `rm -rf`). Sans lui,
+  un montage encore occupé (processus dont le cwd ou un fichier ouvert vit
+  dessus) survit à l'arrachage du disque — udisks ne peut pas le démonter et
+  l'utilisateur non plus — puis le même disque revient avec un nom suffixé
+  (`t51` au lieu de `t5`, constaté le 22/12/2026 sur le T5 au câble abîmé),
+  donc un autre chemin que celui de `config.toml`. Complète
+  `gablue-disk-automount` (session jeu, où `udisksctl unmount` ne peut rien
+  contre une source disparue) et `clean-media` (manuel, dossiers vides).
+  Testé au banc le 22/12/2026 dans un namespace de montage (bind mount
+  `/dev/sdc1` sain laissé intact, puis source masquée → montage détaché et
+  dossier retiré) ; le déclenchement udev réel au branchement reste à vérifier.
 - **gablue-login-theme.service** et **gablue-login-greeter.service** (utilisateur, greeter seulement) : l'écran de connexion — `login-bridge.sh theme` écrit le `kdeglobals` du compte `plasmalogin` **avant** `plasma-login-kwin_wayland.service` (qui le lit à son démarrage), puis `login-bridge.sh pad` ouvre le pointeur manette et le clavier visuel **au premier mouvement** d'une manette (jamais au simple branchement). Les deux sont `WantedBy=plasma-login-wayland.target` (cible qui n'existe que dans la session de `plasmalogin`), réglées par `/etc/gablue/login.conf` (`pad`, `dark`), écrites par `/usr/libexec/gablue-login` et exposées par le dialogue « Écran de connexion… » de Gablue Manager. Contrat → `src/gablue-pad/AGENTS.md`
 - **plasma-foreground-booster.service.d/10-after-plasmashell.conf** : `After=plasma-plasmashell.service`, correctif upstream kcgroups 0.2 absent du paquet Terra 0.1-3. Sans lui le booster démarre en parallèle du compositeur, Wayland n'existe pas encore, Qt ne trouve aucun plugin de plateforme et **abort** (coredump à chaque login, service relancé ensuite par `Restart=on-failure`). Après le bump Terra vers 0.2 le fichier devient un doublon inoffensif, à retirer. `plasmashell` plutôt que `plasma-kwin_wayland` : en `Type=dbus`, son « started » prouve un démarrage réel, alors que KWin en `Type=simple` peut être lancé sans avoir créé le socket
 

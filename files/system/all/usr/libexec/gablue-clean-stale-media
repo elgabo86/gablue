@@ -1,0 +1,68 @@
+#!/usr/bin/bash
+
+# gablue-clean-stale-media — retire les montages MORTS sous /run/media
+#
+# Un disque externe arraché (câble coupé, constaté sur le T5 le 22/12/2026)
+# dont le montage est encore occupé (processus dont le cwd ou un fichier ouvert
+# vit dessus) reste monté « mort » dans /run/media/<utilisateur>/<libellé> :
+# udisks ne peut pas le démonter, et au rebranchement le même disque prend le
+# nom suivant (t51 au lieu de t5), donc un autre chemin que celui écrit dans
+# config.toml. Un montage mort laissé en place casserait tous les jeux du
+# disque.
+#
+# Appelé par la règle udev 99-gablue-stale-media.rules à chaque add/remove de
+# périphérique bloc. Tourne en root (udev) : un utilisateur ne peut pas
+# démonter un montage dont la source a disparu. On ne touche qu'aux montages
+# dont la source est absente (ou « missing disk ») : démontage paresseux puis
+# rmdir du dossier vide — jamais de rm -rf.
+
+set -uo pipefail
+
+# udev fournit un environnement minimal : PATH explicite pour findmnt/umount/
+# rmdir/logger.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+log() {
+    logger -t gablue-clean-stale-media -- "$*" 2>/dev/null || true
+}
+
+nettoyer() {
+    local point=$1 source
+
+    # Ne traiter que les vrais points de montage (findmnt lit mountinfo).
+    findmnt -rno TARGET --mountpoint "$point" >/dev/null 2>&1 || return 0
+    source=$(findmnt -rno SOURCE --mountpoint "$point" 2>/dev/null | head -n 1)
+    # Sous-volume Btrfs : la source s'écrit « /dev/sda1[/subvol] ».
+    source=${source%%\[*}
+
+    case "$source" in
+        *missing*)
+            ;;
+        /dev/*)
+            # Périphérique encore présent : montage sain, ne pas toucher.
+            [ -e "$source" ] && return 0
+            ;;
+        *)
+            # Source non gérée (tmpfs, réseau…) : on ne touche à rien.
+            return 0
+            ;;
+    esac
+
+    log "montage mort : $point (source « ${source:-inconnue} » absente) — démontage paresseux"
+    if umount -l -- "$point"; then
+        if rmdir -- "$point" 2>/dev/null; then
+            log "dossier retiré : $point"
+        else
+            log "dossier non retiré (occupé ou non vide) : $point"
+        fi
+    else
+        log "démontage impossible : $point"
+    fi
+}
+
+shopt -s nullglob
+for point in /run/media/*/*; do
+    [ -d "$point" ] || continue
+    nettoyer "$point"
+done
