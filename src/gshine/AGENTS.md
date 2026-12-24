@@ -533,6 +533,19 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   surface de jeu, les coordonnées absolues `{t:"mouse", kind:"move", abs}`
   sont envoyées (le clic reste nécessaire pour le clavier et le focus ;
   `mousedown`/`click` focalisent toujours la surface).
+- **Masquage auto du curseur sur la vidéo (24/12/2026)** : en lecture
+  (`videoState === "playing"`), quand le pointeur est sur `.videoWrap` hors
+  contrôles interactifs (`#touchPad`, boutons, liens, champs), le curseur est
+  masqué (`cursor: none`, classe `.cursor-hidden`) après
+  `GAME_CURSOR_HIDE_IDLE_MS = 2000` sans mouvement ; il réapparaît
+  immédiatement au `pointermove`/`pointerdown`/`wheel` et reste visible sur
+  l'interface, en attente/arrêt, en pointer lock (déjà masqué nativement) ou
+  si l'onglet est caché. Hook `__gshineCursorState()` (`hidden`,
+  `hideDelayMs`, `overGameArea`, `classActive`, `cursor`, `videoCursor`) et
+  `__gshineInputState().cursorHidden`. Preuve sans jeu :
+  `python3 tests/cursor_autohide_headless.py` (visible au mouvement, masqué
+  après 2 s sur la vidéo, réaffiché au mouvement, jamais masqué sur
+  l'interface, réaffiché hors lecture).
 - **Clavier/souris toujours actif (TK-73)** : l'option `#inputToggle`
   (case Clavier/souris) et la persistance `gshine.input` sont supprimées ;
   `inputEnabled = true` par défaut, clic vidéo → capture clavier/souris
@@ -1852,9 +1865,10 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
 - **Clavier/souris (TK-11)** : option `#inputToggle` (cochée par défaut,
   persistée en localStorage) ; clic sur la vidéo (`tabindex="0"`) donne le
   focus et active la capture clavier/souris avec un **pointeur libre** (pas de
-  pointer lock ni de curseur caché : la souris est envoyée en coordonnées
-  absolues normalisées, le curseur de l'hôte reste visible et utilisable hors
-  vidéo). Envoi WS dédié :
+  pointer lock ; la souris est envoyée en coordonnées absolues normalisées ;
+  le curseur reste utilisable hors vidéo et réapparaît au moindre mouvement
+  sur la vidéo, où il ne se masque qu'après 2 s d'inactivité — cf. masquage
+  auto du curseur). Envoi WS dédié :
   `{t:"key", code, down}` avec `KeyboardEvent.code` physique (AZERTY
   préservé : touche A = code `KeyQ` → evdev `KEY_Q` → keycode X11 24), répétition
   ignorée (`ev.repeat` + état maintenu serveur) ; `{t:"mouse", kind:"move",

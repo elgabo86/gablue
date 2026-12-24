@@ -206,8 +206,12 @@ class TestFrontClavierSouris(unittest.TestCase):
             "movementX",
             "pointerLockMovementIsSpike",
             "pointerLockSpikesDropped",
+            "GAME_CURSOR_HIDE_IDLE_MS",
+            "noteGameCursorActivity",
+            "__gshineCursorState",
         ):
             self.assertIn(needle, js)
+        self.assertIn(".videoWrap.cursor-hidden", html)
 
 
 if __name__ == "__main__":

@@ -893,6 +893,7 @@
     pointerLockActive = !!el && (el === video || el === wsCanvas);
     lastRawPointerAt = 0;
     pointerLockButtons = 0;
+    armGameCursorHideTimer();
     if (!pointerLockActive) {
       heldButtons.forEach((b) => sendMouseButton(b, false));
       heldButtons = new Set();
@@ -995,6 +996,91 @@
   function inputSurfaces() {
     return wsCanvas ? [video, wsCanvas] : [video];
   }
+
+  // Masquage auto du curseur sur la zone de jeu : en lecture, après 2 s sans
+  // mouvement souris au-dessus de la vidéo (hors contrôles interactifs), le
+  // curseur disparaît ; il réapparaît au premier mouvement/clic/molette ou en
+  // quittant la zone. Jamais en pointer lock (déjà masqué nativement), en
+  // attente/arrêt, ni quand le pointeur est sur l'interface.
+  const GAME_CURSOR_HIDE_IDLE_MS = 2000;
+  const videoWrapEl = document.querySelector(".videoWrap");
+  let gameCursorHideTimer = null;
+  let gameCursorHidden = false;
+  let gameCursorOverArea = false;
+
+  function setGameCursorHidden(hidden) {
+    const next = !!hidden;
+    if (next === gameCursorHidden) return;
+    gameCursorHidden = next;
+    if (videoWrapEl) videoWrapEl.classList.toggle("cursor-hidden", next);
+  }
+
+  function clearGameCursorHideTimer() {
+    if (gameCursorHideTimer != null) {
+      clearTimeout(gameCursorHideTimer);
+      gameCursorHideTimer = null;
+    }
+  }
+
+  function gameCursorCanHide() {
+    return (
+      videoState === "playing" &&
+      gameCursorOverArea &&
+      !pointerLockActive &&
+      !document.hidden
+    );
+  }
+
+  function armGameCursorHideTimer() {
+    clearGameCursorHideTimer();
+    if (!gameCursorCanHide()) {
+      setGameCursorHidden(false);
+      return;
+    }
+    gameCursorHideTimer = setTimeout(() => {
+      gameCursorHideTimer = null;
+      if (gameCursorCanHide()) setGameCursorHidden(true);
+    }, GAME_CURSOR_HIDE_IDLE_MS);
+  }
+
+  function resetGameCursorVisibility() {
+    clearGameCursorHideTimer();
+    setGameCursorHidden(false);
+  }
+
+  function noteGameCursorActivity(ev) {
+    if (ev && ev.pointerType && ev.pointerType !== "mouse") return;
+    const target = ev && ev.target;
+    const interactive =
+      target && target.closest
+        ? target.closest(
+            "#touchPad, #mobileHeaderRevealBtn, #audioBlockedHint, button, a, input, select, textarea"
+          )
+        : null;
+    gameCursorOverArea =
+      !!videoWrapEl && !!target && videoWrapEl.contains(target) && !interactive;
+    setGameCursorHidden(false);
+    armGameCursorHideTimer();
+  }
+
+  window.addEventListener("pointermove", noteGameCursorActivity, { passive: true });
+  window.addEventListener("pointerdown", noteGameCursorActivity, { passive: true });
+  window.addEventListener("wheel", noteGameCursorActivity, { passive: true });
+  document.addEventListener("pointerleave", () => {
+    gameCursorOverArea = false;
+    resetGameCursorVisibility();
+  });
+  window.addEventListener("blur", () => {
+    gameCursorOverArea = false;
+    resetGameCursorVisibility();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      resetGameCursorVisibility();
+    } else if (gameCursorOverArea) {
+      armGameCursorHideTimer();
+    }
+  });
 
   for (const surface of inputSurfaces()) {
     surface.addEventListener("mousedown", (ev) => {
@@ -3045,6 +3131,7 @@
     updateStreamStatsVisibility();
     updateQualityEffectiveUi();
     updateMobileHeaderAutoHide();
+    armGameCursorHideTimer();
   }
 
   function cancelVideoFrameWatch() {
@@ -6962,10 +7049,23 @@
     pointerLockElement: document.pointerLockElement ? (document.pointerLockElement.id || document.pointerLockElement.tagName) : null,
     pointerLockError,
     pointerLockSpikesDropped,
+    cursorHidden: gameCursorHidden,
     button: mouseGrabBtnEl
       ? { disabled: mouseGrabBtnEl.disabled, pressed: mouseGrabBtnEl.getAttribute("aria-pressed"), visible: getComputedStyle(mouseGrabBtnEl).display !== "none" }
       : null,
   });
+  window.__gshineCursorState = () => ({
+    hidden: gameCursorHidden,
+    hideDelayMs: GAME_CURSOR_HIDE_IDLE_MS,
+    overGameArea: gameCursorOverArea,
+    classActive: !!(videoWrapEl && videoWrapEl.classList.contains("cursor-hidden")),
+    cursor: videoWrapEl ? getComputedStyle(videoWrapEl).cursor : null,
+    videoCursor: getComputedStyle(video).cursor,
+  });
+  window.__gshineSetVideoUi = (state, title, detail) => {
+    setVideoUi(state || "idle", title || "", detail || "");
+    return videoState;
+  };
   window.__gshineSendKey = (code, down) => {
     if (inputWsOpen()) {
       ws.send(JSON.stringify({ t: "key", code, down: !!down }));
