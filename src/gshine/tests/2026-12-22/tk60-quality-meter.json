@@ -1,0 +1,373 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "steps": {
+    "desktop": {
+      "live": {
+        "x": 10,
+        "y": 122,
+        "w": 279,
+        "h": 81,
+        "display": "flex",
+        "borderColor": "rgb(27, 36, 52)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage immédiat",
+        "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto",
+        "hasQuality": true,
+        "hasFps": false,
+        "hasSize": false,
+        "hasMango": false,
+        "hasPending": false,
+        "hasRestartBtn": false,
+        "controls": [
+          {
+            "w": 212,
+            "h": 31,
+            "visible": true
+          }
+        ]
+      },
+      "restart": {
+        "x": 10,
+        "y": 211,
+        "w": 279,
+        "h": 119,
+        "display": "flex",
+        "borderColor": "rgba(224, 185, 107, 0.38)",
+        "background": "rgba(224, 185, 107, 0.07)",
+        "label": "Réglage après relance",
+        "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         Afficher les stats\n        \n        Relancer",
+        "hasQuality": false,
+        "hasFps": true,
+        "hasSize": true,
+        "hasMango": true,
+        "hasPending": true,
+        "hasRestartBtn": true,
+        "controls": [
+          {
+            "w": 233,
+            "h": 31,
+            "visible": true
+          },
+          {
+            "w": 193,
+            "h": 31,
+            "visible": true
+          },
+          {
+            "w": 13,
+            "h": 13,
+            "visible": true
+          }
+        ]
+      },
+      "mangoChecked": false,
+      "meter": {
+        "hidden": false,
+        "display": "flex",
+        "level": "medium",
+        "label": "Auto : Moyenne · 2,5 Mbit/s",
+        "text": "",
+        "bars": 3,
+        "on": 2,
+        "barColors": [
+          "rgb(110, 164, 255)",
+          "rgb(110, 164, 255)",
+          "rgba(150, 170, 200, 0.24)"
+        ],
+        "adaptive": {
+          "activeQualityMode": null,
+          "paused": false,
+          "controller": {
+            "bitrate": 2500000,
+            "effective": "medium",
+            "scale": 0.75,
+            "floorBitrate": 400000,
+            "maxBitrate": 6000000,
+            "decodeCeiling": 6000000,
+            "lastChangeAt": null,
+            "congestionSince": null,
+            "goodSince": null,
+            "lastDecreaseAt": null,
+            "samples": 0,
+            "lastMetrics": null,
+            "lastReasons": [],
+            "lastDirection": null,
+            "changes": []
+          },
+          "serverQuality": {
+            "mode": "auto",
+            "effective": "medium",
+            "bitrate": 2500000,
+            "scale": 0.75,
+            "at": 1797905794299
+          },
+          "uiText": "Auto : Moyenne · 2,5 Mbit/s",
+          "uiHidden": false,
+          "uiLevel": "medium",
+          "uiBarsOn": 2
+        }
+      },
+      "wsLog": [
+        {
+          "t": "pads",
+          "station_id": "cli-741509d837f3",
+          "pc_name": "Joueur d837f3",
+          "pads": []
+        }
+      ]
+    },
+    "toggle": {
+      "groups": {
+        "live": {
+          "x": 10,
+          "y": 122,
+          "w": 279,
+          "h": 81,
+          "display": "flex",
+          "borderColor": "rgb(27, 36, 52)",
+          "background": "rgba(11, 14, 20, 0.55)",
+          "label": "Réglage immédiat",
+          "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto",
+          "hasQuality": true,
+          "hasFps": false,
+          "hasSize": false,
+          "hasMango": false,
+          "hasPending": false,
+          "hasRestartBtn": false,
+          "controls": [
+            {
+              "w": 212,
+              "h": 31,
+              "visible": true
+            }
+          ]
+        },
+        "restart": {
+          "x": 10,
+          "y": 211,
+          "w": 279,
+          "h": 119,
+          "display": "flex",
+          "borderColor": "rgba(224, 185, 107, 0.38)",
+          "background": "rgba(224, 185, 107, 0.07)",
+          "label": "Réglage après relance",
+          "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         Afficher les stats\n        \n        Relancer",
+          "hasQuality": false,
+          "hasFps": true,
+          "hasSize": true,
+          "hasMango": true,
+          "hasPending": true,
+          "hasRestartBtn": true,
+          "controls": [
+            {
+              "w": 233,
+              "h": 31,
+              "visible": true
+            },
+            {
+              "w": 193,
+              "h": 31,
+              "visible": true
+            },
+            {
+              "w": 13,
+              "h": 13,
+              "visible": true
+            }
+          ]
+        },
+        "mangoChecked": true,
+        "meter": {
+          "hidden": false,
+          "display": "flex",
+          "level": "medium",
+          "label": "Auto : Moyenne · 2,5 Mbit/s",
+          "text": "",
+          "bars": 3,
+          "on": 2,
+          "barColors": [
+            "rgb(110, 164, 255)",
+            "rgb(110, 164, 255)",
+            "rgba(150, 170, 200, 0.24)"
+          ],
+          "adaptive": {
+            "activeQualityMode": "auto",
+            "paused": false,
+            "controller": {
+              "bitrate": 2500000,
+              "effective": "medium",
+              "scale": 0.75,
+              "floorBitrate": 400000,
+              "maxBitrate": 6000000,
+              "decodeCeiling": 6000000,
+              "lastChangeAt": null,
+              "congestionSince": null,
+              "goodSince": null,
+              "lastDecreaseAt": null,
+              "samples": 0,
+              "lastMetrics": null,
+              "lastReasons": [],
+              "lastDirection": null,
+              "changes": []
+            },
+            "serverQuality": {
+              "mode": "auto",
+              "effective": "medium",
+              "bitrate": 2500000,
+              "scale": 0.75,
+              "at": 1797905794515
+            },
+            "uiText": "Auto : Moyenne · 2,5 Mbit/s",
+            "uiHidden": false,
+            "uiLevel": "medium",
+            "uiBarsOn": 2
+          }
+        },
+        "wsLog": [
+          {
+            "t": "pads",
+            "station_id": "cli-741509d837f3",
+            "pc_name": "Joueur d837f3",
+            "pads": []
+          },
+          {
+            "t": "settings",
+            "mangohud": true
+          }
+        ]
+      },
+      "status": {
+        "running": false,
+        "game": null,
+        "pid": null,
+        "viewers": 1,
+        "auth": false,
+        "started_at": null,
+        "settings": {
+          "fps": 60,
+          "size": "1920x1080",
+          "max_size": "1920x1080",
+          "quality": "auto",
+          "mangohud": true
+        },
+        "active_settings": {
+          "fps": 60,
+          "size": "1920x1080",
+          "max_size": "1920x1080",
+          "quality": "auto",
+          "mangohud": true
+        },
+        "pending_restart": false,
+        "pads": {},
+        "pad_roster": [],
+        "station": {
+          "id": "pc-92c99da1aacb",
+          "hostname": "gigafed",
+          "default_name": "gigafed"
+        }
+      }
+    },
+    "mobile": {
+      "live": {
+        "x": 12,
+        "y": 64,
+        "w": 366,
+        "h": 54,
+        "display": "flex",
+        "borderColor": "rgb(27, 36, 52)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage immédiat",
+        "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto",
+        "hasQuality": true,
+        "hasFps": false,
+        "hasSize": false,
+        "hasMango": false,
+        "hasPending": false,
+        "hasRestartBtn": false,
+        "controls": [
+          {
+            "w": 95,
+            "h": 36,
+            "visible": true
+          }
+        ]
+      },
+      "restart": {
+        "x": 12,
+        "y": 128,
+        "w": 366,
+        "h": 98,
+        "display": "flex",
+        "borderColor": "rgba(224, 185, 107, 0.38)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage après relance",
+        "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         Afficher les stats\n        \n        Relancer",
+        "hasQuality": false,
+        "hasFps": true,
+        "hasSize": true,
+        "hasMango": true,
+        "hasPending": true,
+        "hasRestartBtn": true,
+        "controls": [
+          {
+            "w": 53,
+            "h": 36,
+            "visible": true
+          },
+          {
+            "w": 76,
+            "h": 36,
+            "visible": true
+          },
+          {
+            "w": 13,
+            "h": 13,
+            "visible": true
+          }
+        ]
+      },
+      "mangoChecked": true,
+      "meter": {
+        "hidden": true,
+        "display": "flex",
+        "label": "Qualité auto inactive",
+        "text": "",
+        "bars": 0,
+        "on": 0,
+        "barColors": [],
+        "adaptive": {
+          "activeQualityMode": null,
+          "paused": false,
+          "controller": {
+            "bitrate": 2500000,
+            "effective": "medium",
+            "scale": 0.75,
+            "floorBitrate": 400000,
+            "maxBitrate": 6000000,
+            "decodeCeiling": 6000000,
+            "lastChangeAt": null,
+            "congestionSince": null,
+            "goodSince": null,
+            "lastDecreaseAt": null,
+            "samples": 0,
+            "lastMetrics": null,
+            "lastReasons": [],
+            "lastDirection": null,
+            "changes": []
+          },
+          "serverQuality": null,
+          "uiText": "Qualité auto inactive",
+          "uiHidden": true,
+          "uiLevel": null,
+          "uiBarsOn": 0
+        }
+      },
+      "wsLog": []
+    }
+  },
+  "shots": {
+    "desktop": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk46-settings-groups.png",
+    "mobile": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk46-settings-groups-mobile.png"
+  }
+}

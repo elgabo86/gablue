@@ -1,0 +1,25 @@
+TK-32 — Interface mobile (portrait, paysage, petit écran)
+Date : 22/12/2026
+Commande : MOBILE_UI_SHOT_DIR=tests/2026-12-22 .venv/bin/python tests/mobile_ui_headless.py --json-out tests/2026-12-22/mobile_ui.json
+
+Refonte mobile (media query (max-width:720px), (max-width:950px) and (max-height:520px)) :
+- En-tête compact 52px portrait / 44px paysage (safe-area-inset-*) : titre + boutons icônes accessibles au pouce (Jeux ☰, flux ▶, Arrêter ■, plein écran ⛶, manette tactile 🎮, chat 💬, réglages ⚙).
+- Réglages (FPS/résolution/qualité, toggles, indicateur, statut, déconnexion) regroupés dans le tiroir #headerSheet ouvert par #mobileMenuBtn (Échap ou clic hors tiroir pour fermer).
+- Vidéo prioritaire : body 100dvh sans scroll parasite ; main = tout l'espace restant ; canvas WS et vidéo plein cadre (border-radius 0, object-fit contain) ; safe areas.
+- Panneaux Jeux/Chat en surimpression sous l'en-tête (z-index 40), fermeture par bouton/croix ; jeux fermés par défaut sur mobile ; un lancement referme les panneaux.
+- Manette tactile : contrôles dans l'écran, cibles 34x30 min portrait (40x32 paysage), sticks 70 (86 paysage), safe areas ; bouton A tactile testé (message pad b0=1 puis 0).
+- Transport WS+WebCodecs vérifié sur mobile : canvas 480x270 (quality low), 16 images en 500 ms, badge WS+WebCodecs, 0 erreur transport/page.
+
+Mesures headless (Playwright contexte mobile hasTouch) :
+| Vue | En-tête | Zone vidéo | Mini contrôle | Contrôles dans l'écran | Scroll | Jeux ouverts au départ | Canvas |
+|---|---:|---:|---:|---|---|---|---|
+| Portrait 390x844 | 52 px | 390x792 | 34x30 | oui (16) | aucun | non | 480x270, flux OK |
+| Paysage 844x390 | 44 px | 844x346 | 40x32 | oui (16) | aucun | non | flux WS OK |
+| Petit 360x740 | 52 px | 360x688 | 30x30 | oui (16) | aucun | non | flux WS OK |
+
+Tiroir réglages : x=0 y=52 w=390 h=316, #fpsSelect visible (36px de haut) ; Jeux : x=0 y=52 w=390 h=792 ; Chat : x=0 y=52 w=390 h=792 ; boutons/croix referment ; Échap ferme le tiroir.
+
+Captures : tests/2026-12-22/mobile-{portrait,landscape,small,settings,games,chat}.png.
+JSON complet : tests/2026-12-22/mobile_ui.json.
+
+Non-régression desktop vérifiée : tests/ui_headless.py, touchpad_headless.py, launch_headless.py, pads_headless.py, replace_headless.py -> rc=0 ; ./check.sh OK.

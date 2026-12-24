@@ -1,0 +1,18 @@
+TK-50 — Son activé par défaut + bouton pour le désactiver
+Date : 22/12/2026
+
+Implémentation : audioEnabled=true par défaut (localStorage gshine.audio="0"
+pour coupé), bouton #audioBtn dans l'en-tête (🔊/🔇, aria-pressed, label
+Couper/Activer le son, 40x40 mobile). setAudioEnabled persiste et met à jour
+video.muted (WebRTC: !audioEnabled || audioMutedByPolicy), suspend/skip la
+planification WS audio (wsAudioDropped++, reset nextTime à la réactivation) ;
+le repli autoplay muet audioMutedByPolicy ne réactive au geste que si activé.
+Hook __gshineAudioState(). Docs AGENTS.md/README.md.
+
+Preuve headless sans jeu tests/audio_toggle_headless.py rc=0 (7 OK) : son
+activé par défaut (bouton 🔊, aria-pressed=true, video.muted=false), clic coupe
+(video.muted=true, 🔇, localStorage=0), reload conserve coupé, second clic
+réactive (🔊, localStorage=1), mobile bouton 40x40 x=236, 0 pageerror.
+Capture tests/2026-12-22/tk50-audio-muted.png, JSON tk50-audio.json.
+
+./check.sh : `Ran 178 tests` — OK / check: OK.

@@ -1,0 +1,240 @@
+{
+  "config": {
+    "transport": "ws",
+    "tunnel": true,
+    "tunnel_url": "https://adjustment-ranging-franchise-guide.trycloudflare.com",
+    "fps": 60,
+    "size": "1280x720",
+    "quality": "high",
+    "audio": true
+  },
+  "video": {
+    "encoded": [
+      1280,
+      720
+    ],
+    "count": 40,
+    "median": 60.0,
+    "mean": 59.88,
+    "min": 47,
+    "p95": 71,
+    "p99": 75,
+    "max": 75,
+    "samples_ms": [
+      63,
+      67,
+      71,
+      58,
+      61,
+      65,
+      69,
+      56,
+      59,
+      63,
+      67,
+      53,
+      56,
+      61,
+      64,
+      51,
+      55,
+      59,
+      61,
+      49,
+      53,
+      57,
+      60,
+      64,
+      50,
+      55,
+      57,
+      62,
+      48,
+      53,
+      56,
+      60,
+      47,
+      51,
+      71,
+      75,
+      62,
+      65,
+      69,
+      72
+    ]
+  },
+  "pad": {
+    "trials": 25,
+    "press_events": 25,
+    "state_to_pad": {
+      "count": 25,
+      "median": 14.88,
+      "mean": 14.9,
+      "min": 12.48,
+      "p95": 15.93,
+      "p99": 18.49,
+      "max": 18.49
+    },
+    "send_to_pad": {
+      "count": 25,
+      "median": 10.85,
+      "mean": 10.86,
+      "min": 9.41,
+      "p95": 11.4,
+      "p99": 14.49,
+      "max": 14.49
+    },
+    "state_to_pad_ms": [
+      15.02,
+      15.06,
+      15.93,
+      14.88,
+      14.85,
+      15.09,
+      14.97,
+      15.4,
+      14.97,
+      15.03,
+      14.92,
+      14.32,
+      18.49,
+      12.48,
+      14.45,
+      15.41,
+      14.64,
+      14.4,
+      14.54,
+      15.74,
+      14.52,
+      14.43,
+      14.55,
+      13.7,
+      14.63
+    ],
+    "send_to_pad_ms": [
+      11.02,
+      11.06,
+      10.93,
+      10.88,
+      10.85,
+      11.09,
+      10.97,
+      11.4,
+      10.97,
+      11.03,
+      10.92,
+      10.32,
+      14.49,
+      10.48,
+      10.45,
+      9.41,
+      10.64,
+      11.4,
+      10.54,
+      9.74,
+      10.52,
+      10.43,
+      10.55,
+      10.7,
+      10.63
+    ]
+  },
+  "transport_snapshot": {
+    "mode": "ws",
+    "videoCodec": "avc1.42C020",
+    "frames": 917,
+    "audioFrames": 1696,
+    "videoBytes": 9968162,
+    "audioBytes": 5088,
+    "queueMax": 4,
+    "jitterMs": 1.0293724061722827,
+    "rttMs": null,
+    "errors": [],
+    "fallback": false
+  },
+  "stats": null,
+  "late_joiner": {
+    "video": {
+      "encoded": [
+        1280,
+        720
+      ],
+      "count": 10,
+      "median": 55.0,
+      "mean": 54.6,
+      "min": 47,
+      "p95": 61,
+      "p99": 61,
+      "max": 61
+    },
+    "state": {
+      "ws": 1,
+      "pc": "none",
+      "transport": "ws",
+      "videoWidth": 1280,
+      "videoHeight": 720,
+      "readyState": 4,
+      "currentTime": 0,
+      "frames": 99
+    },
+    "transport_mode": "ws",
+    "frames": 99,
+    "errors": [],
+    "page_errors": []
+  },
+  "relaunch": {
+    "video": {
+      "encoded": [
+        1280,
+        720
+      ],
+      "count": 10,
+      "median": 84.0,
+      "mean": 82.8,
+      "min": 67,
+      "p95": 97,
+      "p99": 97,
+      "max": 97
+    },
+    "before": {
+      "pid": 27400,
+      "running": true,
+      "settings": {
+        "fps": 60,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      }
+    },
+    "after": {
+      "pid": 27974,
+      "running": true,
+      "settings": {
+        "fps": 30,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      },
+      "active_settings": {
+        "fps": 30,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      }
+    },
+    "pending_ui": {
+      "pending": true,
+      "buttonHidden": false,
+      "buttonDisabled": false,
+      "text": "En attente : 30 fps · 1280x720"
+    },
+    "transport_mode": "ws",
+    "frames": 917,
+    "errors": [],
+    "ui_state": "playing"
+  },
+  "page_errors": []
+}

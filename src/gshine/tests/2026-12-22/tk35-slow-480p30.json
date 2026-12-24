@@ -1,0 +1,209 @@
+{
+  "label": "640x360@30 auto",
+  "pixelNs": 24,
+  "failures": [],
+  "pageErrors": [],
+  "config": {
+    "encoded": [
+      480,
+      270
+    ],
+    "codec": "avc1.42C01E",
+    "age_ms": {
+      "count": 55,
+      "median": 62,
+      "mean": 62.8,
+      "min": 38,
+      "p95": 77,
+      "max": 84
+    },
+    "early_age_ms": {
+      "count": 10,
+      "median": 64,
+      "mean": 64.9,
+      "min": 51,
+      "p95": 81,
+      "max": 81
+    },
+    "late_age_ms": {
+      "count": 28,
+      "median": 63,
+      "mean": 62.8,
+      "min": 38,
+      "p95": 81,
+      "max": 84
+    },
+    "queue_max_app": 1,
+    "queue_max_slow_wrapper": 1,
+    "resyncs": 0,
+    "skipped_frames": 0,
+    "frames": 189,
+    "audio_frames": 626,
+    "audio_delta": 561,
+    "video_bytes": 30019,
+    "adaptive": {
+      "bitrate": 3190704,
+      "effective": "medium",
+      "scale": 0.75,
+      "decode_ceiling": 6000000,
+      "server_quality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    "slow_configures": [
+      {
+        "w": 480,
+        "h": 270,
+        "costMs": 3.11
+      }
+    ],
+    "slow_resets": 0,
+    "errors": [],
+    "fallback": false
+  },
+  "shot": "tests/2026-12-22/tk35-480p30.png",
+  "rowsTail": [
+    {
+      "atMs": 4900,
+      "age": 55,
+      "width": 480,
+      "height": 270,
+      "frames": 174,
+      "audioFrames": 574,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    {
+      "atMs": 5000,
+      "age": 58,
+      "width": 480,
+      "height": 270,
+      "frames": 177,
+      "audioFrames": 585,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    {
+      "atMs": 5100,
+      "age": 62,
+      "width": 480,
+      "height": 270,
+      "frames": 180,
+      "audioFrames": 595,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    {
+      "atMs": 5200,
+      "age": 66,
+      "width": 480,
+      "height": 270,
+      "frames": 183,
+      "audioFrames": 606,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    {
+      "atMs": 5300,
+      "age": 69,
+      "width": 480,
+      "height": 270,
+      "frames": 186,
+      "audioFrames": 616,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    },
+    {
+      "atMs": 5400,
+      "age": 73,
+      "width": 480,
+      "height": 270,
+      "frames": 189,
+      "audioFrames": 626,
+      "queueNow": 0,
+      "queueMax": 1,
+      "resyncs": 0,
+      "skipped": 0,
+      "awaitKeyframe": false,
+      "bitrate": 3190704,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": {
+        "mode": "auto",
+        "effective": "medium",
+        "bitrate": 3190704,
+        "scale": 0.75,
+        "at": 1797901536379
+      }
+    }
+  ]
+}

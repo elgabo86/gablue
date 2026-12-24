@@ -1,0 +1,32 @@
+TK-47 — Mobile : bouton jeu en cours + refonte manette tactile
+Date : 22/12/2026
+
+Implémentation :
+- web/index.html : bouton `#mobileGameBtn` (+ `#mobileGameBtnLabel`) dans
+  `#mobileGameTools` (☰ Jeux / nom du jeu tronqué à 150px) ; restyle de
+  `#touchPad` : voile dégradé bas, `.tpBtn` verre sombre arrondi avec ombre,
+  gâchettes capsules, Select/Start pilules, `.tpStick` radial + repères L/R,
+  `.tpKnob` dégradé, A/B/X/Y ronds en palette unie sobre (pas d'arc-en-ciel,
+  précision utilisateur) et pressions bleu accent. Géométrie/tailles
+  conservées, messages pad inchangés.
+- web/app.js : `updateMobileGameButton()` (label = currentGame.name ou
+  « Jeux », title/aria-label « Afficher le jeu en cours : … » / « Afficher la
+  liste des jeux », aria-expanded sur gamesPanelOpen), appelé dans
+  setGamesOpen/updateLaunchUi/updateMobileGameToolsUi ; clic bouton jeu ferme
+  tiroir/chat, ouvre #gamesPanel, scroll vers le jeu courant ; hook
+  `__gshineMobileUiState()` enrichi (mobileGameLabel/mobileGameExpanded).
+- Docs AGENTS.md/README.md ; tests test_ui.py, mobile_ui_headless.* étendus.
+
+Preuve headless sans jeu tests/mobile_tools_headless.py rc=0 (17 OK) :
+- 3 boutons flottants visibles (jeu x=234 y=58 w=150 h=40, rotation, manette) ;
+- label « Jeux » et aria-expanded=false sans partie ; clic ouvre le panneau
+  jeux (gamesOpen=true, expanded=true), bouton ☰ referme ;
+- A/B/X/Y : 4 boutons ronds 38px, même dégradé sobre (palette unie, pas
+  d'arc-en-ciel) ; sticks radial + rond, boutons dégradés/arrondis ;
+- masquer/réafficher manette, rotation paysage/portrait, plein écran mobile et
+  absence de débordement toujours verts (captures mobile-pad-hidden.png,
+  mobile-rotate-landscape.png, mobile-fullscreen.png) ; JSON tk47-mobile.json.
+mobile_ui_headless.py étendu : label du bouton = nom du jeu courant quand un
+jeu tourne (non relancé pendant un jeu utilisateur actif).
+
+./check.sh : `Ran 178 tests` — OK / check: OK.

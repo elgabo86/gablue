@@ -1,0 +1,27 @@
+TK-44 — PC : supprimer la barre d'en-tête et regrouper les menus à gauche au-dessus des jeux
+Date : 22/12/2026
+
+Implémentation :
+- web/index.html : media query desktop `(min-width: 721px) and (min-height: 521px),
+  (min-width: 951px)` → `body` grille `300px minmax(0,1fr) auto` × `auto minmax(0,1fr)`,
+  `.layout { display: contents }`, `header` colonne gauche en haut (flex column,
+  actions en grille 2 colonnes, réglages/options empilés, max-height 62vh +
+  scroll), `#gamesPanel` sous le menu dans la même colonne, `main` à droite
+  sur 2 lignes, `#chatPanel` en 3e colonne. `body.games-closed` : colonne
+  réduite à 0, menu masqué, `#toggleGamesBtn` flottant ☰ Jeux en haut à gauche
+  par-dessus la vidéo ; vidéo pleine largeur. Plein écran : `body.fs-hide-ui
+  { display:block }`. Mobile inchangé (media query mobile existante).
+- web/app.js : `setGamesOpen` pose/retire `body.games-closed`.
+- Docs AGENTS.md/README.md, assertions statiques test_ui.py.
+
+Preuve tests/ui_headless.py rc=0 (desktop 1280x800, serveur sans jeu) :
+- menu vertical à gauche en haut : header {'x':0,'y':0,'w':300,'h':478},
+  jeux {'x':0,'y':478,'w':300,'h':322} (même colonne, menu au-dessus) ;
+- header flex-direction column, main {'x':300,'y':0,'w':980,'h':800} ;
+- panneau refermé : main {'x':0,'y':0,'w':1280,'h':800}, bouton ☰ Jeux
+  flottant {'x':8,'y':8,'w':60,'h':34} visible et accessible au rechargement ;
+- plein écran PC masque toujours tout (header/games/chat/touchPad/toasts
+  display none, flux 1280x800) ; Échap restaure ;
+- captures tk13-ui-open.png (menu gauche), tk13-ui-games-hidden.png,
+  tk13-ui-chat-open.png, tk40-fullscreen.png ; JSON tk44-pc-menu.json.
+Non-régression mobile : tests/mobile_tools_headless.py rc=0 (14 OK).

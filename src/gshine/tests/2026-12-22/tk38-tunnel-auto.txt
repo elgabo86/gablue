@@ -1,0 +1,54 @@
+TK-38 — Tunnel Cloudflare automatique au démarrage (lien affiché + copié)
+Date : 22/12/2026
+
+Implémentation :
+- server.py : `AutoTunnel` lancé en tâche de fond au démarrage (sans bloquer
+  local/LAN/Tailscale) ; appelle `tunnel.sh --port <port> --bin <cloudflared>`
+  (`--https` si `--tls`), lit la sortie jusqu'à l'URL `trycloudflare.com`,
+  loggue `TUNNEL: lien Cloudflare : <url>` puis copie le lien dans le
+  presse-papiers (`wl-copy` Wayland, repli `xclip`/`xsel` X11, timeout 2 s,
+  log si absent). URL avec `?transport=ws` si le transport par défaut n'est
+  pas déjà `ws` (lien utilisable à travers le tunnel) ; avec `--transport ws`
+  le lien est l'URL racine.
+- Découverte cloudflared : `--tunnel-bin`, env `GSHINE_CLOUDFLARED_BIN` /
+  `CLOUDFLARED_BIN`, `~/.cache/opencode/cloudflared-linux-amd64`,
+  `~/.local/bin/cloudflared`, PATH ; introuvable/échec = avertissement sans
+  impact sur le serveur.
+- Désactivation : `--no-tunnel`, env `GSHINE_NO_TUNNEL=1` (ou
+  `LGPWEB_NO_TUNNEL`, `GSHINE_TUNNEL=0`) ; `GSHINE_NO_CLIPBOARD=1` coupe la
+  copie. Tous les harnais de tests headless/bench passent
+  `GSHINE_NO_TUNNEL=1`.
+- Arrêt propre : sous-processus en session dédiée, SIGTERM au groupe puis
+  SIGKILL après 5 s dans le finally du serveur ; drain stdout continu.
+- tunnel.sh : option `--https` (`--no-tls-verify` + origine https) pour `--tls`.
+
+Preuves :
+1) `tests/tunnel_auto_headless.py` rc=0 (14 OK) :
+   - serveur prêt, démarrage auto loggé
+   - lien Cloudflare loggé : https://harvard-rochester-developments-today.trycloudflare.com/
+   - lien copié dans le presse-papiers (faux wl-copy dans PATH) ; fichier
+     presse-papiers = lien affiché (63 car.)
+   - lien HTTPS utilisable (transport ws par défaut)
+   - DNS public résolu (104.16.231.132) ; curl HTTPS avec
+     `ssl_verify_result` = 0 et HTTP 200
+   - cloudflared enfant du serveur : [432005] ; après SIGTERM serveur :
+     aucun cloudflared orphelin, `TUNNEL: tunnel Cloudflare arrêté`,
+     `CLEANUP: terminé`
+   - `GSHINE_NO_TUNNEL=1` : tunnel auto désactivé, aucun lien loggé.
+   JSON : tests/2026-12-22/tk38-tunnel-auto.json.
+2) Unités `tests/test_tunnel.py` (incluses dans ./check.sh) : parsing URL,
+   `?transport=ws`, CLI `--no-tunnel`/`--tunnel-bin`, `--https`,
+   `--no-tls-verify`, copie `wl-copy` simulée + `GSHINE_NO_CLIPBOARD`,
+   cycle de vie `AutoTunnel` avec binaire simulé (URL + stop sans process).
+3) `./check.sh` :
+```
+Ran 178 tests in 1.491s
+
+OK
+check: OK
+```
+Note : `tests/tunnel_auto_headless.py` n'utilise pas de gamescope (serveur
+sans jeu) ; le test existant `tests/tunnel_headless.py` a échoué sur le pixel
+de manette car un jeu utilisateur (Trials HD) tournait en parallèle sur le
+serveur 8080 (situation interdite par AGENTS.md) ; tunnel.sh/quick tunnel
+lui-même inchangé pour HTTP et unités vertes.

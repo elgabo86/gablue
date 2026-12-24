@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "errors": [],
+  "page_errors": [],
+  "widths": {
+    "video_panels_open": 956,
+    "video_games_hidden": 1256,
+    "video_chat_open": 656
+  },
+  "shots": {
+    "open": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk13-ui-open.png",
+    "gamesHidden": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk13-ui-games-hidden.png",
+    "chatOpen": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk13-ui-chat-open.png",
+    "fullscreen": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk40-fullscreen.png",
+    "fullscreenMenu": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk56-fullscreen-menu.png"
+  }
+}

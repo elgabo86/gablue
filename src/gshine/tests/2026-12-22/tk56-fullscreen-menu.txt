@@ -1,0 +1,20 @@
+TK-56 — Plein écran PC : menu gauche escamotable au survol du bord gauche
+Date : 22/12/2026
+
+CSS body.fs-mode.fs-reveal-menu : grille 300px + 1fr avec .layout display:contents,
+header (haut, max 55vh) et #gamesPanel (bas) en overlay z-index 60 au-dessus de
+main fixed z-index 40 ; ombre portée à droite. JS : pointermove x<=14 pose la
+classe, zone x<=310 garde ouvert, x>310 programme le masquage à 350 ms ;
+pointerleave/blur planifient ; sortie plein écran nettoie. Hook
+__gshineFullscreenState().menuRevealed. Docs AGENTS.md/README.md.
+
+Preuve tests/ui_headless.py rc=0 :
+- plein écran actif : base masquée (header/games display none) ;
+- souris (2,300) → menuRevealed=true, header flex 300x440 et jeux 300x360
+  visibles, fullscreenElement HTML toujours actif ; capture
+  tests/2026-12-22/tk56-fullscreen-menu.png ;
+- souris (900,300) → menuRevealed=false, header display none, plein écran
+  toujours actif ; Échap sort du plein écran et restaure comme avant.
+JSON tests/2026-12-22/tk56-fullscreen-menu.json.
+
+./check.sh : `Ran 178 tests` — OK / check: OK.

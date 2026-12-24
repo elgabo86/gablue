@@ -1,0 +1,77 @@
+{
+  "failures": [],
+  "steps": {
+    "first": {
+      "prompt": {
+        "visible": true,
+        "inputValue": "Joueur d67d3b",
+        "storedName": null,
+        "pcName": "Joueur d67d3b"
+      },
+      "you": "Joueur d67d3b",
+      "field": "Joueur d67d3b",
+      "inPads": true,
+      "inChat": false
+    },
+    "chosen": {
+      "prompt": {
+        "visible": false,
+        "inputValue": "Alex",
+        "storedName": "Alex",
+        "pcName": "Alex"
+      },
+      "you": "Alex",
+      "field": "Alex",
+      "inPads": true,
+      "inChat": false
+    },
+    "reloaded": {
+      "prompt": {
+        "visible": false,
+        "inputValue": "",
+        "storedName": "Alex",
+        "pcName": "Alex"
+      },
+      "you": "Alex",
+      "field": "Alex",
+      "inPads": true,
+      "inChat": false
+    },
+    "edited": {
+      "prompt": {
+        "visible": false,
+        "inputValue": "",
+        "storedName": "Sam",
+        "pcName": "Sam"
+      },
+      "you": "Sam",
+      "field": "Sam",
+      "inPads": true,
+      "inChat": false
+    },
+    "reloaded2": {
+      "prompt": {
+        "visible": false,
+        "inputValue": "",
+        "storedName": "Sam",
+        "pcName": "Sam"
+      },
+      "you": "Sam",
+      "field": "Sam",
+      "inPads": true,
+      "inChat": false
+    },
+    "cleared": {
+      "prompt": {
+        "visible": true,
+        "inputValue": "Joueur d67d3b",
+        "storedName": null,
+        "pcName": "Joueur d67d3b"
+      },
+      "you": "Joueur d67d3b",
+      "field": "Joueur d67d3b",
+      "inPads": true,
+      "inChat": false
+    }
+  }
+}

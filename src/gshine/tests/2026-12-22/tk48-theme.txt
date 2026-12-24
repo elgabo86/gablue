@@ -1,0 +1,26 @@
+TK-48 — Refonte visuelle sobre : couleurs slots manettes et qualité
+Date : 22/12/2026
+web/index.html : palette sobre (--slot-1..4 bleu/turquoise/violet/ambre,
+--quality-low/medium/high) ; pastille+pilule .pad-slot colorées par slot,
+#padStatus data-slots avec pastille, #touchPad[data-slot-color] bordures
+teintées ; #qualitySelect data-quality/effective/health teinté par cran ;
+#qualityEffective data-health (ok/ambre congestion/violet décodeur) et
+data-reasons ; bouton #toggleGamesBtn déplacé dans #headerSheet avec le
+style .submenuBtn (☰ Liste des jeux + chevron) identique aux sous-menus ;
+#padsPanel déplacé dans le menu headerSheet (hors liste de jeux, accessible
+mobile via tiroir ⚙) ; header PC max-height 85vh.
+web/app.js : data-slot-color sur lignes physiques/tactile/retirée ; updatePadIndicator
+data-slots/data-slot-list + touchPad data-slot-color ; updateQualityEffectiveUi
+data-quality/data-effective/data-health/data-reasons et
+__gshineAdaptiveState enrichi (uiHealth/uiReasons/selectQuality/selectEffective/
+selectHealth).
+Preuve headless sans jeu tests/visual_theme_headless.py rc=0 : 4 couleurs
+slots distinctes et pastilles par joueur, bouton jeux semblable aux sous-menus
+(mêmes dimensions/style/chevron), Manettes dans headerSheet, couleurs qualité
+par cran, Auto medium/low + data-health ok/congested, mobile sans débordement,
+0 pageerror ; captures tests/2026-12-22/tk48-pads-desktop.png,
+tk48-quality-desktop.png, tk48-mobile.png ; JSON tk48-theme.json.
+Non-régression : ui_headless, mobile_tools_headless, pads_headless,
+pad_reorder_two_headless, menu_submenus_headless, pseudo_prompt_headless,
+settings_groups_headless, chat_toast_headless, audio_toggle_headless,
+chat_emoji_headless rc=0. ./check.sh : Ran 178 tests — OK / check: OK.

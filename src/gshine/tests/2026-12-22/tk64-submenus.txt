@@ -1,0 +1,15 @@
+TK-64 — Sous-menus exclusifs (accordéon) et boutons groupés en haut
+Date : 22/12/2026
+web/index.html : #submenuTabs (role group) regroupe #toggleGamesBtn,
+#settingsSubmenuBtn, #padsSubmenuBtn en haut du menu ; seuls les corps
+(#settingsSubmenuBody, #padsSubmenuBody) restent dans leurs wrappers ; CSS
+.submenuTabs.
+web/app.js : submenuControllers + closeOtherSubmenus ; setGamesOpen ferme
+Réglages/Manettes ; initSubmenu(name,...) ferme les autres à l'ouverture,
+défaut replié, persistance ; normalisation au démarrage (un seul ouvert) ;
+__gshineMenuState().gamesOpen.
+Preuve tests/menu_submenus_headless.py rc=0 : exclusivité Liste/Réglages/
+Manettes, persistance Réglages seul / Manettes seul / tout fermé, boutons
+groupés en haut stables à l'ouverture ; non-régression visual_theme, pads*,
+pseudo, settings_groups, ui, mobile_tools. Scripts à jeu adaptés (ouvrent
+Réglages avant interaction). ./check.sh : Ran 178 tests — OK / check: OK.

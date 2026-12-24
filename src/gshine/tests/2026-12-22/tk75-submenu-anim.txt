@@ -1,0 +1,6 @@
+TK-75 — Animation des sous-menus (déroulement haut vers bas)
+Date : 22/12/2026
+web/index.html : @keyframes submenuDropIn (opacity + translateY(-10px) +
+clip-path inset) appliquée à #gamesPanel:not([hidden]), aside#chatPanel:not([hidden])
+et .submenuBody:not([hidden]) (0.22s ease-out) ; reduced-motion coupée.
+./check.sh : Ran 178 tests — OK / check: OK.

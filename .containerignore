@@ -14,4 +14,6 @@
 src/gablue-share/daemon/target
 src/gablue-manager/tray/target
 src/glauncher/target
+# - src/gshine/target : idem pour Gshine, recompilé dans l'étape gshine-build
+src/gshine/target
 __pycache__

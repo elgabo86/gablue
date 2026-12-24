@@ -1,0 +1,15 @@
+TK-52 — Menu épuré : sous-menus repliables, notifications, toasts manettes
+Date : 22/12/2026
+web/index.html : #settingsSubmenu (bouton ⚙ Réglages & options, corps
+repliable) autour des réglages live/restart et options ; #padsSubmenu (bouton
+🎮 Manettes) autour de #padStatus/#pcNameInput/#padsList ; bouton
+#notifyToggleBtn 🔔/🔕 dans les options ; CSS .submenuBtn/.submenuBody.
+web/app.js : initSubmenu persisté (gshine.submenu.settings/pads),
+notificationsEnabled persisté (gshine.notifications) coupant notifyToast,
+toast à la réactivation, __gshineMenuState(), toasts temporaires connexion/
+déconnexion manette dans syncPadOrder. #padIndicator/#padIndicatorToggle,
+#status texte et #logoutBtn restent retirés/masqués (TK-51/TK-59).
+Preuves : tests/menu_submenus_headless.py rc=0 (14 OK) ; non-régression
+ui_headless, mobile_tools_headless, pads_headless, pad_reorder_two_headless,
+chat_toast, audio_toggle, chat_emoji, pseudo_prompt, settings_groups vertes.
+JSON tk52-menu.json. ./check.sh : Ran 178 tests — OK / check: OK.

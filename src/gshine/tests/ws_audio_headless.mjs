@@ -1,0 +1,132 @@
+// Preuve headless TK-42 (sans jeu/gamescope) : planification audio WS bornée.
+// Injecte un AudioContext simulé (horloge contrôlée) et pousse des trames via
+// le hook __gshineTestAudioChunk : une rafale avec horloge figée doit
+// resynchroniser/sauter les buffers (décalage borné), tandis qu'un flux
+// temps réel (horloge qui avance de 10 ms/trame) reste sans resynchronisation.
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+const pwDir = process.env.PLAYWRIGHT_MODULE_DIR || path.join(process.env.HOME || '', '.cache/opencode/pw');
+const require = createRequire(path.join(pwDir, 'package.json'));
+const { chromium } = require('playwright-core');
+const base = process.env.TEST_BASE;
+const failures = [];
+function check(cond, msg) {
+  console.log((cond ? 'OK   ' : 'FAIL ') + msg);
+  if (!cond) failures.push(msg);
+}
+
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
+const pageErrors = [];
+
+async function openFakeClock() {
+  const page = await browser.newPage();
+  page.on('pageerror', (e) => pageErrors.push(e.message));
+  await page.addInitScript(() => {
+    window.__fakeAudio = { starts: [], stops: 0, connects: 0 };
+    class FakeAudioContext {
+      constructor(opts) {
+        window.__fakeAudio.opts = opts;
+        this.state = 'running';
+        this.currentTime = 0;
+        this.baseLatency = 0.012;
+        this.outputLatency = 0.045;
+        this.destination = {};
+        window.__fakeAC = this;
+      }
+      resume() { return Promise.resolve(); }
+      close() { this.state = 'closed'; }
+      createBuffer(ch, frames, rate) {
+        const data = Array.from({ length: ch }, () => new Float32Array(frames));
+        return {
+          numberOfChannels: ch,
+          length: frames,
+          sampleRate: rate,
+          duration: frames / rate,
+          getChannelData: (c) => data[c],
+        };
+      }
+      createBufferSource() {
+        const node = {
+          buffer: null,
+          onended: null,
+          connect() { window.__fakeAudio.connects++; },
+          disconnect() {},
+          stop() { window.__fakeAudio.stops++; },
+          start(t) { window.__fakeAudio.starts.push(t); },
+        };
+        return node;
+      }
+    }
+    window.AudioContext = FakeAudioContext;
+  });
+  await page.goto(base + '/?transport=ws', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => window.__gshineTestAudioChunk, null, { timeout: 10000 });
+  return page;
+}
+
+const out = { failures, pageErrors, burst: null, realtime: null, latencyHint: null };
+try {
+  // 1) Rafale : horloge audio figée à 0, 40 trames poussées d'un coup.
+  const burstPage = await openFakeClock();
+  out.burst = await burstPage.evaluate(() => {
+    let last = null;
+    for (let i = 0; i < 40; i++) last = window.__gshineTestAudioChunk(480, 48000, 2);
+    return { last, audio: window.__fakeAudio, opts: window.__fakeAudio.opts };
+  });
+  out.latencyHint = out.burst.opts;
+  const b = out.burst.last;
+  const maxStart = Math.max(...out.burst.audio.starts);
+  check(b.frames === 40, 'rafale : 40 trames traitées (' + b.frames + ')');
+  check(b.resyncs >= 1, 'rafale : resynchronisation audio déclenchée (' + b.resyncs + ')');
+  check(b.dropped > 0 && out.burst.audio.stops > 0, 'rafale : buffers en retard abandonnés (dropped=' + b.dropped + ', stops=' + out.burst.audio.stops + ')');
+  check(
+    b.maxAheadS <= 0.171 && maxStart <= 0.171,
+    'rafale : décalage de planification borné (maxAhead=' + b.maxAheadS.toFixed(3) + 's, maxStart=' + maxStart.toFixed(3) + 's)'
+  );
+  check(
+    out.burst.opts && out.burst.opts.latencyHint === 'interactive',
+    'AudioContext créé avec latencyHint interactive'
+  );
+  check(b.ctxState === 'running', 'contexte audio actif');
+  await burstPage.close();
+
+  // 2) Temps réel : l'horloge avance de 10 ms par trame, pas de resync.
+  const rtPage = await openFakeClock();
+  out.realtime = await rtPage.evaluate(() => {
+    let last = window.__gshineTestAudioChunk(480, 48000, 2);
+    for (let i = 1; i < 30; i++) {
+      window.__fakeAC.currentTime = i * 0.01;
+      last = window.__gshineTestAudioChunk(480, 48000, 2);
+    }
+    return { last, audio: window.__fakeAudio };
+  });
+  const r = out.realtime.last;
+  check(r.frames === 30 && r.resyncs === 0 && r.dropped === 0, 'temps réel : aucune resynchronisation ni perte (' + r.resyncs + '/' + r.dropped + ')');
+  check(r.maxAheadS <= 0.05, 'temps réel : décalage planifié faible (' + r.maxAheadS.toFixed(3) + 's)');
+  check(out.realtime.audio.stops === 0, 'temps réel : aucun buffer coupé');
+  await rtPage.close();
+
+  check(pageErrors.length === 0, 'aucune pageerror');
+  const summary = {
+    ok: failures.length === 0,
+    failures,
+    pageErrors,
+    burst: out.burst.last,
+    burst_max_ahead_s: b.maxAheadS,
+    burst_max_start_s: maxStart,
+    burst_stops: out.burst.audio.stops,
+    realtime: out.realtime.last,
+    latency_hint: out.latencyHint && out.latencyHint.latencyHint,
+  };
+  console.log('WS_AUDIO_JSON ' + JSON.stringify(summary));
+} catch (e) {
+  console.error('WS_AUDIO_ERROR', e && e.stack ? e.stack : e);
+  failures.push('exception: ' + e);
+} finally {
+  try { await browser.close(); } catch (_) {}
+}
+if (failures.length) process.exit(1);

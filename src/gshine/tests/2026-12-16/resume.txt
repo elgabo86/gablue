@@ -1,0 +1,5 @@
+AVANT {"size":[960,540],"aFill":[53,56,64],"leftCenter":[73,190,126],"stickRight":[24,26,28]}
+A_PRESSE {"size":[960,540],"aFill":[67,195,105],"leftCenter":[72,189,125],"stickRight":[18,20,35]}
+STICK_DROITE_LT {"size":[960,540],"aFill":[45,58,74],"leftCenter":[15,19,25],"stickRight":[64,194,123]}
+STATS_AUDIO_VIDEO {"audio":{"packetsReceived":151,"bytesReceived":28698,"totalAudioEnergy":0.1769511375695475,"audioLevel":0.3066805017242958},"video":{"packetsReceived":121,"bytesReceived":108660,"framesDecoded":90}}
+ETAT {"state":{"ws":1,"pc":"connected","videoWidth":960,"videoHeight":540,"readyState":4,"currentTime":2.992309,"frames":90},"info":{"connectionState":"connected","iceConnectionState":"connected","iceGatheringState":"complete","signalingState":"stable","localCandidates":2,"remoteCandidates":12,"answerSent":true},"tracks":["audio","video"]}

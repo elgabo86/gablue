@@ -1,0 +1,21 @@
+TK-28 — banc comparatif WebRTC vs WS+WebCodecs (gamescope headless + latency_game.py)
+Commande : .venv/bin/python tests/bench_compare.py --video-samples 40 --pad-trials 25 --out-dir tests/2026-12-21
+Durée : 163,4 s · 6 runs · 0 erreur page/WS/tunnel · 0 fallback
+
+| Config | Mode | Vidéo méd. | Moy. | p95 | p99 | Manette état→uinput | Envoi→uinput | Tardif méd. | Relance (PID → méd.) | Audio | Erreurs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|
+| 960x540@30 medium | webrtc-local | 73.5 | 73.25 | 93 | 97 | 4.7 | 0.7 | 77.5 | OK 23717→24266 · 117.0 | 2274 pkt | 0 |
+| 960x540@30 medium | ws-local | 63.5 | 63.48 | 80 | 86 | 4.3 | 0.3 | 62.0 | OK 24486→24983 · 33.0 | 2166 txt Opus | 0 |
+| 960x540@30 medium | ws-tunnel | 79.5 | 79 | 95 | 98 | 22.2 | 18.2 | 80.5 | OK 25150→25948 · 54.5 | 2213 txt Opus | 0 |
+| 1280x720@60 high | webrtc-local | 52.0 | 51.62 | 66 | 71 | 4.6 | 0.6 | 60.0 | OK 26114→26621 · 100.5 | 1758 pkt | 0 |
+| 1280x720@60 high | ws-local | 42.0 | 42.35 | 55 | 59 | 5.2 | 1.2 | 44.0 | OK 26769→27233 · 70.0 | 1649 txt Opus | 0 |
+| 1280x720@60 high | ws-tunnel | 60.0 | 59.88 | 71 | 75 | 14.9 | 10.8 | 55.0 | OK 27400→27974 · 84.0 | 1696 txt Opus | 0 |
+
+Notes :
+- WS+WebCodecs local ~8–10 ms plus rapide que WebRTC local (pas de jitter buffer/SRTP/BWE ; même encodage H264 VAAPI).
+- Tunnel Cloudflare : +~15–20 ms sur le trajet vidéo et manette ; WS tunnel reste proche du WebRTC local.
+- Client tardif : 10 échantillons valides dans chaque cas (médianes tardives ci-dessus), aucune erreur.
+- Relance : bascule FPS → réglage en attente → bouton Relancer ; nouveau PID et reprise flux « playing » dans les 6 cas.
+- File de décodage WS (queueMax) : 1, 2, 1, 4 selon les runs (max 4) ; WebRTC sans objet.
+- Audio reçu : WebRTC packetsReceived / WS trames Opus (10 ms) ; 0 silence total.
+- Captures : bench-<config>-<mode>.png ; JSON par run + bench_compare.json dans ce dossier.

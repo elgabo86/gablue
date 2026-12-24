@@ -1,0 +1,118 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "steps": {
+    "receivedHidden": {
+      "toasts": [
+        {
+          "title": "Bob",
+          "text": "salut <b>Alice</b>",
+          "kind": "info",
+          "hasInjected": false,
+          "visible": true
+        }
+      ],
+      "chat": {
+        "chat": {
+          "open": false,
+          "unread": 1,
+          "badgeVisible": true,
+          "badge": "1",
+          "you": "Alice",
+          "id": "A7rVdbCGHqs",
+          "messages": [
+            "Bob : salut <b>Alice</b>"
+          ]
+        },
+        "hidden": true,
+        "badgeHidden": false,
+        "badge": "1",
+        "messages": [
+          "Bob : salut <b>Alice</b>"
+        ]
+      },
+      "bobToasts": []
+    },
+    "receivedOpen": {
+      "toasts": [],
+      "chat": {
+        "chat": {
+          "open": true,
+          "unread": 0,
+          "badgeVisible": false,
+          "badge": "0",
+          "you": "Alice",
+          "id": "A7rVdbCGHqs",
+          "messages": [
+            "Bob : salut <b>Alice</b>",
+            "Bob : message chat ouvert"
+          ]
+        },
+        "hidden": false,
+        "badgeHidden": true,
+        "badge": "0",
+        "messages": [
+          "Bob : salut <b>Alice</b>",
+          "Bob : message chat ouvert"
+        ]
+      }
+    },
+    "ownHidden": {
+      "toasts": [],
+      "chat": {
+        "chat": {
+          "open": false,
+          "unread": 1,
+          "badgeVisible": true,
+          "badge": "1",
+          "you": "Alice",
+          "id": "A7rVdbCGHqs",
+          "messages": [
+            "Bob : salut <b>Alice</b>",
+            "Bob : message chat ouvert",
+            "Alice : mon propre message"
+          ]
+        },
+        "hidden": true,
+        "badgeHidden": false,
+        "badge": "1",
+        "messages": [
+          "Bob : salut <b>Alice</b>",
+          "Bob : message chat ouvert",
+          "Alice : mon propre message"
+        ]
+      }
+    },
+    "systemHidden": {
+      "toasts": [],
+      "chat": {
+        "chat": {
+          "open": false,
+          "unread": 2,
+          "badgeVisible": true,
+          "badge": "2",
+          "you": "Alice",
+          "id": "A7rVdbCGHqs",
+          "messages": [
+            "Bob : salut <b>Alice</b>",
+            "Bob : message chat ouvert",
+            "Alice : mon propre message",
+            "Bob a quitté le chat"
+          ]
+        },
+        "hidden": true,
+        "badgeHidden": false,
+        "badge": "2",
+        "messages": [
+          "Bob : salut <b>Alice</b>",
+          "Bob : message chat ouvert",
+          "Alice : mon propre message",
+          "Bob a quitté le chat"
+        ]
+      }
+    }
+  },
+  "shots": {
+    "toast": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk43-chat-toast.png"
+  }
+}

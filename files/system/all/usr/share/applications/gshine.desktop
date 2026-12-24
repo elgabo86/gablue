@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gshine
+Comment=Jouer à un jeu local dans le navigateur (streaming, manettes, clavier/souris)
+Exec=gshine --bind 0.0.0.0 --tls
+Icon=gshine
+Categories=Game;
+Keywords=streaming;jeu;game;navigateur;browser;manette;lgp;wgp;gshine;
+Terminal=false
+StartupNotify=false
+X-GNOME-UsesNotifications=true

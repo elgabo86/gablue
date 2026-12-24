@@ -1,0 +1,56 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "steps": {
+    "initial": {
+      "open": false,
+      "count": 30,
+      "buttonVisible": true,
+      "paletteVisible": false,
+      "expanded": "false",
+      "inputValue": ""
+    },
+    "open": {
+      "open": true,
+      "count": 30,
+      "buttonVisible": true,
+      "paletteVisible": true,
+      "expanded": "true",
+      "inputValue": ""
+    },
+    "inserted": {
+      "open": false,
+      "count": 30,
+      "buttonVisible": true,
+      "paletteVisible": false,
+      "expanded": "false",
+      "inputValue": "😀"
+    },
+    "sent": {
+      "chat": {
+        "open": true,
+        "unread": 0,
+        "badgeVisible": false,
+        "badge": "0",
+        "you": "Joueur a8931f",
+        "id": "DV07Pqb4GvA",
+        "messages": [
+          "Joueur a8931f : 😀 salut"
+        ]
+      },
+      "dom": "Joueur a8931f : 😀 salut",
+      "hasImg": 0
+    },
+    "mobile": {
+      "open": false,
+      "count": 30,
+      "buttonVisible": false,
+      "paletteVisible": false,
+      "expanded": "false",
+      "inputValue": ""
+    }
+  },
+  "shots": {
+    "palette": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk54-chat-emoji-palette.png"
+  }
+}

@@ -1,0 +1,9 @@
+TK-69 — Vibrations manette tactile mobile
+Date : 22/12/2026
+web/app.js : route rumble tactile locale vers navigator.vibrate() par tranches
+(<=4s, renouvellement, vibrate(0) au stop), respect #rumbleToggle ;
+__gshineRumbleState ajoute touchSupported/touchActive/touchVibrations/
+lastTouchPattern ; API absente gérée sans erreur.
+Preuve tests/touch_vibration_headless.py rc=0 : mobile tactile visible,
+vibrate(300) reçu, option off => aucune vibration, stop => vibrate(0).
+JSON tk69-vibration.json. ./check.sh : Ran 178 tests — OK / check: OK.

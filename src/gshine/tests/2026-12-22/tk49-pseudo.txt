@@ -1,0 +1,16 @@
+TK-49 — Demande de pseudo à la première connexion + cache navigateur
+Date : 22/12/2026
+web/index.html : #pseudoModal (dialogue compact en haut du flux, role dialog,
+non bloquant), input #pseudoInput maxlength 32 placeholder « Ton pseudo »,
+bouton « C'est parti » ; masqué en plein écran. CSS desktop/mobile.
+web/app.js : showPseudoPrompt si aucun gshine.pcName sauvegardé au chargement,
+proposition Joueur xxxxxxx ; submit → setPcName persist localStorage +
+propagation chat/manettes/roster + fermeture ; setPcName manuel fermente le
+dialogue ; hook __gshinePseudoPromptState(). Champ d'édition #pcNameInput reste
+dans #padsPanel (Manettes), pas dans le chat.
+Preuve headless sans jeu tests/pseudo_prompt_headless.py rc=0 (8 OK) : premier
+chargement dialogue visible/défaut, champ dans Manettes, validation Alex →
+localStorage + chat you=Alex, reload sans dialogue, modification Sam depuis
+Manettes persistée, suppression localStorage → dialogue revient, 0 pageerror.
+JSON tk49-pseudo.json. Non-régression mobile_tools/ui_headless vertes.
+./check.sh : Ran 178 tests — OK / check: OK.

@@ -1,0 +1,9 @@
+TK-67 — Plein écran PC : le chat suit le menu escamotable
+Date : 22/12/2026
+web/index.html : règles fs-reveal-menu/fs-reveal-closing pour #chatPanel:not([hidden])
+en overlay fixe droite 300px z-index 60, animations fsChatIn/fsChatOut
+(glissement droite), coupées par prefers-reduced-motion.
+Preuve tests/ui_headless.py rc=0 : au survol du bord gauche, chat visible
+fixe 300x800 animé fsChatIn, puis masqué avec le menu (display none, état
+chatOpen conservé) sans quitter le plein écran. JSON tk67-fullscreen-chat.json.
+./check.sh : Ran 178 tests — OK / check: OK.

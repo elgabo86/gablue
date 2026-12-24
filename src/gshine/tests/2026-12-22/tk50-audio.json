@@ -1,0 +1,85 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "steps": {
+    "initial": {
+      "enabled": true,
+      "videoMuted": false,
+      "audioMutedByPolicy": false,
+      "wsAudioCtxState": null,
+      "wsAudioDropped": 0,
+      "button": {
+        "text": "🔊",
+        "pressed": "true",
+        "label": "Couper le son",
+        "visible": true
+      }
+    },
+    "muted": {
+      "state": {
+        "enabled": false,
+        "videoMuted": true,
+        "audioMutedByPolicy": false,
+        "wsAudioCtxState": null,
+        "wsAudioDropped": 0,
+        "button": {
+          "text": "🔇",
+          "pressed": "false",
+          "label": "Activer le son",
+          "visible": true
+        }
+      },
+      "stored": "0"
+    },
+    "reloaded": {
+      "enabled": false,
+      "videoMuted": true,
+      "audioMutedByPolicy": false,
+      "wsAudioCtxState": null,
+      "wsAudioDropped": 0,
+      "button": {
+        "text": "🔇",
+        "pressed": "false",
+        "label": "Activer le son",
+        "visible": true
+      }
+    },
+    "unmuted": {
+      "state": {
+        "enabled": true,
+        "videoMuted": false,
+        "audioMutedByPolicy": false,
+        "wsAudioCtxState": null,
+        "wsAudioDropped": 0,
+        "button": {
+          "text": "🔊",
+          "pressed": "true",
+          "label": "Couper le son",
+          "visible": true
+        }
+      },
+      "stored": "1"
+    },
+    "mobile": {
+      "state": {
+        "enabled": true,
+        "videoMuted": false,
+        "audioMutedByPolicy": false,
+        "wsAudioCtxState": null,
+        "wsAudioDropped": 0,
+        "button": {
+          "text": "🔊",
+          "pressed": "true",
+          "label": "Couper le son",
+          "visible": true
+        }
+      },
+      "w": 40,
+      "h": 40,
+      "x": 236
+    }
+  },
+  "shots": {
+    "muted": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk50-audio-muted.png"
+  }
+}

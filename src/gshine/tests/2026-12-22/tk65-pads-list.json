@@ -1,0 +1,409 @@
+{
+  "failures": [],
+  "steps": {
+    "palette": {
+      "vars": {
+        "--slot-1": "#6ea4ff",
+        "--slot-2": "#7fd1c1",
+        "--slot-3": "#c1a8ff",
+        "--slot-4": "#f2c879",
+        "--quality-low": "#8fa3c7",
+        "--quality-medium": "#6ea4ff",
+        "--quality-high": "#a9d1ff"
+      },
+      "touchSlotColor": "1",
+      "touchHidden": false,
+      "statusSlots": "0"
+    },
+    "pads": {
+      "rows": [
+        {
+          "color": "1",
+          "slotText": "Joueur 1",
+          "varColor": "#6ea4ff",
+          "dotBg": "rgb(110, 164, 255)",
+          "pillBg": "color(srgb 0.431373 0.643137 1 / 0.15)"
+        },
+        {
+          "color": "2",
+          "slotText": "Joueur 2",
+          "varColor": "#7fd1c1",
+          "dotBg": "rgb(127, 209, 193)",
+          "pillBg": "color(srgb 0.498039 0.819608 0.756863 / 0.15)"
+        },
+        {
+          "color": "3",
+          "slotText": "Joueur 3",
+          "varColor": "#c1a8ff",
+          "dotBg": "rgb(193, 168, 255)",
+          "pillBg": "color(srgb 0.756863 0.658824 1 / 0.15)"
+        },
+        {
+          "color": "4",
+          "slotText": "Joueur 4",
+          "varColor": "#f2c879",
+          "dotBg": "rgb(242, 200, 121)",
+          "pillBg": "color(srgb 0.94902 0.784314 0.47451 / 0.15)"
+        }
+      ],
+      "statusSlots": "1",
+      "touchHidden": true
+    },
+    "padReadability": {
+      "rows": [
+        {
+          "name": "Manette Un",
+          "pc": "Pseudo : UnPseudoAssezLongPourLaListe",
+          "nameClipped": false,
+          "pcClipped": false,
+          "nameWhite": "normal",
+          "pcWhite": "normal",
+          "nameInRow": true,
+          "pcInRow": true,
+          "rowHeight": 66
+        },
+        {
+          "name": "Manette Deux",
+          "pc": "Pseudo : UnPseudoAssezLongPourLaListe",
+          "nameClipped": false,
+          "pcClipped": false,
+          "nameWhite": "normal",
+          "pcWhite": "normal",
+          "nameInRow": true,
+          "pcInRow": true,
+          "rowHeight": 66
+        },
+        {
+          "name": "Manette Trois",
+          "pc": "Pseudo : UnPseudoAssezLongPourLaListe",
+          "nameClipped": false,
+          "pcClipped": false,
+          "nameWhite": "normal",
+          "pcWhite": "normal",
+          "nameInRow": true,
+          "pcInRow": true,
+          "rowHeight": 66
+        },
+        {
+          "name": "Manette Quatre",
+          "pc": "Pseudo : UnPseudoAssezLongPourLaListe",
+          "nameClipped": false,
+          "pcClipped": false,
+          "nameWhite": "normal",
+          "pcWhite": "normal",
+          "nameInRow": true,
+          "pcInRow": true,
+          "rowHeight": 66
+        }
+      ],
+      "statusDisplay": "none",
+      "statusText": "manettes : 4 · J1 Manette Un, J2 Manette Deux, J3 Manette Trois, J4 Manette Quatre · tactile : masquée"
+    },
+    "qualityModes": {
+      "low": {
+        "quality": "low",
+        "effective": null,
+        "border": "rgba(134, 163, 213, 0.55)",
+        "bg": "rgba(134, 163, 213, 0.12)",
+        "color": "rgb(206, 218, 239)"
+      },
+      "medium": {
+        "quality": "medium",
+        "effective": null,
+        "border": "rgba(117, 164, 243, 0.59)",
+        "bg": "rgba(117, 164, 244, 0.137)",
+        "color": "rgb(216, 229, 252)"
+      },
+      "high": {
+        "quality": "high",
+        "effective": null,
+        "border": "rgba(156, 199, 254, 0.675)",
+        "bg": "rgba(156, 199, 254, 0.157)",
+        "color": "rgb(233, 241, 255)"
+      },
+      "auto": {
+        "quality": "auto",
+        "effective": "medium",
+        "border": "rgba(126, 176, 255, 0.584)",
+        "bg": "rgba(126, 176, 255, 0.13)",
+        "color": "rgb(223, 235, 255)"
+      }
+    },
+    "autoOk": {
+      "state": {
+        "activeQualityMode": null,
+        "paused": false,
+        "controller": {
+          "bitrate": 2500000,
+          "effective": "medium",
+          "scale": 0.75,
+          "floorBitrate": 400000,
+          "maxBitrate": 6000000,
+          "decodeCeiling": 6000000,
+          "lastChangeAt": null,
+          "congestionSince": null,
+          "goodSince": 1000,
+          "lastDecreaseAt": null,
+          "samples": 1,
+          "lastMetrics": {},
+          "lastReasons": [],
+          "lastDirection": null,
+          "changes": []
+        },
+        "serverQuality": null,
+        "uiText": "Auto : Moyenne · 2,5 Mbit/s",
+        "uiHidden": false,
+        "uiLevel": "medium",
+        "uiHealth": "ok",
+        "uiReasons": "",
+        "uiBarsOn": 2,
+        "selectQuality": "auto",
+        "selectEffective": "medium",
+        "selectHealth": "ok"
+      },
+      "meterHidden": false,
+      "meterLevel": "medium",
+      "meterHealth": "ok",
+      "meterBorder": "rgba(110, 164, 255, 0.22)",
+      "selectEffective": "medium",
+      "selectHealth": "ok",
+      "barColors": [
+        "rgb(110, 164, 255)",
+        "rgb(110, 164, 255)"
+      ]
+    },
+    "autoCongested": {
+      "state": {
+        "activeQualityMode": null,
+        "paused": false,
+        "controller": {
+          "bitrate": 2500000,
+          "effective": "medium",
+          "scale": 0.75,
+          "floorBitrate": 400000,
+          "maxBitrate": 6000000,
+          "decodeCeiling": 6000000,
+          "lastChangeAt": null,
+          "congestionSince": 2000,
+          "goodSince": null,
+          "lastDecreaseAt": null,
+          "samples": 2,
+          "lastMetrics": {
+            "rttMs": 420,
+            "lossRate": 0.02
+          },
+          "lastReasons": [
+            "rtt"
+          ],
+          "lastDirection": null,
+          "changes": []
+        },
+        "serverQuality": null,
+        "uiText": "Auto : Moyenne · 2,5 Mbit/s",
+        "uiHidden": false,
+        "uiLevel": "medium",
+        "uiHealth": "congested",
+        "uiReasons": "rtt",
+        "uiBarsOn": 2,
+        "selectQuality": "auto",
+        "selectEffective": "medium",
+        "selectHealth": "congested"
+      },
+      "meterHealth": "congested",
+      "reasons": "rtt",
+      "meterBorder": "rgba(242, 200, 121, 0.65)",
+      "barColor": "rgb(242, 200, 121)",
+      "selectHealth": "congested"
+    },
+    "autoBackOk": {
+      "state": {
+        "activeQualityMode": null,
+        "paused": false,
+        "controller": {
+          "bitrate": 2500000,
+          "effective": "medium",
+          "scale": 0.75,
+          "floorBitrate": 400000,
+          "maxBitrate": 6000000,
+          "decodeCeiling": 6000000,
+          "lastChangeAt": null,
+          "congestionSince": null,
+          "goodSince": 2500,
+          "lastDecreaseAt": null,
+          "samples": 3,
+          "lastMetrics": {},
+          "lastReasons": [],
+          "lastDirection": null,
+          "changes": []
+        },
+        "serverQuality": null,
+        "uiText": "Auto : Moyenne · 2,5 Mbit/s",
+        "uiHidden": false,
+        "uiLevel": "medium",
+        "uiHealth": "ok",
+        "uiReasons": "",
+        "uiBarsOn": 2,
+        "selectQuality": "auto",
+        "selectEffective": "medium",
+        "selectHealth": "ok"
+      },
+      "health": "ok"
+    },
+    "autoLow": {
+      "state": {
+        "activeQualityMode": null,
+        "paused": false,
+        "controller": {
+          "bitrate": 1225000,
+          "effective": "low",
+          "scale": 0.5,
+          "floorBitrate": 400000,
+          "maxBitrate": 6000000,
+          "decodeCeiling": 6000000,
+          "lastChangeAt": 5200,
+          "congestionSince": 5200,
+          "goodSince": null,
+          "lastDecreaseAt": 5200,
+          "samples": 3,
+          "lastMetrics": {
+            "lossRate": 0.5
+          },
+          "lastReasons": [
+            "pertes"
+          ],
+          "lastDirection": "down",
+          "changes": [
+            {
+              "at": 3100,
+              "direction": "down",
+              "bitrate": 1750000,
+              "effective": "medium",
+              "reason": "pertes"
+            },
+            {
+              "at": 5200,
+              "direction": "down",
+              "bitrate": 1225000,
+              "effective": "low",
+              "reason": "pertes"
+            }
+          ]
+        },
+        "serverQuality": null,
+        "uiText": "Auto : Basse · 1,2 Mbit/s",
+        "uiHidden": false,
+        "uiLevel": "low",
+        "uiHealth": "congested",
+        "uiReasons": "pertes",
+        "uiBarsOn": 1,
+        "selectQuality": "auto",
+        "selectEffective": "low",
+        "selectHealth": "congested"
+      },
+      "level": "low",
+      "barsOn": 1,
+      "barColors": [
+        "rgb(242, 200, 121)",
+        "rgb(242, 200, 121)",
+        "rgba(150, 170, 200, 0.24)"
+      ]
+    },
+    "gamesButtonStyle": {
+      "games": {
+        "parent": "submenuTabs",
+        "width": 279,
+        "height": 31,
+        "display": "flex",
+        "radius": "8px",
+        "fontSize": "12px",
+        "bg": "rgba(255, 255, 255, 0.04)",
+        "border": "rgb(27, 36, 52)",
+        "chevron": "\"▾\"",
+        "text": "☰ Liste des jeux",
+        "expanded": "false"
+      },
+      "settings": {
+        "parent": "submenuTabs",
+        "width": 279,
+        "height": 31,
+        "display": "flex",
+        "radius": "8px",
+        "fontSize": "12px",
+        "bg": "rgba(255, 255, 255, 0.04)",
+        "border": "rgb(27, 36, 52)",
+        "chevron": "\"▾\"",
+        "text": "⚙ Réglages & options",
+        "expanded": "true"
+      },
+      "pads": {
+        "parent": "submenuTabs",
+        "width": 279,
+        "height": 31,
+        "display": "flex",
+        "radius": "8px",
+        "fontSize": "12px",
+        "bg": "rgba(255, 255, 255, 0.04)",
+        "border": "rgb(27, 36, 52)",
+        "chevron": "\"▾\"",
+        "text": "🎮 Manettes",
+        "expanded": "false"
+      },
+      "padsParent": "headerSheet",
+      "padsInGamesPanel": false
+    },
+    "mobile": {
+      "touchSlotColor": "1",
+      "touchVisible": true,
+      "btnBorder": "color(srgb 0.486607 0.671675 0.981589 / 0.588039)",
+      "overflowX": false,
+      "overflowY": false,
+      "touchState": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": null,
+        "rosterActive": false,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true"
+      }
+    }
+  },
+  "shots": {
+    "desktopPads": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk48-pads-desktop.png",
+    "desktopQuality": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk48-quality-desktop.png",
+    "mobile": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk48-mobile.png"
+  }
+}

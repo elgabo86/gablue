@@ -1,0 +1,11 @@
+TK-63 — Mode souris réel capturé (Pointer Lock)
+Date : 22/12/2026
+web/index.html : bouton icône #mouseGrabBtn 🖱 (aria-pressed, désactivé hors
+WS), styles icône/actif ; option MangoHud label aligné à gauche corrigée.
+web/app.js : requestPointerLock sur surface active, pointerlockchange/error,
+mouvement relatif {kind:"move",rel:[dx,dy]} en capture, sortie Échap/exit,
+bouton, blur/visibility, fermeture WS, mouvement manette physique (>deadzone)
+ou tactile ; hooks __gshineInputState enrichi, __gshineTogglePointerLock/
+__gshineReleasePointerLock. Tests test_input.py mis à jour (Pointer Lock
+autorisé TK-63). ./check.sh : Ran 178 tests — OK / check: OK. Preuve headless
+pointer lock réel à refaire (jeu utilisateur actif, pas de gamescope).

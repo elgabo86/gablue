@@ -1,0 +1,187 @@
+{
+  "failures": [
+    "rumble jeu sur manette tactile → navigator.vibrate appelé : {\"vibrations\":[],\"state\":{\"enabled\":true,\"active\":0,\"touchSupported\":true,\"touchActive\":false,\"touchVibrations\":0,\"lastTouchPattern\":0,\"diag\":{\"calls\":0,\"touchVibrations\":0,\"plays\":0,\"renewals\":0,\"stops\":0,\"lastSlot\":null,\"lastEffect\":null,\"lastParams\":null,\"lastResult\":null,\"lastError\":null,\"padError\":null,\"lastAt\":0,\"legacyNoticeShown\":false,\"browserNoticeShown\":false},\"pads\":[]},\"diag\":{\"calls\":0,\"touchVibrations\":0,\"plays\":0,\"renewals\":0,\"stops\":0,\"lastSlot\":null,\"lastEffect\":null,\"lastParams\":null,\"lastResult\":null,\"lastError\":null,\"padError\":null,\"lastAt\":0,\"legacyNoticeShown\":false,\"browserNoticeShown\":false}}"
+  ],
+  "steps": {
+    "initial": {
+      "rumble": {
+        "enabled": true,
+        "active": 0,
+        "touchSupported": true,
+        "touchActive": false,
+        "touchVibrations": 0,
+        "lastTouchPattern": 0,
+        "diag": {
+          "calls": 0,
+          "touchVibrations": 0,
+          "plays": 0,
+          "renewals": 0,
+          "stops": 0,
+          "lastSlot": null,
+          "lastEffect": null,
+          "lastParams": null,
+          "lastResult": null,
+          "lastError": null,
+          "padError": null,
+          "lastAt": 0,
+          "legacyNoticeShown": false,
+          "browserNoticeShown": false
+        },
+        "pads": []
+      },
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": null,
+        "rosterActive": false,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true"
+      },
+      "vibrations": [
+        0,
+        0
+      ]
+    },
+    "played": {
+      "vibrations": [],
+      "state": {
+        "enabled": true,
+        "active": 0,
+        "touchSupported": true,
+        "touchActive": false,
+        "touchVibrations": 0,
+        "lastTouchPattern": 0,
+        "diag": {
+          "calls": 0,
+          "touchVibrations": 0,
+          "plays": 0,
+          "renewals": 0,
+          "stops": 0,
+          "lastSlot": null,
+          "lastEffect": null,
+          "lastParams": null,
+          "lastResult": null,
+          "lastError": null,
+          "padError": null,
+          "lastAt": 0,
+          "legacyNoticeShown": false,
+          "browserNoticeShown": false
+        },
+        "pads": []
+      },
+      "diag": {
+        "calls": 0,
+        "touchVibrations": 0,
+        "plays": 0,
+        "renewals": 0,
+        "stops": 0,
+        "lastSlot": null,
+        "lastEffect": null,
+        "lastParams": null,
+        "lastResult": null,
+        "lastError": null,
+        "padError": null,
+        "lastAt": 0,
+        "legacyNoticeShown": false,
+        "browserNoticeShown": false
+      }
+    },
+    "disabled": {
+      "added": [],
+      "state": {
+        "enabled": false,
+        "active": 0,
+        "touchSupported": true,
+        "touchActive": false,
+        "touchVibrations": 0,
+        "lastTouchPattern": 0,
+        "diag": {
+          "calls": 0,
+          "touchVibrations": 0,
+          "plays": 0,
+          "renewals": 0,
+          "stops": 0,
+          "lastSlot": null,
+          "lastEffect": null,
+          "lastParams": null,
+          "lastResult": null,
+          "lastError": null,
+          "padError": null,
+          "lastAt": 0,
+          "legacyNoticeShown": false,
+          "browserNoticeShown": false
+        },
+        "pads": []
+      },
+      "checked": false
+    },
+    "stopped": {
+      "vibrations": [
+        200,
+        0
+      ],
+      "state": {
+        "enabled": true,
+        "active": 0,
+        "touchSupported": true,
+        "touchActive": false,
+        "touchVibrations": 1,
+        "lastTouchPattern": 200,
+        "diag": {
+          "calls": 0,
+          "touchVibrations": 1,
+          "plays": 0,
+          "renewals": 0,
+          "stops": 0,
+          "lastSlot": 1,
+          "lastEffect": "touch-vibrate",
+          "lastParams": {
+            "duration": 200,
+            "value": 0.5
+          },
+          "lastResult": 200,
+          "lastError": null,
+          "padError": null,
+          "lastAt": 1797908614510,
+          "legacyNoticeShown": false,
+          "browserNoticeShown": false
+        },
+        "pads": []
+      }
+    }
+  }
+}

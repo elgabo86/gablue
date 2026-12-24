@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gshine — connexion</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; height: 100%; background: #0b0d12; color: #e6e9ef; font: 14px/1.4 system-ui, sans-serif; }
+    body { display: flex; align-items: center; justify-content: center; }
+    .card { width: min(340px, calc(100vw - 32px)); background: #12151d; border: 1px solid #232937; border-radius: 12px; padding: 24px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
+    h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: .02em; }
+    p.sub { margin: 0 0 18px; font-size: 12px; color: #9aa4b8; }
+    label { display: block; font-size: 12px; color: #9aa4b8; margin-bottom: 6px; }
+    input { width: 100%; box-sizing: border-box; background: #0b0e15; color: #e6e9ef; border: 1px solid #2a3242; border-radius: 6px; padding: 9px 10px; font: inherit; margin-bottom: 12px; }
+    input:focus { outline: 2px solid #2457d6; border-color: #2457d6; }
+    button { width: 100%; background: #2457d6; color: white; border: 0; border-radius: 6px; padding: 8px 12px; font-weight: 600; cursor: pointer; font: inherit; }
+    button:disabled { opacity: .5; cursor: default; }
+    #loginError { min-height: 18px; margin: 10px 0 0; font-size: 12px; color: #ff8a8a; }
+  </style>
+</head>
+<body>
+  <form class="card" id="loginForm">
+    <h1>Gshine</h1>
+    <p class="sub">Connexion requise pour accéder au stream.</p>
+    <label for="loginPassword">Mot de passe</label>
+    <input id="loginPassword" name="password" type="password" autocomplete="current-password" autofocus required>
+    <button id="loginBtn" type="submit">Connexion</button>
+    <p id="loginError" role="alert"></p>
+  </form>
+  <script>
+    (() => {
+      "use strict";
+      const form = document.getElementById("loginForm");
+      const input = document.getElementById("loginPassword");
+      const btn = document.getElementById("loginBtn");
+      const errorEl = document.getElementById("loginError");
+      async function authWith(headers) {
+        const resp = await fetch("/auth", {
+          method: "GET",
+          headers,
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { ok: resp.ok && !!data.ok, error: data.error };
+      }
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        errorEl.textContent = "";
+        btn.disabled = true;
+        try {
+          const res = await authWith({ "X-Password": input.value });
+          if (res.ok) {
+            window.location.reload();
+            return;
+          }
+          errorEl.textContent = res.error || "mot de passe incorrect";
+          input.value = "";
+          input.focus();
+        } catch (_) {
+          errorEl.textContent = "erreur réseau";
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      // Lien tunnel copié avec #token=… : authentification automatique sans
+      // redemander le mot de passe à chaque nouvelle adresse Cloudflare.
+      let linkToken = "";
+      try {
+        const hash = location.hash ? location.hash.slice(1) : "";
+        if (hash) {
+          const params = new URLSearchParams(hash);
+          linkToken = params.get("token") || "";
+        }
+      } catch (_) {}
+      if (linkToken) {
+        try { history.replaceState(null, "", location.pathname + location.search); } catch (_) {}
+        btn.disabled = true;
+        authWith({ "X-Token": linkToken })
+          .then((res) => {
+            if (res.ok) {
+              window.location.reload();
+              return;
+            }
+            errorEl.textContent = "lien expiré, entre le mot de passe";
+            btn.disabled = false;
+            input.focus();
+          })
+          .catch(() => {
+            errorEl.textContent = "erreur réseau";
+            btn.disabled = false;
+          });
+      }
+    })();
+  </script>
+</body>
+</html>

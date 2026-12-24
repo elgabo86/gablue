@@ -1,0 +1,247 @@
+{
+  "label": "1280x720@60 high",
+  "pixelNs": 24,
+  "failures": [],
+  "pageErrors": [],
+  "config": {
+    "encoded": [
+      1280,
+      720
+    ],
+    "codec": "avc1.42C020",
+    "age_ms": {
+      "count": 55,
+      "median": 102,
+      "mean": 107.3,
+      "min": 55,
+      "p95": 153,
+      "max": 180
+    },
+    "early_age_ms": {
+      "count": 10,
+      "median": 96,
+      "mean": 104,
+      "min": 58,
+      "p95": 152,
+      "max": 152
+    },
+    "late_age_ms": {
+      "count": 28,
+      "median": 109,
+      "mean": 108.8,
+      "min": 55,
+      "p95": 178,
+      "max": 180
+    },
+    "queue_max_app": 6,
+    "queue_max_slow_wrapper": 6,
+    "resyncs": 16,
+    "skipped_frames": 112,
+    "frames": 264,
+    "audio_frames": 633,
+    "audio_delta": 567,
+    "video_bytes": 214108,
+    "adaptive": {
+      "bitrate": 2500000,
+      "effective": "medium",
+      "scale": 0.75,
+      "decode_ceiling": 6000000,
+      "server_quality": null
+    },
+    "slow_configures": [
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      },
+      {
+        "w": 1280,
+        "h": 720,
+        "costMs": 22.12
+      }
+    ],
+    "slow_resets": 16,
+    "errors": [],
+    "fallback": false
+  },
+  "shot": "tests/2026-12-22/tk35-720p60.png",
+  "rowsTail": [
+    {
+      "atMs": 4900,
+      "age": 80,
+      "width": 1280,
+      "height": 720,
+      "frames": 242,
+      "audioFrames": 581,
+      "queueNow": 2,
+      "queueMax": 6,
+      "resyncs": 15,
+      "skipped": 105,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    },
+    {
+      "atMs": 5000,
+      "age": 122,
+      "width": 1280,
+      "height": 720,
+      "frames": 246,
+      "audioFrames": 592,
+      "queueNow": 4,
+      "queueMax": 6,
+      "resyncs": 15,
+      "skipped": 105,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    },
+    {
+      "atMs": 5100,
+      "age": 142,
+      "width": 1280,
+      "height": 720,
+      "frames": 251,
+      "audioFrames": 602,
+      "queueNow": 6,
+      "queueMax": 6,
+      "resyncs": 15,
+      "skipped": 105,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    },
+    {
+      "atMs": 5200,
+      "age": 62,
+      "width": 1280,
+      "height": 720,
+      "frames": 255,
+      "audioFrames": 612,
+      "queueNow": 1,
+      "queueMax": 6,
+      "resyncs": 16,
+      "skipped": 112,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    },
+    {
+      "atMs": 5300,
+      "age": 100,
+      "width": 1280,
+      "height": 720,
+      "frames": 259,
+      "audioFrames": 623,
+      "queueNow": 3,
+      "queueMax": 6,
+      "resyncs": 16,
+      "skipped": 112,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    },
+    {
+      "atMs": 5400,
+      "age": 120,
+      "width": 1280,
+      "height": 720,
+      "frames": 264,
+      "audioFrames": 633,
+      "queueNow": 5,
+      "queueMax": 6,
+      "resyncs": 16,
+      "skipped": 112,
+      "awaitKeyframe": false,
+      "bitrate": 2500000,
+      "effective": "medium",
+      "ceiling": 6000000,
+      "serverQuality": null
+    }
+  ]
+}

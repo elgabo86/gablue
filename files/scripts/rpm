@@ -425,16 +425,30 @@ dnf5 -y install \
     libnsl2 \
     uv
 
+# Gshine (serveur de streaming de jeux) : capture/encodage GStreamer (pipewiresrc
+# + vah264enc VAAPI + pulsesrc/multipartmux), audio Opus, certificat TLS openssl.
+# Explicite : ces plugins ne doivent pas dépendre d'une dépendance transitive.
+dnf5 -y install \
+    gstreamer1 \
+    gstreamer1-plugins-base \
+    gstreamer1-plugins-good \
+    gstreamer1-plugins-bad-free \
+    pipewire-gstreamer \
+    opus \
+    openssl
+
 # =============================================================================
 # MODULES PYTHON (SCRIPTS ET APPLICATIONS GABLUE)
 # =============================================================================
 
 # Modules requis par les scripts et applications Gablue
-# (evdev = manette, pyside6 = interfaces graphiques tvqt/gablue-manager/menus)
+# (evdev = manette, pyside6 = interfaces graphiques tvqt/gablue-manager/menus,
+# gobject = helper GStreamer embarqué de Gshine)
 # python3-uinput retire : casse sous Python 3.14 (distutils supprime),
 # mouse.py remplace par le binaire C gpad-mouse (projet gablue-pad)
 dnf5 -y install \
     python3-evdev \
+    python3-gobject \
     python3-pyside6
 
 # =============================================================================

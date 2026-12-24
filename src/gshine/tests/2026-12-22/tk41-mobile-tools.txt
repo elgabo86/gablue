@@ -1,0 +1,43 @@
+TK-41 — Mobile : basculer portrait/paysage + masquer facilement la manette
+Date : 22/12/2026
+
+Implémentation :
+- web/index.html : `#mobileGameTools` dans `.videoWrap` (mobile uniquement,
+  masqué desktop) avec deux boutons flottants 40x40 :
+  `#rotateBtn` « Passer en paysage/portrait » et `#touchPadFloatBtn`
+  (aria-controls/aria-expanded, état actif/off) pour masquer/afficher la
+  manette tactile. Plein écran PC toujours masqué via `body.fs-hide-ui`
+  (desktop uniquement) ; sur mobile, `body.fs-mode` sans `fs-hide-ui` garde
+  l'en-tête, la manette tactile et les outils visibles (corrige « en mode
+  fullscreen sur Android y a pas la manette virtuelle »).
+- web/app.js : `toggleMobileOrientation()` demande le plein écran si besoin
+  puis `screen.orientation.lock('landscape'|'portrait')` (toast si API
+  indisponible) ; `updateMobileGameToolsUi()` suit resize/orientationchange ;
+  `#touchPadFloatBtn` partage `setTouchPadVisible` avec `#touchPadBtn`
+  (libération des pointeurs, roster, persistance). Hooks
+  `__gshineMobileUiState()`, `__gshineToggleOrientation()`,
+  `__gshineTouchPadState().floatBtnExpanded`. Docs AGENTS.md/README.md.
+
+Preuve `tests/mobile_tools_headless.py` (sans jeu/gamescope) rc=0 (14 OK) :
+- layout mobile actif, portrait initial, boutons flottants visibles
+  (x=297 y=58 w=87 h=40), manette tactile visible
+- clic bouton flottant → manette cachée (elementHidden=true, aria-expanded
+  false, bouton toujours là, pas de débordement), second clic → réaffichée
+- clic rotation → `screen.orientation.lock("landscape")`,
+  orientationTarget=landscape, orientationLocked=true
+- viewport 844x390 → paysage, en-tête/manette/outils conservés, vidéo
+  prioritaire, contrôles dans l'écran, pas de débordement
+- second clic → `lock("portrait")`, retour 390x844 stable
+- plein écran mobile (fsBtn) → fullscreenMode=true, hideUi=false, manette
+  tactile + outils + canvas visibles ; Échap restaure l'interface
+- 0 pageerror.
+Captures tests/2026-12-22/mobile-pad-hidden.png,
+mobile-rotate-landscape.png, mobile-fullscreen.png ; JSON
+tk41-mobile-tools.json.
+
+Non-régression : `tests/ui_headless.py` rc=0 (plein écran PC masque toujours
+tout, désormais via `body.fs-hide-ui`) ; `./check.sh` : 178 tests OK.
+Le test complet `mobile_ui_headless.py` (avec flux fake_game) n'a pas été
+relancé pendant qu'un jeu utilisateur tournait sur le serveur 8080 (règle
+AGENTS.md : pas de second gamescope headless pendant un run actif) ; ses
+vérifications TK-41 sont couvertes par mobile_tools_headless.py sans gamescope.

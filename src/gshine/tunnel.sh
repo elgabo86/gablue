@@ -1,0 +1,89 @@
+#!/usr/bin/bash
+# tunnel.sh — expose Gshine local sur Internet via un tunnel HTTPS/WSS
+# (Cloudflare Tunnel ; aucun secret dans le dépôt).
+#
+# Côté Gshine, lancer le serveur en transport WS+WebCodecs, écoute locale et
+# mot de passe recommandé (le tunnel rend le serveur public) :
+#   .venv/bin/python server.py --transport ws --bind 127.0.0.1 --port 8080 --password secret
+# Puis dans un autre terminal :
+#   ./tunnel.sh --port 8080
+# L'URL https://…trycloudflare.com est affichée par cloudflared ; l'ouvrir sur
+# le client distant : HTTPS/WSS fournit le contexte sécurisé requis par la
+# Gamepad API, et le média WS+WebCodecs passe dans le WebSocket (pas de TURN).
+#
+# Tunnel nommé (domaine + credentials dans ~/.cloudflared, ou jeton via
+# l'environnement CLOUDFLARE_TUNNEL_TOKEN — jamais sur la ligne de commande) :
+#   ./tunnel.sh --named gshine
+# Binaire personnalisé : --bin /chemin/cloudflared ou CLOUDFLARED_BIN=…
+set -euo pipefail
+
+port="${GSHINE_PORT:-8080}"
+bin="${CLOUDFLARED_BIN:-cloudflared}"
+name="${GSHINE_TUNNEL_NAME:-}"
+proto="http"
+
+usage() {
+  cat <<'EOF'
+Usage : ./tunnel.sh [options]
+  --port N        port local de Gshine (défaut GSHINE_PORT ou 8080)
+  --named NAME    tunnel nommé Cloudflare au lieu d'un quick tunnel
+  --bin CHEMIN    binaire cloudflared (défaut CLOUDFLARED_BIN ou cloudflared)
+  --https         origine locale HTTPS (--tls, certificat auto-signé accepté)
+  -h, --help      affiche cette aide
+
+Prérequis : lancer Gshine avec --transport ws (et --bind 127.0.0.1 en général ;
+le tunnel se connecte sortant), sans TURN ni ouverture de port. Pour un tunnel
+nommé avec jeton, exporter CLOUDFLARE_TUNNEL_TOKEN dans l'environnement, ou
+utiliser ~/.cloudflared.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port)
+      [[ $# -ge 2 ]] || { echo "tunnel.sh: --port attend un numéro" >&2; exit 2; }
+      port="$2"; shift 2 ;;
+    --named)
+      [[ $# -ge 2 ]] || { echo "tunnel.sh: --named attend un nom" >&2; exit 2; }
+      name="$2"; shift 2 ;;
+    --bin)
+      [[ $# -ge 2 ]] || { echo "tunnel.sh: --bin attend un chemin" >&2; exit 2; }
+      bin="$2"; shift 2 ;;
+    --https)
+      proto="https"; shift ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "tunnel.sh: option inconnue : $1" >&2
+      usage >&2
+      exit 2 ;;
+  esac
+done
+
+case "$port" in
+  ''|*[!0-9]*)
+    echo "tunnel.sh: port invalide : $port" >&2
+    exit 2 ;;
+esac
+
+if [[ "$bin" == */* ]]; then
+  [[ -x "$bin" ]] || { echo "tunnel.sh: binaire introuvable ou non exécutable : $bin" >&2; exit 1; }
+else
+  command -v "$bin" >/dev/null 2>&1 || {
+    echo "tunnel.sh: '$bin' introuvable. Installer cloudflared ou passer --bin /chemin/cloudflared (ou CLOUDFLARED_BIN)." >&2
+    exit 1
+  }
+fi
+
+if [[ -n "$name" ]]; then
+  if [[ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
+    # Jeton passé par variable d'environnement TUNNEL_TOKEN (pas dans argv).
+    TUNNEL_TOKEN="$CLOUDFLARE_TUNNEL_TOKEN" exec "$bin" tunnel --no-autoupdate run
+  fi
+  exec "$bin" tunnel --no-autoupdate run "$name"
+fi
+
+if [[ "$proto" == "https" ]]; then
+  exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --no-tls-verify --url "https://127.0.0.1:${port}"
+fi
+exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --url "http://127.0.0.1:${port}"

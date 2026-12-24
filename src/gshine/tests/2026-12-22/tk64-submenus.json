@@ -1,0 +1,621 @@
+{
+  "failures": [],
+  "steps": {
+    "initial": {
+      "menu": {
+        "gamesOpen": true,
+        "settingsOpen": false,
+        "settingsBodyHidden": true,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": true,
+      "gamesExpanded": "true",
+      "settingsExpanded": "false",
+      "settingsBodyHidden": true,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": null,
+        "settings": null,
+        "pads": null,
+        "notif": null
+      }
+    },
+    "settingsOpen": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": true,
+        "settingsBodyHidden": false,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "true",
+      "settingsBodyHidden": false,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "1",
+        "pads": null,
+        "notif": null
+      }
+    },
+    "padsOpen": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": false,
+        "settingsBodyHidden": true,
+        "padsOpen": true,
+        "padsBodyHidden": false,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "false",
+      "settingsBodyHidden": true,
+      "padsExpanded": "true",
+      "padsBodyHidden": false,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "0",
+        "pads": "1",
+        "notif": null
+      }
+    },
+    "gamesOpen": {
+      "menu": {
+        "gamesOpen": true,
+        "settingsOpen": false,
+        "settingsBodyHidden": true,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": true,
+      "gamesExpanded": "true",
+      "settingsExpanded": "false",
+      "settingsBodyHidden": true,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "1",
+        "settings": "0",
+        "pads": "0",
+        "notif": null
+      }
+    },
+    "reloadedSettings": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": true,
+        "settingsBodyHidden": false,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "true",
+      "settingsBodyHidden": false,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "1",
+        "pads": "0",
+        "notif": null
+      }
+    },
+    "reloadedPads": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": false,
+        "settingsBodyHidden": true,
+        "padsOpen": true,
+        "padsBodyHidden": false,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "false",
+      "settingsBodyHidden": true,
+      "padsExpanded": "true",
+      "padsBodyHidden": false,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "0",
+        "pads": "1",
+        "notif": null
+      }
+    },
+    "reloadedAllClosed": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": false,
+        "settingsBodyHidden": true,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "false",
+      "settingsBodyHidden": true,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "0",
+        "pads": "0",
+        "notif": null
+      }
+    },
+    "reexpanded": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": true,
+        "settingsBodyHidden": false,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": true,
+        "notifyButton": {
+          "text": "🔔",
+          "pressed": "true",
+          "label": "Désactiver les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "true",
+      "settingsBodyHidden": false,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "1",
+        "pads": "0",
+        "notif": null
+      }
+    },
+    "notifOff": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": true,
+        "settingsBodyHidden": false,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": false,
+        "notifyButton": {
+          "text": "🔕",
+          "pressed": "false",
+          "label": "Activer les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "true",
+      "settingsBodyHidden": false,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "1",
+        "pads": "0",
+        "notif": "0"
+      }
+    },
+    "reloadedOff": {
+      "menu": {
+        "gamesOpen": false,
+        "settingsOpen": true,
+        "settingsBodyHidden": false,
+        "padsOpen": false,
+        "padsBodyHidden": true,
+        "notificationsEnabled": false,
+        "notifyButton": {
+          "text": "🔕",
+          "pressed": "false",
+          "label": "Activer les notifications"
+        }
+      },
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "statusDisplay": "none",
+      "hasPadIndicator": false,
+      "hasPadIndicatorToggle": false,
+      "hasLogout": false,
+      "gamesOpen": false,
+      "gamesExpanded": "false",
+      "settingsExpanded": "true",
+      "settingsBodyHidden": false,
+      "padsExpanded": "false",
+      "padsBodyHidden": true,
+      "tabsY": [
+        82,
+        119,
+        156
+      ],
+      "storage": {
+        "games": "0",
+        "settings": "1",
+        "pads": "0",
+        "notif": "0"
+      }
+    },
+    "padConnectedOff": {
+      "toasts": {
+        "count": 0,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": []
+      },
+      "padUi": {
+        "pcName": "Joueur 824824",
+        "defaultPcName": "Joueur 824824",
+        "pcNameManual": false,
+        "clientStationId": "cli-79e70a824824",
+        "serverStation": {
+          "id": "pc-095f52224754",
+          "hostname": "gigafed",
+          "default_name": "gigafed"
+        },
+        "order": [],
+        "keys": [],
+        "removedKeys": [],
+        "removedPads": [],
+        "touchPadRemoved": false,
+        "roster": [],
+        "drag": null,
+        "rows": [
+          {
+            "local": false,
+            "index": null,
+            "padKey": "touchpad",
+            "station": "cli-79e70a824824",
+            "slot": "Joueur 1",
+            "name": "Manette tactile",
+            "pc": "Pseudo : Joueur 824824",
+            "dropBefore": false,
+            "dropAfter": false,
+            "dragging": false
+          }
+        ],
+        "removeButtons": [
+          {
+            "station": "cli-79e70a824824",
+            "key": "touchpad",
+            "slot": "1",
+            "label": "Retirer Manette tactile (Joueur 1)"
+          }
+        ],
+        "readdButtons": []
+      }
+    },
+    "padDisconnected": {
+      "toasts": {
+        "count": 1,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": [
+          {
+            "id": "toast-2",
+            "kind": "warning",
+            "title": "Manette déconnectée",
+            "text": "Manette déconnectée : Wireless Controller",
+            "leaving": false
+          }
+        ]
+      },
+      "padUi": {
+        "pcName": "Joueur 824824",
+        "defaultPcName": "Joueur 824824",
+        "pcNameManual": false,
+        "clientStationId": "cli-79e70a824824",
+        "serverStation": {
+          "id": "pc-095f52224754",
+          "hostname": "gigafed",
+          "default_name": "gigafed"
+        },
+        "order": [],
+        "keys": [],
+        "removedKeys": [],
+        "removedPads": [],
+        "touchPadRemoved": false,
+        "roster": [],
+        "drag": null,
+        "rows": [
+          {
+            "local": false,
+            "index": null,
+            "padKey": "touchpad",
+            "station": "cli-79e70a824824",
+            "slot": "Joueur 1",
+            "name": "Manette tactile",
+            "pc": "Pseudo : Joueur 824824",
+            "dropBefore": false,
+            "dropAfter": false,
+            "dragging": false
+          }
+        ],
+        "removeButtons": [
+          {
+            "station": "cli-79e70a824824",
+            "key": "touchpad",
+            "slot": "1",
+            "label": "Retirer Manette tactile (Joueur 1)"
+          }
+        ],
+        "readdButtons": []
+      }
+    },
+    "padConnected": {
+      "toasts": {
+        "count": 1,
+        "max": 3,
+        "durationMs": 4500,
+        "containerLive": "polite",
+        "containerRole": null,
+        "items": [
+          {
+            "id": "toast-3",
+            "kind": "success",
+            "title": "Manette connectée",
+            "text": "Manette connectée : Wireless Controller",
+            "leaving": false
+          }
+        ]
+      },
+      "padUi": {
+        "pcName": "Joueur 824824",
+        "defaultPcName": "Joueur 824824",
+        "pcNameManual": false,
+        "clientStationId": "cli-79e70a824824",
+        "serverStation": {
+          "id": "pc-095f52224754",
+          "hostname": "gigafed",
+          "default_name": "gigafed"
+        },
+        "order": [
+          0
+        ],
+        "keys": [
+          {
+            "index": 0,
+            "key": "wireless-controller-18m5edu#1"
+          }
+        ],
+        "removedKeys": [],
+        "removedPads": [],
+        "touchPadRemoved": false,
+        "roster": [],
+        "drag": null,
+        "rows": [
+          {
+            "local": true,
+            "index": "0",
+            "padKey": "wireless-controller-18m5edu#1",
+            "station": "cli-79e70a824824",
+            "slot": "Joueur 1",
+            "name": "Wireless Controller",
+            "pc": "Pseudo : Joueur 824824",
+            "dropBefore": false,
+            "dropAfter": false,
+            "dragging": false
+          }
+        ],
+        "removeButtons": [
+          {
+            "station": "cli-79e70a824824",
+            "key": "wireless-controller-18m5edu#1",
+            "slot": "1",
+            "label": "Retirer Wireless Controller (Joueur 1)"
+          }
+        ],
+        "readdButtons": []
+      }
+    }
+  }
+}

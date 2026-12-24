@@ -1,0 +1,9 @@
+TK-65 — Liste des manettes lisible + retrait ligne d'état texte
+Date : 22/12/2026
+web/index.html : .pad-row en cartes arrondies flex-wrap ; .pad-info pleine
+largeur en 2e ligne (order 10) ; .pad-name/.pad-pc retour à la ligne sans
+ellipsis ; #padStatus display:none!important (DOM conservé).
+Preuve tests/visual_theme_headless.py rc=0 (nom+pseudo long complets non
+coupés sur 4 manettes, status display none) ; non-régression pads_headless,
+pad_reorder_two, pad_remove, mobile_tools, menu_submenus, ui,
+settings_groups, pseudo rc=0. ./check.sh : Ran 178 tests — OK / check: OK.

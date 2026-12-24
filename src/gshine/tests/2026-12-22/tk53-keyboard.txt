@@ -1,0 +1,15 @@
+TK-53 — Clavier tactile mobile
+Date : 22/12/2026
+web/index.html : bouton #keyboardBtn ⌨ dans #mobileGameTools ; clavier
+#mobileKeyboard en surimpression (41 touches .kbKey[data-code], rangées
+AZERTY + chiffres + flèches/Espace/Entrée/Échap/Tab/Maj/Ctrl/Retour), CSS
+mobile cibles 34px au-dessus de la manette, masqué desktop/plein écran.
+web/app.js : setMobileKeyboardOpen, sendVirtualKey({t:"key",code,down}),
+releaseVirtualKeys (fermeture/blur/visibilitychange), multi-touches avec
+setPointerCapture, hooks __gshineMobileKeyboardState/__gshineToggleKeyboard.
+Preuve tests/mobile_tools_headless.py rc=0 : 4 boutons flottants
+(jeu+clavier+rotation+manette, 196x40), clavier ouvert visible 41 touches sans
+débordement, ArrowLeft+Space down envoyés en WS, fermeture relâche Space
+(key up) et liste held vide ; rotation/plein écran toujours verts.
+Capture tests/2026-12-22/tk53-mobile-keyboard.png, JSON tk53-keyboard.json.
+./check.sh : Ran 178 tests — OK / check: OK.

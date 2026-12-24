@@ -1,0 +1,13 @@
+TK-66 — Indicateur qualité près du logo + compteur d'utilisateurs connectés
+Date : 22/12/2026
+web/index.html : .brandRow (h1 Gshine + #qualityEffective + #onlineCount 👥) ;
+#currentGame sous le titre ; #qualityEffective[hidden] display none!important ;
+sélecteur Qualité reste dans [data-settings-group=live] ; CSS mobile compact.
+web/app.js : refreshOnlineCount (/api/status toutes 1,5 s + visibilitychange),
+updateOnlineCount, hook __gshineOnlineState (count/text/label/title/visible/inBrandRow).
+Preuve tests/online_quality_headless.py rc=0 : desktop qualité+compteur à droite
+du logo (sélecteur dans Réglages), mobile visible sans débordement ni bouton
+hors écran, 2 clients → 👥 2 puis déconnexion → 👥 1 en direct, plein écran PC
+menu escamotable lisible, 0 pageerror. Non-régression settings_groups,
+mobile_tools, ui_headless, visual_theme, menu_submenus rc=0.
+JSON tk66-online.json. ./check.sh : Ran 178 tests — OK / check: OK.

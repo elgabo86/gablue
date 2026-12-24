@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="gTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#a8fbff"/>
+      <stop offset="0.45" stop-color="#35c9ff"/>
+      <stop offset="1" stop-color="#0f63e8"/>
+    </linearGradient>
+    <linearGradient id="gRight" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e9bff"/>
+      <stop offset="0.5" stop-color="#0b46d8"/>
+      <stop offset="1" stop-color="#071f8f"/>
+    </linearGradient>
+    <linearGradient id="gBottom" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a7dff"/>
+      <stop offset="0.55" stop-color="#0a35c9"/>
+      <stop offset="1" stop-color="#061577"/>
+    </linearGradient>
+    <linearGradient id="gLeft" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8af4ff"/>
+      <stop offset="0.45" stop-color="#2db8ff"/>
+      <stop offset="1" stop-color="#0a49d8"/>
+    </linearGradient>
+    <radialGradient id="gTable" cx="0.36" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#b9fdff"/>
+      <stop offset="0.28" stop-color="#4fe0ff"/>
+      <stop offset="0.62" stop-color="#168bff"/>
+      <stop offset="1" stop-color="#0a2bb8"/>
+    </radialGradient>
+    <linearGradient id="gStreak" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.95"/>
+      <stop offset="0.6" stop-color="#d8fbff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="gEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#07219e"/>
+      <stop offset="1" stop-color="#040f5c"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Silhouette hexagonale du rubis (style rupee), contour bleu nuit -->
+  <polygon points="256,34 428,132 392,386 256,478 120,386 84,132"
+           fill="url(#gEdge)" stroke="#041052" stroke-width="10" stroke-linejoin="round"/>
+
+  <!-- Couronne : facettes entre le bord et la table centrale -->
+  <polygon points="256,44 418,137 352,164 256,116 160,164 94,137" fill="url(#gTop)"/>
+  <polygon points="418,137 405,252 326,350 352,164" fill="url(#gRight)"/>
+  <polygon points="405,252 386,382 256,466 326,350" fill="url(#gBottom)"/>
+  <polygon points="386,382 256,466 186,350 256,404 326,350" fill="#0a2ec4" opacity="0.55"/>
+  <polygon points="386,382 256,466 120,382 186,350" fill="url(#gBottom)"/>
+  <polygon points="120,382 106,252 186,350" fill="url(#gLeft)"/>
+  <polygon points="106,252 94,137 160,164 186,350" fill="url(#gLeft)"/>
+  <polygon points="94,137 256,44 256,116 160,164" fill="url(#gTop)"/>
+
+  <!-- Facettes d'éclat sur la couronne -->
+  <polygon points="256,44 350,96 256,116" fill="#8af6ff" opacity="0.55"/>
+  <polygon points="94,137 140,112 160,164" fill="#e8feff" opacity="0.7"/>
+  <polygon points="418,137 395,200 352,164" fill="#4ac8ff" opacity="0.5"/>
+  <polygon points="106,252 150,300 186,350" fill="#69e6ff" opacity="0.45"/>
+  <polygon points="256,466 292,420 326,350" fill="#0d49e0" opacity="0.65"/>
+  <polygon points="386,382 350,410 292,442" fill="#041572" opacity="0.55"/>
+
+  <!-- Table centrale facettée -->
+  <polygon points="256,116 352,164 326,350 256,404 186,350 160,164"
+           fill="url(#gTable)" stroke="#0d47e0" stroke-width="5" stroke-linejoin="round"/>
+  <!-- Facettes internes de la table -->
+  <polygon points="256,116 352,164 256,236 160,164" fill="#9df8ff" opacity="0.35"/>
+  <polygon points="352,164 326,350 256,236" fill="#0b58e8" opacity="0.28"/>
+  <polygon points="326,350 256,404 186,350 256,236" fill="#061f96" opacity="0.32"/>
+  <polygon points="186,350 160,164 256,236" fill="#67e9ff" opacity="0.24"/>
+  <polygon points="256,236 256,404 186,350" fill="#0b3bd0" opacity="0.2"/>
+  <!-- Reflet supérieur de la table -->
+  <polygon points="256,128 332,170 300,204 208,190" fill="#e9feff" opacity="0.38"/>
+
+  <!-- Arêtes claires -->
+  <polyline points="94,137 256,44 418,137" fill="none" stroke="#d6feff" stroke-width="5" stroke-opacity="0.6" stroke-linejoin="round"/>
+  <polyline points="160,164 256,116 352,164" fill="none" stroke="#eaffff" stroke-width="4" stroke-opacity="0.5" stroke-linejoin="round"/>
+
+  <!-- Grand reflet spéculaire en diagonale -->
+  <polygon points="118,146 184,150 148,210 102,214" fill="url(#gStreak)"/>
+  <polygon points="136,174 170,176 152,204 122,206" fill="#ffffff" opacity="0.72"/>
+
+  <!-- Étincelles -->
+  <g fill="#ffffff">
+    <path d="M 148 82 L 155 103 L 176 110 L 155 117 L 148 138 L 141 117 L 120 110 L 141 103 Z" opacity="0.98"/>
+    <path d="M 392 150 L 397 165 L 412 170 L 397 175 L 392 190 L 387 175 L 372 170 L 387 165 Z" opacity="0.92"/>
+    <path d="M 332 62 L 335 71 L 344 74 L 335 77 L 332 86 L 329 77 L 320 74 L 329 71 Z" opacity="0.85"/>
+    <circle cx="205" cy="82" r="3.5" opacity="0.85"/>
+    <circle cx="386" cy="232" r="3" opacity="0.7"/>
+    <circle cx="376" cy="106" r="2.5" opacity="0.8"/>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+TK-29 — Test réel Android 4G via USB/adb (Chrome Android 117 + CDP + tunnel HTTPS/WSS)
+Date : 22/12/2026
+Téléphone : Samsung SM-A536B (Android 14), 4G LTE Swisscom active (Wi-Fi off, rmnet0), branchement USB.
+Chrome : com.android.chrome 117.0.5938.60, activé temporairement puis restauré enabled=3 (désactivé utilisateur).
+Serveur : transport WS+WebCodecs, mot de passe actif, quick tunnel Cloudflare (tunnel.sh), jeu tests/latency_game.py.
+Méthode : adb forward tcp:9222 localabstract:chrome_devtools_remote + Playwright connectOverCDP
+(tests/android_4g.py + tests/android_4g.mjs). Horloge téléphone corrigée par ws_ping/ws_pong ;
+âge image = Date.now() + offset - timestamp encodé dans les blocs canvas, 40 échantillons × 100 ms.
+
+| Config | Encodé | Âge méd. | Moy. | p95 | p99 | Max | RTT méd. | Cadence VD | Max gap | File décode max/actuelle | Erreurs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 960x540@30 medium | 720x404 | 110,09 | 110,24 | 125,59 | 138,59 | 138,59 | 53 ms | 30,01 fps | 60,4 ms | 8 / 0 | 0 |
+| 1280x720@60 high (run 1) | 1280x720 | 432,60 | 539,68 | 1086,60 | 1119,60 | 1119,60 | 76,5 ms | 51,24 fps | 86,7 ms | 60 / 59 | 0 |
+| 1280x720@60 high (run 2) | 1280x720 | 848,95 | 866,52 | 1307,95 | 1356,95 | 1356,95 | 121,5 ms | 51,47 fps | 93,8 ms | 75 / 75 | 0 |
+
+Détail :
+- 960x540@30 medium : aucun gel/accumulation (30,01 fps, gap max 60 ms, 0 gap > 250 ms, file max 8 puis 0,
+  débit ~1,24 Mbit/s, audio Opus 453 trames/4,5 s, AudioContext running, 0 erreur page/WS/décodeur).
+  À comparer au banc tunnel desktop TK-28 (79,5 ms méd. / 95 ms p95) : +~30 ms ici dus au trajet 4G
+  (RTT ~53 ms) et au téléphone.
+- 1280x720@60 high : accumulation reproductible (2 runs). L'âge croît linéairement
+  (145 → 1120 ms ; 391 → 1357 ms), la file VideoDecoder atteint 60 puis 75 et reste pleine,
+  la sortie décodeur plafonne à ~51,3 fps (< 60) alors que ~6 Mbit/s arrivent (5962–5983 kbit/s) ;
+  audio Opus 194/186 trames seulement sur ~7,2 s (pression CPU/rendu).
+  Pas de gel dur (>250 ms) mais latence non bornée : 720p60 high n'est pas tenable sur ce téléphone
+  en 4G + tunnel ; limite côté décodeur/rendu Android (Chrome 117) et gigue/TCP head-of-line 4G.
+  Recommandation pratique : 960x540@30 medium (ou 720p60 en qualité plus basse/30 fps).
+- Erreurs : page_errors=[], transport.errors=[], decoder.errors=[] dans les 3 runs ; seuls logs console
+  bénins 401 (page login initiale) et 404 (favicon). WebCodecs disponible, isSecureContext=true,
+  badge WS+WebCodecs, UI state=playing, captures PNG fournies.
+- Comparaison banc TK-28 tunnel desktop 1280x720@60 high : 60,0 ms méd. / 71 ms p95, file max 4 ;
+  l'écart phone n'est donc pas le tunnel seul mais la capacité du téléphone à décoder/rendre 60 fps 720p.
+
+Nettoyage vérifié : tunnel et serveur arrêtés (0 process), adb forward retiré (adb forward --list vide),
+Chrome force-stop puis désactivé utilisateur restauré (enabled=3), stay_on_while_plugged_in remis à 0,
+écran éteint/verrouillé comme à l'état initial.
+
+Reproduction :
+1. Déverrouiller le téléphone, 4G active Wi-Fi coupé ; activer Chrome temporairement :
+   adb shell pm enable --user 0 com.android.chrome
+2. .venv/bin/python tests/android_4g.py --size 960x540 --fps 30 --quality medium --samples 40 \
+      --json-out tests/2026-12-22/android-960x540-30-medium.json \
+      --screenshot tests/2026-12-22/android-960x540-30-medium.png
+   .venv/bin/python tests/android_4g.py --size 1280x720 --fps 60 --quality high --samples 40 \
+      --json-out tests/2026-12-22/android-1280x720-60-high.json \
+      --screenshot tests/2026-12-22/android-1280x720-60-high.png
+3. Restaurer : adb shell pm disable-user --user 0 com.android.chrome ; adb shell input keyevent KEYCODE_SLEEP
+   (le script nettoie déjà serveur, tunnel, forward adb et force-stop Chrome.)

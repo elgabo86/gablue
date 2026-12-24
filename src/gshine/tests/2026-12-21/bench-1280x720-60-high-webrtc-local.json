@@ -1,0 +1,273 @@
+{
+  "config": {
+    "transport": "webrtc",
+    "tunnel": false,
+    "tunnel_url": null,
+    "fps": 60,
+    "size": "1280x720",
+    "quality": "high",
+    "audio": true
+  },
+  "video": {
+    "encoded": [
+      1280,
+      720
+    ],
+    "count": 40,
+    "median": 52.0,
+    "mean": 51.62,
+    "min": 33,
+    "p95": 66,
+    "p99": 71,
+    "max": 71,
+    "samples_ms": [
+      48,
+      51,
+      54,
+      59,
+      45,
+      48,
+      52,
+      39,
+      60,
+      46,
+      33,
+      54,
+      57,
+      44,
+      48,
+      52,
+      39,
+      42,
+      46,
+      33,
+      71,
+      40,
+      44,
+      48,
+      52,
+      55,
+      59,
+      62,
+      66,
+      53,
+      57,
+      60,
+      64,
+      51,
+      55,
+      58,
+      45,
+      66,
+      53,
+      56
+    ]
+  },
+  "pad": {
+    "trials": 25,
+    "press_events": 25,
+    "state_to_pad": {
+      "count": 25,
+      "median": 4.6,
+      "mean": 4.69,
+      "min": 4.57,
+      "p95": 5.25,
+      "p99": 5.66,
+      "max": 5.66
+    },
+    "send_to_pad": {
+      "count": 25,
+      "median": 0.6,
+      "mean": 0.69,
+      "min": 0.57,
+      "p95": 1.25,
+      "p99": 1.66,
+      "max": 1.66
+    },
+    "state_to_pad_ms": [
+      4.68,
+      4.7,
+      4.62,
+      4.59,
+      4.57,
+      4.58,
+      4.61,
+      4.57,
+      5.66,
+      4.61,
+      4.61,
+      4.59,
+      4.59,
+      4.66,
+      5.25,
+      4.61,
+      4.6,
+      4.59,
+      4.6,
+      4.59,
+      4.7,
+      4.6,
+      4.78,
+      4.59,
+      4.6
+    ],
+    "send_to_pad_ms": [
+      0.68,
+      0.7,
+      0.62,
+      0.59,
+      0.57,
+      0.58,
+      0.61,
+      0.57,
+      1.66,
+      0.61,
+      0.61,
+      0.59,
+      0.59,
+      0.66,
+      1.25,
+      0.61,
+      0.6,
+      0.59,
+      0.6,
+      0.59,
+      0.7,
+      0.6,
+      0.78,
+      0.59,
+      0.6
+    ]
+  },
+  "transport_snapshot": {
+    "mode": "webrtc",
+    "videoCodec": null,
+    "frames": 0,
+    "audioFrames": 0,
+    "videoBytes": 0,
+    "audioBytes": 0,
+    "queueMax": 0,
+    "jitterMs": 0,
+    "rttMs": null,
+    "errors": [],
+    "fallback": false
+  },
+  "stats": {
+    "candidatePair": {
+      "currentRoundTripTime": 0
+    },
+    "inboundAudio": {
+      "packetsReceived": 1758,
+      "bytesReceived": 5274,
+      "totalAudioEnergy": 0,
+      "jitter": 0.001,
+      "jitterBufferDelay": 28944,
+      "jitterBufferEmittedCount": 840960,
+      "totalSamplesReceived": 857760,
+      "concealedSamples": 15000,
+      "estimatedPlayoutTimestamp": 4006883520709,
+      "jitterBufferTargetDelay": 61190.4,
+      "jitterBufferMinimumDelay": 61190.4,
+      "totalProcessingDelay": 24753.40368,
+      "audioLevel": 0
+    },
+    "inboundVideo": {
+      "jitter": 0,
+      "packetsLost": 0,
+      "jitterBufferDelay": 13.52689,
+      "jitterBufferEmittedCount": 958,
+      "framesDecoded": 958,
+      "totalDecodeTime": 0.279615,
+      "totalProcessingDelay": 13.817582999999999,
+      "totalAssemblyTime": 0.148497,
+      "framesPerSecond": 30,
+      "estimatedPlayoutTimestamp": 4006883506124,
+      "jitterBufferTargetDelay": 18.892134,
+      "jitterBufferMinimumDelay": 10.549133999999999
+    }
+  },
+  "late_joiner": {
+    "video": {
+      "encoded": [
+        1280,
+        720
+      ],
+      "count": 10,
+      "median": 60.0,
+      "mean": 60.4,
+      "min": 48,
+      "p95": 74,
+      "p99": 74,
+      "max": 74
+    },
+    "state": {
+      "ws": 1,
+      "pc": "connected",
+      "transport": "webrtc",
+      "videoWidth": 1280,
+      "videoHeight": 720,
+      "readyState": 4,
+      "currentTime": 1.62115,
+      "frames": 99
+    },
+    "transport_mode": "webrtc",
+    "frames": 0,
+    "errors": [],
+    "page_errors": []
+  },
+  "relaunch": {
+    "video": {
+      "encoded": [
+        1280,
+        720
+      ],
+      "count": 10,
+      "median": 100.5,
+      "mean": 100.1,
+      "min": 81,
+      "p95": 118,
+      "p99": 118,
+      "max": 118
+    },
+    "before": {
+      "pid": 26114,
+      "running": true,
+      "settings": {
+        "fps": 60,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      }
+    },
+    "after": {
+      "pid": 26621,
+      "running": true,
+      "settings": {
+        "fps": 30,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      },
+      "active_settings": {
+        "fps": 30,
+        "size": "1280x720",
+        "max_size": "1920x1080",
+        "quality": "high",
+        "mangohud": false
+      }
+    },
+    "pending_ui": {
+      "pending": true,
+      "buttonHidden": false,
+      "buttonDisabled": false,
+      "text": "En attente : 30 fps · 1280x720"
+    },
+    "transport_mode": "webrtc",
+    "frames": 0,
+    "errors": [],
+    "ui_state": "playing"
+  },
+  "page_errors": []
+}

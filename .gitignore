@@ -26,6 +26,9 @@ src/gablue-manager/tray/target/
 # Launcher de jeux (Rust) : artefacts de compilation
 src/glauncher/target/
 
+# Gshine (Rust) : artefacts de compilation
+src/gshine/target/
+
 # Contenu extra local pour les builds ISO (copié dans /extra du live, non versionné)
 /installer/extra/*
 !/installer/extra/.gitkeep

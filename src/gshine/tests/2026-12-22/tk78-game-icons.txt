@@ -1,0 +1,13 @@
+TK-78 — Icônes des .lgp/.wgp dans la liste des jeux
+Date : 22/12/2026
+Méthode Gablue (glauncher covers.rs) : `.icon.png` à la racine du squashfs
+extrait via `unsquashfs -no-progress -cat <paquet> .icon.png`, repli sur
+`<cache_dir>/pack-icons/<slug>.png` déjà extrait par glauncher.
+gamelist.py : slugify() miroir, game_icon(pack) avec cache propre
+<XDG_CACHE_HOME>/opencode/gshine/game-icons/<slug>-<hash>-<mtime_ns>.png,
+marqueur .miss par version, validation PNG.
+server.py : GET /api/game-icon?path=… (image/png, 404 si absence).
+web : img.game-icon lazy dans chaque .game-row, repli 🎮 discret sinon.
+Tests : tests/test_gamelist.py (4 nouveaux cas) — Ran 182 tests OK.
+Preuve réelle headless : 655 jeux, icônes PNG servies (Zelda, Underkeep,
+Goat Simulator 3, Castle of Illusion…), capture tk78-game-icons.png.

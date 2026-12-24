@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "failures": [],
+  "pageErrors": [],
+  "burst": {
+    "frames": 40,
+    "resyncs": 2,
+    "dropped": 28,
+    "aheadS": 0.12999999999999998,
+    "maxAheadS": 0.15,
+    "ctxState": "running"
+  },
+  "burst_max_ahead_s": 0.15,
+  "burst_max_start_s": 0.15,
+  "burst_stops": 28,
+  "realtime": {
+    "frames": 30,
+    "resyncs": 0,
+    "dropped": 0,
+    "aheadS": 0.02000000000000013,
+    "maxAheadS": 0.02000000000000013,
+    "ctxState": "running"
+  },
+  "latency_hint": "interactive"
+}

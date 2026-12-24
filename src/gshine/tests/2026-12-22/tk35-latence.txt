@@ -1,0 +1,77 @@
+TK-35 — Latence vieux Android : file VideoDecoder bornée + qualité adaptée
+Date : 22/12/2026
+
+Correctifs :
+- web/app.js (WS+WebCodecs) : garde de file `WS_DECODE_QUEUE_HIGH_WATER = 6`.
+  Au-delà, abandon des trames en file (`wsSkippedFrames`), `reset()` +
+  reconfiguration du décodeur (`wsVideoConfig`), attente d'une image clé
+  (`wsAwaitKeyframe`) avec demande `keyframe` forcée et relance toutes les
+  500 ms, deltas ignorés pendant l'attente, sorties antérieures au reset
+  ignorées (`wsMinRenderTs`). Cooldown de resynchronisation 250 ms. L'audio
+  Opus, le décodeur audio et le rendu de remplacement (TK-34) ne sont pas
+  touchés. Hooks `__gshineTransport()` enrichis (`queuePeak`, `resyncs`,
+  `skippedFrames`, `awaitKeyframe`), `__gshineWsQueueGuard(bool)` pour les tests.
+- web/adaptive.js : les échantillons WS fournissent `decodeQueueSize` et
+  `framesDropped` ; nouvelle raison `decodeur` (file > 4 ou trames
+  abandonnées), baisse ×0,5 après ~1 s persistante
+  (`decodeCongestionPersistMs = 1000`, `decodeDecreaseFactor = 0.5`), et
+  `decodeCeiling` mémorisé sous le cran saturé (medium -> 1 399 999 bit/s,
+  high -> 3 899 999 bit/s) pour empêcher l'oscillation low/medium lors de la
+  remontée CUBIC. Seuils réseau (×0,7 / 2 s) et plancher inchangés.
+- Profil mobile prudent : `isMobileDevice()` / `maybeApplyMobilePreset`
+  appliquent localement 1280x720 / 60 fps / Moyenne (60 fps conservé, TK-39) si le serveur est resté
+  sur ses défauts 1080p60 Auto et qu'aucun jeu ne tourne ; desktop et réglages
+  serveur explicites inchangés. Hook `__gshineClientProfile()`.
+- H.264 constrained-baseline conservé par défaut (VAAPI) ; alternative VP8
+  WebCodecs vérifiée fonctionnelle mais non préférée (le goulot est la file
+  de décodage, VP8 généralement logiciel sur vieux Android).
+
+Preuves headless (décodeur simulé lent : coût par image proportionnel aux
+pixels, 24 ns/pixel) :
+1) 1920x1080@60 Auto (`tests/ws_slow_decoder_headless.py --expect-overload`,
+   JSON `tk35-slow-1080p60.json`, capture `tk35-1080p60.png`) : rc=0, 13 OK,
+   0 pageerror, H264 `avc1.42C020`, H.264 conservé, pas de repli WebRTC,
+   0 erreur WebCodecs, 339 frames, audio Opus +563 trames, 55 mesures d'âge.
+   Encodage adapté 1440x810 (27,99 ms/image simulé) -> 960x540 (12,44 ms).
+   File max app=7 / wrapper=7 ; âge médian 53 ms, moyenne 63,1, p95 134,
+   max 172 ; début méd 121,5 ms -> fin méd 53,5 ms (pas de dérive cumulative).
+   Resynchronisations=5, trames abandonnées=35 ; Auto Basse 1 399 999 bit/s,
+   échelle 0,5, plafond décodeur 1 399 999 côté client et serveur.
+2) 1280x720@60 Haute fixe (`--expect-guard-only`, JSON
+   `tk35-slow-720p60.json`, capture `tk35-720p60.png`) : rc=0, 13 OK,
+   0 pageerror, H264 `avc1.42C020`, 264 frames, audio +567, 55 mesures.
+   Encodé 1280x720 (22,12 ms/image simulé) ; file max app=6 / wrapper=6 ;
+   âge médian 102 ms, moyenne 107,3, p95 153, max 180 ; début méd 96 ms ->
+   fin méd 109 ms ; resyncs=16, trames abandonnées=112 ; cran Haute fixe
+   laissé au choix utilisateur (seule la file est bornée).
+3) 640x360@30 Auto, classe 480p/30 (JSON `tk35-slow-480p30.json`, capture
+   `tk35-480p30.png`) : rc=0, 13 OK, H264 `avc1.42C01E`, 189 frames, audio
+   +561, 55 mesures. Encodé 480x270 (3,11 ms/image simulé) ; file max 1 ;
+   âge médian 62 ms, moyenne 62,8, p95 77, max 84 ; début 64 ms -> fin 63 ms ;
+   0 resync, 0 trame abandonnée, Moyenne stable (3 190 704 bit/s, échelle .75).
+   Note : 854x480 (preset UI) donne une image verte préexistante côté
+   capture/VAAPI (hors périmètre TK-35, non modifié) ; le test 480p/30 utilise
+   640x360 (largeur multiple de 4) compatible avec la chaîne actuelle.
+4) Profil mobile (`tests/mobile_preset_headless.py`, JSON
+   `tk35-mobile-preset.json`) : rc=0, 7 OK — mobile UA Android détecté,
+   sélecteurs 720p/60/Moyenne, desktop 1080p60 Auto inchangé, 0 pageerror.
+
+Non-régression :
+- `tests/adaptive_headless.py` rc=0 (baisses réseau 2 s/4 s et remontée CUBIC
+  jusqu'à 6 Mbit/s conformes).
+- `tests/ws_transport_headless.py` rc=0 (H264 ; relance video_init=2) et
+  `GSHINE_VIDEO_CODEC=vp8 tests/ws_transport_headless.py` rc=0 (VP8 WebCodecs).
+- `tests/replace_ws_headless.py` rc=0 (bascule TK-34 toujours noire/overlay).
+- `tests/loading_headless.py` rc=0.
+- `node tests/adaptive_controller_test.cjs` OK (dont surcharge décodeur ×0,5
+  après 1 s et plafond `decodeCeiling`).
+- `./check.sh` :
+```
+Ran 174 tests in 1.479s
+
+OK
+check: OK
+```
+Téléphone SM-A536B Android 14 branché (adb) : test réel non exécuté, écran
+verrouillé par code (CDP Chrome inaccessible sans déverrouillage) ; la
+simulation headless fournit la preuve reproductible demandée.

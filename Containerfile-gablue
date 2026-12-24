@@ -129,6 +129,24 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     /ctx/build-retroplayer
 
+# Étape intermédiaire : Gshine, serveur de streaming de jeux (Rust).
+# Même raison d'être que les précédentes : la toolchain reste ici, l'étape
+# finale ne reçoit que le binaire. `assets/` est copié avec les sources
+# (icône du tray embarquée par `include_bytes!`) ; `web/` et `tunnel.sh` sont
+# installés dans `/usr/share/gshine/` par le Containerfile.
+FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS gshine-build
+ENV CARGO_HOME=/cargo
+COPY src/gshine/Cargo.toml /build/Cargo.toml
+COPY src/gshine/Cargo.lock /build/Cargo.lock
+COPY src/gshine/src /build/src
+COPY src/gshine/assets /build/assets
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=cache,dst=/cargo \
+    --mount=type=cache,dst=/build/target \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    /ctx/build-gshine
+
 # Étape intermédiaire : vgmstream-cli, décodeur des sets `.txtp`/`.fsb`/`.bfstm`
 # de joshw.info que zxtune ne lit pas. Pas de paquet Fedora : compilation depuis
 # une archive épinglée (empreinte vérifiée dans le script).
@@ -317,6 +335,13 @@ COPY --from=glauncher-build /out/glauncher /usr/bin/glauncher
 # RetroPlayer (binaire Rust de l’étape retroplayer-build) ; `.desktop` et icône
 # arrivent avec `files/system/all`.
 COPY --from=retroplayer-build /out/retroplayer /usr/bin/retroplayer
+
+# Gshine (binaire Rust de l'étape gshine-build) + interface web et script de
+# tunnel. Le binaire installé cherche ses assets dans /usr/share/gshine/ ;
+# `.desktop` et icônes arrivent avec `files/system/all`.
+COPY --from=gshine-build /out/gshine /usr/bin/gshine
+COPY src/gshine/web /usr/share/gshine/web
+COPY --chmod=755 src/gshine/tunnel.sh /usr/share/gshine/tunnel.sh
 
 # vgmstream-cli : décodeur des conteneurs PS1/PS2/PS3/Switch/Wii U
 # (`.txtp`, `.fsb`, `.bfstm`, `.btsnd`…) que zxtune ne lit pas. Les libs

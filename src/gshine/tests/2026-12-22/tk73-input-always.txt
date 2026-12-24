@@ -1,0 +1,9 @@
+TK-73 — Retrait de l'option Clavier/souris (toujours actif)
+Date : 22/12/2026
+web/index.html : case #inputToggle Clavier/souris retirée des options.
+web/app.js : plus de const/listener/persistance gshine.input ; inputEnabled=true
+par défaut ; __gshineSetInput(bool) conservé comme hook test (release si coupé).
+tests/test_input.py : vérifie absence #inputToggle + inputEnabled = true + hook ;
+tests/input_headless.mjs : étape 7 sans case (état par défaut actif + hook).
+./check.sh : Ran 178 tests — OK / check: OK. Input headless réel non lancé
+car un jeu utilisateur tourne (gamescope actif).

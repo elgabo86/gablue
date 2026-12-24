@@ -1,0 +1,14 @@
+TK-57 — Boutons importants en icônes, bouton Jeux allégé
+Date : 22/12/2026
+
+web/index.html : règles de base d'icônes pour #toggleGamesBtn (☰), #connectBtn
+(▶), #stopBtn (■), #fsBtn (⛶), #touchPadBtn (🎮), #chatBtn (💬, badge en coin),
+#audioBtn (🔊) — 40x40, aria-label/title conservés, texte masqué font-size:0 +
+::before, palette sobre. En desktop, .headerPrimary est une rangée flexible
+d'icônes (plus de bouton « ☰ Jeux » textuel). Géométrie mobile conservée.
+
+Preuves : tests/ui_headless.py rc=0 (desktop menu/panneaux/plein écran),
+tests/mobile_tools_headless.py rc=0 (mobile 18 OK, boutons flottants/manette/
+rotation), ./check.sh : Ran 178 tests — OK / check: OK.
+Captures tk13-ui-open.png / mobile-*.png régénérées, JSON tk57-icons.json et
+tk57-mobile.json.

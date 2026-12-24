@@ -1,0 +1,52 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "mobile": {
+    "profile": {
+      "mobile": true,
+      "mobilePresetApplied": true,
+      "mobilePreset": {
+        "fps": 60,
+        "size": "1280x720",
+        "max_size": "1280x720",
+        "quality": "medium"
+      }
+    },
+    "settings": {
+      "fps": 60,
+      "size": "1280x720",
+      "max_size": "1280x720",
+      "quality": "medium",
+      "mangohud": false
+    },
+    "selects": {
+      "fps": "60",
+      "size": "1280x720",
+      "quality": "medium"
+    }
+  },
+  "desktop": {
+    "profile": {
+      "mobile": false,
+      "mobilePresetApplied": false,
+      "mobilePreset": {
+        "fps": 60,
+        "size": "1280x720",
+        "max_size": "1280x720",
+        "quality": "medium"
+      }
+    },
+    "settings": {
+      "fps": 60,
+      "size": "1920x1080",
+      "max_size": "1920x1080",
+      "quality": "auto",
+      "mangohud": false
+    },
+    "selects": {
+      "fps": "60",
+      "size": "1920x1080",
+      "quality": "auto"
+    }
+  }
+}

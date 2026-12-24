@@ -1,0 +1,4 @@
+TK-89 — Titres Réglages/Manettes à la même hauteur y que Chat/Liste des jeux
+web/index.html : .submenuBody desktop padding-top 1px (au lieu de 25px) ;
+mesure headless : games/chat/settings/pads y=263.6, h=44, x=0, w=299 (4/4).
+./check.sh : OK / check: OK. Rechargement page suffit (statique no-store).

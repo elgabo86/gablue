@@ -1,0 +1,38 @@
+TK-34 — Remplacement sans image figée (WS+WebCodecs et WebRTC)
+Date : 22/12/2026
+
+Correctif web/app.js :
+- prepareReplaceSurface() dès le clic Lancer/Remplacer et dès
+  starting/replace : WS+WebCodecs -> canvas noirci, wsSuppressRender=true,
+  wsDecodedFrames=0, décodeur conservé pour reprise en cas d'échec ;
+  WebRTC -> clearVideoFrame() avec conservation du MediaStream/PC.
+- Nouveau video_init WS réactive le rendu ; overlay opaque « Lancement de … —
+  fermeture du jeu en cours » reste visible jusqu'à la première frame
+  réellement rendue du nouveau flux.
+- Échec sans arrêt (chemin invalide, replacePreviousGame) : reset état,
+  réattachement WebRTC/WS et showVideoWaiting jusqu'à la frame de l'ancien jeu ;
+  échec après arrêt : surface noire/état stopped.
+- Hooks __gshineVideoUi() enrichis : replaceSurfaceCleared, wsSuppressed,
+  canvasNonBlack.
+
+Preuves headless :
+1) tests/replace_ws_headless.py (rc=0, 20 OK, 0 pageerror) :
+   Alpha WS visible (frames 12, canvas non noir 594) -> sélection Beta +
+   clic Remplacer -> immédiatement canvasNonBlack=0, frames=0,
+   wsSuppressed=true, replaceSurfaceCleared=true, overlayHidden=false
+   (overlay noir rgb(0,0,0), titre « Lancement de Beta… ») -> pendant
+   starting/replace toujours noir/overlay -> Beta joue après sa 1re frame
+   (frames 14, canvas non noir 594, même WS, pas de stopped, ancien PID mort).
+   Échec chemin invalide : Beta même PID conservé, surface vidée puis flux
+   Beta repris et animé (frames 1 -> 13, canvas non noir 594, même WS).
+   Captures tests/2026-12-22/tk34-{alpha,bascule-ws,beta}.png.
+2) tests/replace_headless.py (rc=0, WebRTC) :
+   dès le clic Remplacer : clearVideoFrame effectif (hasSrcObject=false,
+   srcObjectTracks=0, readyState=0, videoWidth=0, paused=true,
+   replaceSurfaceCleared=true, overlay noir visible) ; Beta repris et animé
+   (frames croissantes) ; échec chemin invalide : PID Beta conservé,
+   srcObject réattaché (1 piste), readyState=4, flux repris (22 frames).
+   Capture tests/2026-12-22/tk34-bascule-webrtc.png.
+3) Non-régression : tests/loading_headless.py rc=0 (48 OK),
+   tests/ws_transport_headless.py rc=0 (12 OK, relance video_init=2).
+   ./check.sh : 174 tests OK.

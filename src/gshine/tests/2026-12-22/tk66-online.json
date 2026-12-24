@@ -1,0 +1,119 @@
+{
+  "failures": [],
+  "steps": {
+    "desktop": {
+      "h1Text": "Gshine",
+      "rowParent": "HEADER",
+      "qualityInRow": true,
+      "onlineInRow": true,
+      "qualitySelectInRow": false,
+      "qualitySelectInLive": true,
+      "qualityVisible": true,
+      "qualityRect": {
+        "x": 77,
+        "y": 10,
+        "w": 39,
+        "h": 26
+      },
+      "onlineRect": {
+        "x": 124,
+        "y": 12,
+        "w": 37,
+        "h": 21
+      },
+      "h1Rect": {
+        "x": 10,
+        "y": 12,
+        "w": 59,
+        "h": 22
+      },
+      "qualityLevel": "medium",
+      "qualityBarsOn": 2,
+      "onlineText": "👥 0",
+      "onlineState": {
+        "count": 0,
+        "text": "👥 0",
+        "label": "Utilisateurs connectés : 0",
+        "title": "Utilisateurs connectés : 0",
+        "visible": true,
+        "inBrandRow": true
+      },
+      "brandVisible": true,
+      "overflowX": false,
+      "controlsInViewport": true
+    },
+    "mobile": {
+      "h1Text": "Gshine",
+      "rowParent": "HEADER",
+      "qualityInRow": true,
+      "onlineInRow": true,
+      "qualitySelectInRow": false,
+      "qualitySelectInLive": true,
+      "qualityVisible": true,
+      "qualityRect": {
+        "x": 58,
+        "y": 18,
+        "w": 26,
+        "h": 16
+      },
+      "onlineRect": {
+        "x": 88,
+        "y": 17,
+        "w": 30,
+        "h": 18
+      },
+      "h1Rect": {
+        "x": 6,
+        "y": 16,
+        "w": 48,
+        "h": 18
+      },
+      "qualityLevel": "medium",
+      "qualityBarsOn": 2,
+      "onlineText": "👥 0",
+      "onlineState": {
+        "count": 0,
+        "text": "👥 0",
+        "label": "Utilisateurs connectés : 0",
+        "title": "Utilisateurs connectés : 0",
+        "visible": true,
+        "inBrandRow": true
+      },
+      "brandVisible": true,
+      "overflowX": false,
+      "controlsInViewport": true
+    },
+    "two": {
+      "desktop": {
+        "count": 2,
+        "text": "👥 2",
+        "label": "Utilisateurs connectés : 2",
+        "title": "Utilisateurs connectés : 2",
+        "visible": true,
+        "inBrandRow": true
+      },
+      "mobile": {
+        "count": 2,
+        "text": "👥 2",
+        "label": "Utilisateurs connectés : 2",
+        "title": "Utilisateurs connectés : 2",
+        "visible": true,
+        "inBrandRow": true
+      }
+    },
+    "one": {
+      "count": 1,
+      "text": "👥 1",
+      "label": "Utilisateurs connectés : 1",
+      "title": "Utilisateurs connectés : 1",
+      "visible": true,
+      "inBrandRow": true
+    },
+    "fullscreen": {
+      "menuRevealed": true,
+      "rowVisible": true,
+      "qualityVisible": true,
+      "onlineVisible": true
+    }
+  }
+}

@@ -73,6 +73,7 @@ Exclusions importantes :
   - **Trim ROCm** : après `rocm-hip rocm-opencl rocm-clinfo rocm-smi`, les paquets de compilateur (`rocm-llvm-static` 2,2 Go, llvm/clang-devel, lld…) sont retirés puis versionlock-exclus. Retirer **seulement les installés** (`rpm -q` filtré) : les dépendances ROCm bougent d'une release à l'autre — en fc45 (ROCm 7.2.2) `rocm-libc++-devel` n'est plus tiré, et un `rpm -e` en dur échouait sur « package rocm-libc++-devel is not installed » (les 2 variantes DX rouges, build 06/11/2026)
   - Modules virtio/net/pci/vfio statiques dans qemu-system-x86-core (tiré par qemu-kvm-core) : `--setopt=install_weak_deps=False` empêche l'auto-install des modules externes en dépendances faibles
   - `python3-libguestfs` requis explicitement (Optional du groupe Fedora `Virtualization`) : import `guestfs` silencieux sinon (try/except) → inspection/resize VM désactivée
+- **Gshine** : `gstreamer1`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`, `pipewire-gstreamer`, `opus`, `openssl` et `python3-gobject` installés explicitement — capture PipeWire, encodage H.264 VAAPI (`vah264enc`), audio Opus, certificat TLS et helper GStreamer embarqué ne doivent pas dépendre de dépendances transitives
 - **Gaming** : sunshine ; terra-mangohud + terra-gamescope + terra-gamescope-libs (.x86_64/.i686 — migrés du COPR bazzite vers Terra, Bazzite `a390d80` : même spec/packager KyleGospo, `Provides: mangohud`, chemins/binaires identiques) ; steam-devices (règles udev Valve depuis Fedora, remplace `8bitdo-udev-rules` Terra — règles 8BitDo upstream 10/2025, Bazzite `e5dbc91` ; Gablue n'installe pas le RPM Steam → install explicite) ; game-devices-udev (Terra, Bazzite `0ee37802`, 10/2026 — règles udev `/usr/lib/udev/rules.d/71-*-gdu.rules` manettes/volants tiers)
   - **Conflit ublue-os-udev-rules (fc44 uniquement)** : ublue vendore game-devices-udev 0.23 (spec : Source1 = tarball codeberg, tous les `*.rules` installés) et fournit déjà `71-uinput-dev-early-creation.rules` → `dnf5 install` échoue sur ce fichier unique (constaté 26/10/2026, 5 variantes rouges 3 jours). Pas de `--excludepath` en dnf5 (contrairement à dnf4) → install par `dnf5 download` + `rpm -i --nodeps --excludepath=…71-uinput…`, ublue gardant la règle
   - **À révoquer seulement si ublue-os-udev-rules part** : ublue-os/main cesse de l'installer au-delà de Fedora 44 (`build_files/install.sh`), MAIS Gablue l'installe lui-même (ligne « ublue-os-udev-rules » du bloc uBlue) — le paquet f45 du COPR fournit toujours `71-uinput-dev-early-creation.rules` (vérifié 28/10/2026), donc le contournement reste requis en fc45 ; retour à `dnf5 -y install game-devices-udev` uniquement si on retire ublue-os-udev-rules
@@ -100,7 +101,7 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 - `terminaltexteffects` via `uv` (appelé après rpm)
 - **Conflit site-packages** : un RPM peut poser un fichier/symlink à n'importe quel niveau de `/usr/local/lib/pythonX.Y/site-packages/` (transition majeure Python) → `uv pip install` échoue (`File exists, os error 17`) ; le script remonte la hiérarchie, supprime ce qui n'est pas un répertoire, `mkdir -p` avant install. `X.Y` est déduit du Python de l'image (`python3 -c`), jamais codé en dur : un chemin figé visait 3.14 et serait resté muet sur 3.15 en fc45
 
-### build-c / build-gwine / build-manager / build-manager-tray / build-glauncher / build-retroplayer / build-vgmstream / build-tvqt / build-apk-installer / build-lgplaunch / build-share-daemon / build-share — Compilation des sources
+### build-c / build-gwine / build-manager / build-manager-tray / build-glauncher / build-retroplayer / build-gshine / build-vgmstream / build-tvqt / build-apk-installer / build-lgplaunch / build-share-daemon / build-share — Compilation des sources
 
 **build-c** (après pypi) :
 - Compile `/src/gablue-pad` (`make install` : gpad-trigger, gpad-mouse, gpad-inhibit, gpad-rumble, gpad-login, gpad-shot + l'arborescence de données dans `/usr/libexec/gablue-pad`, dont `login-bridge.sh`), `/src/ds2xbox`, `/src/gablue-dualsense` (`gablue-dualsense-ctl`, hidapi), `/src/gablue-isomount`
@@ -142,6 +143,13 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 - **`assets/` doit être copié avec les sources** : l'icône est embarquée par `include_bytes!`
 - `.desktop` et icône viennent de `files/system/all/usr/share/{applications,icons/hicolor/scalable/apps}` ; l'app_id Wayland est fixé dans `main.rs` (sinon KWin affiche l'icône générique)
 - Contrat de l'application → `src/retroplayer/AGENTS.md`
+
+**build-gshine** (étape `gshine-build`, avant l'image finale) :
+- Même schéma que `build-retroplayer` (étape jetée, `CARGO_HOME=/cargo`, caches `/cargo` + `/build/target`, `cargo build --release --locked`) : l'étape finale ne reçoit que `/out/gshine` par `COPY --from=gshine-build /out/gshine /usr/bin/gshine`
+- `dnf5 install cargo rust gcc cmake perl` : `cmake`/`perl` servent à `aws-lc-sys` (cryptographie de `rustls`, tiré par `axum-server`)
+- `assets/` est copié avec les sources : l'icône du tray `gshine-ruby-64.rgba` est embarquée par `include_bytes!`
+- Le Containerfile copie aussi `src/gshine/web` vers `/usr/share/gshine/web` et `src/gshine/tunnel.sh` (755) vers `/usr/share/gshine/tunnel.sh` : le binaire installé les retrouve par ces chemins (`find_web_dir`, `tunnel_script`)
+- `.desktop`, icônes hicolor et dépendances runtime GStreamer/Python/Opus (`files/scripts/rpm`) → voir § rpm et `files/system/AGENTS.md` ; contrat → `src/gshine/AGENTS.md`
 
 **build-vgmstream** (étape `vgmstream-build`, avant l'image finale) :
 - Pas de paquet Fedora : télécharge l'archive du tag `r2168` depuis GitHub, **vérifie son sha256** puis compile (cmake, étape jetée) → `/out/vgmstream-cli`, copié en `/usr/bin/vgmstream-cli`

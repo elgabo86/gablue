@@ -1,0 +1,32 @@
+TK-42 — Android : retard audio WS par rapport à l'image
+Date : 22/12/2026
+
+Cause probable : les AudioBufferSourceNode étaient planifiés bout à bout via
+`wsAudioNextTime` sans borne ; une rafale de trames Opus 10 ms (tunnel/TCP,
+décodeur qui rattrape) empilait des heures de son en avance, créant un
+décalage croissant avec la vidéo.
+
+Correctif web/app.js :
+- AudioContext avec `{ latencyHint: "interactive" }` (repli constructeur sans
+  options).
+- Si `wsAudioNextTime - currentTime > WS_AUDIO_MAX_AHEAD_S` (0,15 s) :
+  `stopWsAudioNodes()` (stop(0)+disconnect) abandonne les buffers planifiés,
+  `wsAudioResyncs++`, `wsAudioDropped += nœuds`, et la trame courante repart
+  à `now + WS_AUDIO_LEAD_S` (0,02 s). Sinon planification continue ; `onended`
+  retire le nœud de la file.
+- Métriques exposées par `__gshineTransport()` : audioResyncs, audioDropped,
+  audioAheadS, audioMaxAheadS, audioBaseLatency, audioOutputLatency,
+  audioDecoderQueue ; reportées dans android_4g.mjs.
+- Hook de test `__gshineTestAudioChunk()`.
+
+Preuve headless sans jeu/gamescope : `tests/ws_audio_headless.py` rc=0 (10 OK) :
+- rafale horloge audio figée, 40 trames : 40 traitées, 2 resynchronisations,
+  28 buffers abandonnés (28 stops), décalage planifié max 0,150 s (maxStart
+  0,150 s), latencyHint interactive, contexte running ;
+- temps réel 30 trames (horloge +10 ms/trame) : 0 resync, 0 perte, maxAhead
+  0,020 s, aucun buffer coupé ;
+- 0 pageerror. JSON tests/2026-12-22/tk42-ws-audio.json.
+
+`./check.sh` : `Ran 178 tests in 1.487s` — OK / check: OK.
+Téléphone SM-A536B toujours verrouillé par code : pas de mesure réelle
+Android ce tour ; la simulation prouve la borne de planification.

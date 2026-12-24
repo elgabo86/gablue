@@ -321,6 +321,15 @@ Drop-ins dans `*.service.d/`, appliqués à l'échelle du système (priorité pl
   compilée depuis `src/retroplayer` (étape `retroplayer-build`) ;
   `.desktop` + icône `hicolor/scalable/apps/retroplayer.svg` (app_id et
   `StartupWMClass` doivent rester `retroplayer`, sinon KWin affiche l'icône générique)
+- `gshine` : serveur Rust de streaming de jeux local dans le navigateur
+  (gamescope headless + PipeWire/H.264 VAAPI/Opus + WebSocket/WebCodecs,
+  manettes virtuelles uinput, tunnel Cloudflare à la demande, tray ksni),
+  compilé depuis `src/gshine/` (étape `gshine-build`) ; assets web et
+  `tunnel.sh` dans `/usr/share/gshine/`, icône embarquée dans le binaire et
+  icônes hicolor `apps/gshine.*`. `.desktop`
+  `usr/share/applications/gshine.desktop` : `Exec=gshine --bind 0.0.0.0 --tls`
+  (tout en HTTPS : local + LAN + Tailscale ; le tray ouvre le lien courant).
+  Contrat → `src/gshine/AGENTS.md`
 - Scripts gaming : `azahar-install`, `eden-install`, `esde-install`, `lichii-install`, `xenia-install` — **sauf `esde-install`, ce sont des coquilles** de `/usr/libexec/gablue-apps` (voir « Moteur d'installation des AppImages »)
 - Scripts utilitaires : `dlv`, `dlcover`, `tvqt`, `ventoy`, `wallpaper-import`, `clean-media`
 - `ssh-key-add` : ajoute la clé publique à un serveur (crée `~/.ssh/id_ed25519` ed25519 sans passphrase si absente, `ssh-copy-id`, vérifie la connexion sans mot de passe). Port custom : `-p/--port N`, `user@hôte:N`, IPv6 `[adresse]:N` (sans crochets dans la cible finale) ; `-p` + `:port` = erreur ; sans argument → invite la cible. Script stocké 644, `+x` posé par post-install (convention repo)

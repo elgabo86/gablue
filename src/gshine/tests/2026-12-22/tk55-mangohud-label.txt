@@ -1,0 +1,9 @@
+TK-55 — Libellé utilisateur « Afficher les stats » au lieu de MangoHud
+Date : 22/12/2026
+
+web/index.html : case #mangoHudToggle libellée « Afficher les stats » (title :
+statistiques de performance FPS, CPU/GPU pendant le jeu, actif après relance).
+web/app.js : pendingSummary utilise « Stats en jeu activées/désactivées » /
+« Stats en jeu » (plus de « MangoHud » visible). Clé settings mangohud et id
+techniques conservés. Docs AGENTS.md/README.md ; live_settings_headless.*
+adapté (/stats/i). ./check.sh : Ran 178 tests — OK / check: OK.

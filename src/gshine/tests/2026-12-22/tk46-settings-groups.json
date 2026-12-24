@@ -1,0 +1,246 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "steps": {
+    "desktop": {
+      "live": {
+        "x": 10,
+        "y": 203,
+        "w": 279,
+        "h": 76,
+        "display": "flex",
+        "borderColor": "rgb(27, 36, 52)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage immédiat",
+        "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto\n          \n        \n        Auto : Moyenne · 2,5 Mbit/s",
+        "hasQuality": true,
+        "hasFps": false,
+        "hasSize": false,
+        "hasMango": false,
+        "hasPending": false,
+        "hasRestartBtn": false,
+        "controls": [
+          {
+            "w": 212,
+            "h": 31,
+            "visible": true
+          }
+        ]
+      },
+      "restart": {
+        "x": 10,
+        "y": 288,
+        "w": 279,
+        "h": 119,
+        "display": "flex",
+        "borderColor": "rgba(224, 185, 107, 0.38)",
+        "background": "rgba(224, 185, 107, 0.07)",
+        "label": "Réglage après relance",
+        "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         MangoHud\n        \n        Relancer",
+        "hasQuality": false,
+        "hasFps": true,
+        "hasSize": true,
+        "hasMango": true,
+        "hasPending": true,
+        "hasRestartBtn": true,
+        "controls": [
+          {
+            "w": 233,
+            "h": 31,
+            "visible": true
+          },
+          {
+            "w": 193,
+            "h": 31,
+            "visible": true
+          },
+          {
+            "w": 13,
+            "h": 13,
+            "visible": true
+          }
+        ]
+      },
+      "mangoChecked": false,
+      "wsLog": [
+        {
+          "t": "pads",
+          "station_id": "cli-2224b73e9834",
+          "pc_name": "Joueur 3e9834",
+          "pads": []
+        }
+      ]
+    },
+    "toggle": {
+      "groups": {
+        "live": {
+          "x": 10,
+          "y": 203,
+          "w": 279,
+          "h": 76,
+          "display": "flex",
+          "borderColor": "rgb(27, 36, 52)",
+          "background": "rgba(11, 14, 20, 0.55)",
+          "label": "Réglage immédiat",
+          "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto\n          \n        \n        Auto : Moyenne · 2,5 Mbit/s",
+          "hasQuality": true,
+          "hasFps": false,
+          "hasSize": false,
+          "hasMango": false,
+          "hasPending": false,
+          "hasRestartBtn": false,
+          "controls": [
+            {
+              "w": 212,
+              "h": 31,
+              "visible": true
+            }
+          ]
+        },
+        "restart": {
+          "x": 10,
+          "y": 288,
+          "w": 279,
+          "h": 119,
+          "display": "flex",
+          "borderColor": "rgba(224, 185, 107, 0.38)",
+          "background": "rgba(224, 185, 107, 0.07)",
+          "label": "Réglage après relance",
+          "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         MangoHud\n        \n        Relancer",
+          "hasQuality": false,
+          "hasFps": true,
+          "hasSize": true,
+          "hasMango": true,
+          "hasPending": true,
+          "hasRestartBtn": true,
+          "controls": [
+            {
+              "w": 233,
+              "h": 31,
+              "visible": true
+            },
+            {
+              "w": 193,
+              "h": 31,
+              "visible": true
+            },
+            {
+              "w": 13,
+              "h": 13,
+              "visible": true
+            }
+          ]
+        },
+        "mangoChecked": true,
+        "wsLog": [
+          {
+            "t": "pads",
+            "station_id": "cli-2224b73e9834",
+            "pc_name": "Joueur 3e9834",
+            "pads": []
+          },
+          {
+            "t": "settings",
+            "mangohud": true
+          }
+        ]
+      },
+      "status": {
+        "running": false,
+        "game": null,
+        "pid": null,
+        "viewers": 1,
+        "auth": false,
+        "started_at": null,
+        "settings": {
+          "fps": 60,
+          "size": "1920x1080",
+          "max_size": "1920x1080",
+          "quality": "auto",
+          "mangohud": true
+        },
+        "active_settings": {
+          "fps": 60,
+          "size": "1920x1080",
+          "max_size": "1920x1080",
+          "quality": "auto",
+          "mangohud": true
+        },
+        "pending_restart": false,
+        "pads": {},
+        "pad_roster": [],
+        "station": {
+          "id": "pc-823e40fda7f9",
+          "hostname": "gigafed",
+          "default_name": "gigafed"
+        }
+      }
+    },
+    "mobile": {
+      "live": {
+        "x": 12,
+        "y": 64,
+        "w": 366,
+        "h": 54,
+        "display": "flex",
+        "borderColor": "rgb(27, 36, 52)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage immédiat",
+        "visibleText": "Qualité\n          \n            Basse\n            Moyenne\n            Haute\n            Auto\n          \n        \n        —",
+        "hasQuality": true,
+        "hasFps": false,
+        "hasSize": false,
+        "hasMango": false,
+        "hasPending": false,
+        "hasRestartBtn": false,
+        "controls": [
+          {
+            "w": 95,
+            "h": 36,
+            "visible": true
+          }
+        ]
+      },
+      "restart": {
+        "x": 12,
+        "y": 128,
+        "w": 366,
+        "h": 98,
+        "display": "flex",
+        "borderColor": "rgba(224, 185, 107, 0.38)",
+        "background": "rgba(11, 14, 20, 0.55)",
+        "label": "Réglage après relance",
+        "visibleText": "FPS\n          \n            30\n            60\n          \n        \n        Résolution\n          \n            480p\n            720p\n            1080p\n            1440p\n            2160p\n          \n        \n         MangoHud\n        \n        Relancer",
+        "hasQuality": false,
+        "hasFps": true,
+        "hasSize": true,
+        "hasMango": true,
+        "hasPending": true,
+        "hasRestartBtn": true,
+        "controls": [
+          {
+            "w": 53,
+            "h": 36,
+            "visible": true
+          },
+          {
+            "w": 76,
+            "h": 36,
+            "visible": true
+          },
+          {
+            "w": 13,
+            "h": 13,
+            "visible": true
+          }
+        ]
+      },
+      "mangoChecked": true,
+      "wsLog": []
+    }
+  },
+  "shots": {
+    "desktop": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk46-settings-groups.png",
+    "mobile": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk46-settings-groups-mobile.png"
+  }
+}

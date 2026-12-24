@@ -1,0 +1,43 @@
+{
+  "failures": [],
+  "steps": {
+    "initial": [
+      0,
+      1
+    ],
+    "afterArrow": [
+      1,
+      0
+    ],
+    "roster": [
+      {
+        "slot": 1,
+        "key": "wireless-controller-kl0ue5#2"
+      },
+      {
+        "slot": 2,
+        "key": "wireless-controller-kl0ue5#1"
+      }
+    ],
+    "afterSync": [
+      1,
+      0
+    ],
+    "duringDrag": {
+      "index": 0,
+      "target": {
+        "index": 1,
+        "after": false
+      }
+    },
+    "afterDrag": [
+      0,
+      1
+    ],
+    "stored": "[\"wireless-controller-kl0ue5#1\",\"wireless-controller-kl0ue5#2\"]",
+    "reloaded": [
+      0,
+      1
+    ]
+  }
+}

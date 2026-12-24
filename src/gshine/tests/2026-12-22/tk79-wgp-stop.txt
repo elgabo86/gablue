@@ -1,0 +1,10 @@
+TK-79 — Arrêt immédiat des .wgp (SIGKILL type overlay gpad)
+Date : 22/12/2026
+server.py : kill_tree(immediate=True) envoie SIGKILL directement aux
+descendants (ordre inverse : Wine/bwrap puis gwine) puis à la racine
+gamescope, sans attente SIGTERM/trap gwine ; stop_game_run branche kind=="wgp"
+sur ce mode (miroir gablu gpad fermer_fenetre, pas forcer_fermeture lent).
+tests/test_stop.py : test_wgp_sigkill_immediat_descendants_puis_racine
+(aucun SIGTERM, ordre enfants -> gwine -> gamescope, durée < 0,5 s).
+./check.sh : Ran 181 tests — OK / check: OK. Test réel à jeu arrêté (jeu
+utilisateur actif sur 8080 non perturbé).

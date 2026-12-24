@@ -1,0 +1,84 @@
+{
+  "failures": [],
+  "steps": {
+    "changed": {
+      "fps": "30",
+      "size": "854x480",
+      "quality": "high",
+      "mango": true,
+      "state": {
+        "saved": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "current": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "serverPersisted": false,
+        "storage": "{\"fps\":30,\"size\":\"854x480\",\"max_size\":\"854x480\",\"quality\":\"high\",\"mangohud\":true}"
+      }
+    },
+    "afterRestartSim": {
+      "fps": "30",
+      "size": "854x480",
+      "quality": "high",
+      "mango": true,
+      "state": {
+        "saved": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "current": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "serverPersisted": false,
+        "storage": "{\"fps\":30,\"size\":\"854x480\",\"max_size\":\"854x480\",\"quality\":\"high\",\"mangohud\":true}"
+      }
+    },
+    "serverAfterSync": {
+      "fps": 30,
+      "size": "854x480",
+      "max_size": "854x480",
+      "quality": "high",
+      "mangohud": true
+    },
+    "newOrigin": {
+      "fps": "30",
+      "size": "854x480",
+      "quality": "high",
+      "mango": true,
+      "state": {
+        "saved": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "current": {
+          "fps": 30,
+          "size": "854x480",
+          "max_size": "854x480",
+          "quality": "high",
+          "mangohud": true
+        },
+        "serverPersisted": true,
+        "storage": "{\"fps\":30,\"size\":\"854x480\",\"max_size\":\"854x480\",\"quality\":\"high\",\"mangohud\":true}"
+      }
+    }
+  }
+}

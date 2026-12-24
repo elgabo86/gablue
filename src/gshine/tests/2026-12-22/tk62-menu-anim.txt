@@ -1,0 +1,11 @@
+TK-62 — Animation d'apparition/disparition du menu en plein écran
+Date : 22/12/2026
+web/index.html : @keyframes fsMenuIn (0.22s glissement/fondu) et fsMenuOut
+(0.2s) sur header et #gamesPanel en fs-reveal-menu / fs-reveal-closing ;
+prefers-reduced-motion désactive les animations.
+web/app.js : setFsMenuRevealed gère fs-reveal-closing + fsMenuCloseTimer
+(205ms), sortie de plein écran nettoie ; hook menuClosing.
+Preuve tests/ui_headless.py rc=0 : reveal animationName=fsMenuIn durée 0.22s,
+fermeture menuClosing=true animationName=fsMenuOut puis display none sans
+quitter le plein écran. JSON tk62-menu-anim.json, capture tk56-fullscreen-menu.png.
+./check.sh : Ran 178 tests — OK / check: OK.

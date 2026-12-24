@@ -1,0 +1,120 @@
+{
+  "ok": true,
+  "port": 50213,
+  "checks": [
+    [
+      "gwine sans --xbox dans la ligne gamescope",
+      true
+    ],
+    [
+      "aucun processus ds2xbox",
+      true
+    ],
+    [
+      "env jeu IGNORE_DEVICES_EXCEPT=0x045e/0x028e",
+      true
+    ],
+    [
+      "pas de SDL_GAMECONTROLLER_IGNORE_DEVICES (forcé par --xbox)",
+      true
+    ],
+    [
+      "roster 2 manettes slots 1/2",
+      true
+    ],
+    [
+      "2 uinput Gshine (physique + tactile), 0 autre Xbox",
+      true
+    ]
+  ],
+  "ready": true,
+  "status_ready": {
+    "running": true,
+    "game": {
+      "name": "Rayman Legends + DLC",
+      "path": "/run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+      "kind": "wgp"
+    },
+    "pid": 373008,
+    "viewers": 0,
+    "auth": false,
+    "started_at": 1797900079.9417431,
+    "settings": {
+      "fps": 30,
+      "size": "854x480",
+      "max_size": "854x480",
+      "quality": "low",
+      "mangohud": false
+    },
+    "active_settings": {
+      "fps": 30,
+      "size": "854x480",
+      "max_size": "854x480",
+      "quality": "low",
+      "mangohud": false
+    },
+    "pending_restart": false,
+    "pads": {},
+    "pad_roster": [],
+    "station": {
+      "id": "pc-88ba401e425c",
+      "hostname": "gigafed",
+      "default_name": "gigafed"
+    }
+  },
+  "log_tail_launch": [
+    "[01:41:19] GAME: lancement gamescope headless : gamescope --backend headless -W 854 -H 480 -w 854 -h 480 -r 30 -o 30 -- gwine '/run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp' [fps=30, size=854x480, output=854x480, max_size=854x480, quality=low, mangohud=False]",
+    "[01:41:20] WEB: liste des jeux : /api/games · état : /api/status · lancement navigateur via WS {t:\"launch\"}"
+  ],
+  "run_processes": [
+    " 373008  372925 gamescope --backend headless -W 854 -H 480 -w 854 -h 480 -r 30 -o 30 -- gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373027  373008 gamescopereaper -- gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373029  373027 /bin/bash /usr/bin/gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373111  373027 /usr/bin/squashfuse -r /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp /tmp/gwine-locks-gab/tmp/wgpackmount/Rayman Legends"
+  ],
+  "gamescope_cmd": " 373008  372925 gamescope --backend headless -W 854 -H 480 -w 854 -h 480 -r 30 -o 30 -- gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+  "no_xbox_in_cmd": true,
+  "no_ds2xbox": true,
+  "wine_pid": 373365,
+  "wine_ignore_except": "0x045e/0x028e",
+  "wine_ignore_devices": "",
+  "roster": [
+    {
+      "slot": 1,
+      "station_id": "cli-tk36",
+      "pc_name": "TK36",
+      "key": "wireless-tk36#1",
+      "name": "Wireless Controller"
+    },
+    {
+      "slot": 2,
+      "station_id": "cli-tk36",
+      "pc_name": "TK36",
+      "key": "touchpad",
+      "name": "Manette tactile"
+    }
+  ],
+  "pads_status": {
+    "1": "/dev/input/event16",
+    "2": "/dev/input/event17"
+  },
+  "procs_during": [
+    " 373008  372925 gamescope --backend headless -W 854 -H 480 -w 854 -h 480 -r 30 -o 30 -- gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373027  373008 gamescopereaper -- gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373029  373027 /bin/bash /usr/bin/gwine /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp",
+    " 373111  373027 /usr/bin/squashfuse -r /run/media/gab/t5/home00/gab/Games/Rayman Legends + DLC.wgp /tmp/gwine-locks-gab/tmp/wgpackmount/Rayman Legends",
+    " 373363  373029 bwrap --share-net --die-with-parent --new-session --cap-drop ALL --cap-add CAP_SYS_PTRACE --ro-bind / / --proc /proc --tmpfs /var/home --bind-try /etc/resolv.conf /run/systemd/resolve/stub-resolv.conf --bind-try /etc/hosts /etc/hosts --bind-try /etc/ssl /etc/ssl --bind-try /etc/ca-certificates /etc/ca-certificates --bind-try /etc/pki /etc/pki --bind-try /etc/machine-id /etc/machine-id --bind-try /etc/localtime /usr/share/zoneinfo/Europe/Zurich --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache --dev-bind /dev /dev --bind-try /run/user/1000 /run/user/1000 --bind /run/dbus /run/dbus --ro-bind-try /usr/lib/mangohud /usr/lib/mangohud --ro-bind-try /usr/lib64/mangohud /usr/lib64/mangohud --ro-bind-try /usr/share/glvnd/egl_vendor.d /usr/share/glvnd/egl_vendor.d --ro-bind-try /etc/glvnd/egl_vendor.d /etc/glvnd/egl_vendor.d --ro-bind-try /usr/share/egl/egl_external_platform.d /usr/share/egl/egl_external_platform.d --ro-bind-try /etc/egl/egl_external_platform.d /etc/egl/egl_external_platform.d --ro-bind-try /usr/share/drirc.d /usr/share/drirc.d --ro-bind-try /var/home/gab/.config/MangoHud /var/home/gab/.config/MangoHud --bind /run/media /run/media --bind /var/hdd3 /var/hdd3 --bind /var/home/gab/Musique /var/home/gab/Musique --bind /var/home/gab/Syncthing/retrosave /var/home/gab/Syncthing/retrosave --bind /var/home/gab/Roms /var/home/gab/Roms --ro-bind /run/media/gab/t5/home00/gab/Games /run/media/gab/t5/home00/gab/Games --bind /var/home/gab/Windows/UserData/gab/LocalSavesWGP /var/home/gab/Windows/UserData/gab/LocalSavesWGP --bind /var/home/gab/Windows /var/home/gab/Windows --bind /var/home/gab/Syncthing/wine/Steam /var/home/gab/Syncthing/wine/Steam --bind /var/home/gab/Syncthing/wine/users /var/home/gab/Syncthing/wine/users --bind /var/home/gab/Windows/UserData /var/home/gab/Windows/Prefix/drive_c/users --bind /var/home/gab/Windows/SteamData /var/home/gab/Windows/Prefix/drive_c/ProgramData/Steam --bind /var/home/gab/Windows/Applications /var/home/gab/Windows/Prefix/drive_c/Applications --bind /var/home/gab/Windows/Games /var/home/gab/Windows/Prefix/drive_c/Games --bind /home/gab/.cache/gwine /home/gab/.cache/gwine --bind /home/gab/.cache/wgp-extra /home/gab/.cache/wgp-extra --bind /home/gab/.local/share/gwine /home/gab/.local/share/gwine --bind /tmp/gwine-locks-gab/tmp /tmp --bind /tmp/gwine-locks-gab/tmp/wgpackmount /tmp/gwine-locks-gab/tmp/wgpackmount --bind /tmp/gwine-locks-gab /tmp/gwine-locks-gab --bind /tmp/gwine-locks-gab/tmp/wgp-saves /tmp/gwine-locks-gab/tmp/wgp-saves --bind /tmp/gwine-locks-gab/tmp/wgp-extra /tmp/gwine-locks-gab/tmp/wgp-extra --setenv HOME /home/gab --setenv WINEPREFIX /var/home/gab/Windows/Prefix --setenv WINEARCH win64 --setenv WINE /home/gab/.local/share/gwine/runner/bin/wine --setenv PATH /home/gab/.bun/bin:/home/gab/.cargo/bin:/home/gab/.local/bin:/home/gab/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:/var/home/gab/.lmstudio/bin:/usr/bin --setenv LD_PRELOAD /home/gab/.local/share/gwine/$LIB/composefs_statfs_shim.so --setenv WINE_TMPDIR /tmp/gwine-locks-gab/tmp/.wine-1000 --setenv WINE_LARGE_ADDRESS_AWARE 1 --setenv STAGING_SHARED_MEMORY 1 --setenv WINEFSYNC 1 --setenv LOW_LATENCY_LAYER 1 --setenv LC_ALL fr_FR.UTF-8 --setenv WINEDLLOVERRIDES winemenubuilder='';winesni='';winmm=n,b;version=n,b --setenv LD_LIBRARY_PATH /home/gab/.local/share/gwine/runner/lib:/home/gab/.local/share/gwine/runner/lib32:/home/gab/.local/share/gwine/runner/lib64:/home/gab/.local/share/gwine/runner/lib/wine/x86_64-unix:/home/gab/.local/share/gwine/runner/lib/wine/i386-unix:/home/gab/.local/share/gwine/runner/lib64/gst-libs:/home/gab/.local/share/gwine/runner/lib32/gst-libs:/home/gab/.local/share/gwine/runner/lib/gst-libs: --setenv VK_ICD_FILENAMES /usr/share/vulkan/icd.d/radeon_icd.x86_64.json:/usr/share/vulkan/icd.d/radeon_icd.i686.json --setenv DXVK_STATE_CACHE_PATH /home/gab/.cache/gwine/shader-cache/dxvk --setenv DXVK_SHADER_CACHE_PATH /home/gab/.cache/gwine/shader-cache/dxvk --setenv VKD3D_SHADER_CACHE_PATH /home/gab/.cache/gwine/shader-cache/vkd3d --setenv __GL_SHADER_DISK_CACHE 1 --setenv __GL_SHADER_DISK_CACHE_SKIP_CLEANUP 1 --setenv __GL_SHADER_DISK_CACHE_PATH /home/gab/.cache/gwine/shader-cache/nvidia --setenv MESA_SHADER_CACHE_DIR /home/gab/.cache/gwine/shader-cache/mesa --setenv DBUS_SESSION_BUS_ADDRESS unix:path=/run/user/1000/bus --setenv WINE_GST_REGISTRY_DIR /home/gab/.cache/gwine --setenv GST_PLUGIN_SYSTEM_PATH_1_0 /home/gab/.local/share/gwine/runner/lib64/gstreamer-1.0:/home/gab/.local/share/gwine/runner/lib32/gstreamer-1.0 --setenv GST_PLUGIN_SCANNER /home/gab/.local/share/gwine/runner/lib64/libexec/gstreamer-1.0/gst-plugin-scanner --setenv GST_PLUGIN_SCANNER_1_0 /home/gab/.local/share/gwine/runner/lib64/libexec/gstreamer-1.0/gst-plugin-scanner --setenv GST_PLUGIN_SCANNER_32 /home/gab/.local/share/gwine/runner/lib32/libexec/gstreamer-1.0/gst-plugin-scanner --setenv USER gab --setenv LOGNAME gab --setenv SHELL /bin/bash --setenv XDG_SESSION_TYPE x11 --setenv XDG_CURRENT_DESKTOP gamescope --setenv DISPLAY :2 --setenv XDG_RUNTIME_DIR /run/user/1000 --setenv XDG_SESSION_DESKTOP KDE --setenv XDG_CONFIG_DIRS /home/gab/.config/kdedefaults:/etc/xdg:/usr/share/kde-settings/kde-profile/default/xdg --setenv XDG_DATA_DIRS /home/gab/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share --chdir /tmp/gwine-locks-gab/tmp/wgpackmount/Rayman Legends -- /home/gab/.local/share/gwine/runner/bin/wine /tmp/gwine-locks-gab/tmp/wgpackmount/Rayman Legends/Rayman Legends.exe",
+    " 373365  373363 /tmp/gwine-locks-gab/tmp/wgpackmount/Rayman Legends/Rayman Legends.exe"
+  ],
+  "input_xbox_gshine": 2,
+  "input_xbox_other": 0,
+  "input_names_match": [
+    "Wireless Controller",
+    "Wireless Controller Motion Sensors",
+    "Wireless Controller Touchpad",
+    "Xbox 360 Controller (Gshine)",
+    "Xbox 360 Controller (Gshine)"
+  ],
+  "leftover": [],
+  "leftover_gshine_inputs": 0
+}

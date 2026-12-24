@@ -1,0 +1,12 @@
+TK-60 — Qualité Auto : indicateur visuel à niveaux
+Date : 22/12/2026
+web/index.html : #qualityEffective devient un compteur de 3 barres .qBar
+(hauteurs 6/10/14px, allumées selon low/medium/high, teintes bleu sobre sans
+arc-en-ciel), aria-label/title complets, textContent vide.
+web/app.js : updateQualityEffectiveUi() construit/maj les barres,
+data-level, aria-label/title ; hook __gshineAdaptiveState() expose uiLevel,
+uiBarsOn et uiText (fallback aria-label pour compatibilité tests).
+Preuve headless sans jeu tests/settings_groups_headless.py rc=0 : niveau medium,
+3 barres dont 2 allumées rgb(110,164,255), texte vide, aria-label « Auto :
+Moyenne · 2,5 Mbit/s », hooks cohérents. JSON tk60-quality-meter.json,
+capture tk46-settings-groups.png. ./check.sh : Ran 178 tests — OK / check: OK.

@@ -1,0 +1,6 @@
+TK-70 — Retirer le cadre bleu de focus autour de la vidéo
+Date : 22/12/2026
+web/index.html : #video/#wsCanvas :focus et :focus-visible → outline:none!important ;
+règle focus-visible partagée sans video.
+Preuve tests/ui_headless.py rc=0 (videoFocus focus=true, outlineStyle=none).
+JSON tk70-focus.json. ./check.sh : Ran 178 tests — OK / check: OK.

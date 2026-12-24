@@ -1,0 +1,12 @@
+TK-61 — Liste des jeux en sous-menu refermable
+Date : 22/12/2026
+web/index.html : en-tête du panneau .gamesPanelHead avec #gamesCloseBtn ✕ ;
+#toggleGamesBtn masqué sur mobile ; suppression des règles desktop
+body.games-closed qui cachaient tout le menu (menu gauche toujours visible
+quand la liste est refermée). web/app.js : listener #gamesCloseBtn →
+setGamesOpen(false). Docs AGENTS.md ; tests ui_headless.py, mobile_tools_headless.mjs,
+mobile_ui_headless.mjs, test_ui.py adaptés.
+Preuves : tests/ui_headless.py rc=0 (liste refermée, header 300px visible et
+bouton ☰ accessible au rechargement ; plein écran OK) ; tests/mobile_tools_headless.py
+rc=0 (mobileGameBtn ouvre, croix ferme, 0 débordement) ; ./check.sh : Ran 178
+tests — OK / check: OK. JSON tk61-games-submenu.json / tk61-mobile.json.

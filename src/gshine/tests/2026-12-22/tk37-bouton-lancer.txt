@@ -1,0 +1,31 @@
+TK-37 — Bouton principal Lancer / Arrêter / Remplacer selon la sélection
+Date : 22/12/2026
+
+Comportement (web/app.js) :
+- launchButtonAction() : sans jeu → « Lancer » ; jeu en cours et selectedPath
+  == currentGame.path → « Arrêter » (action stop) ; autre jeu sélectionné →
+  « Remplacer » (action replace) ; lancement en cours → « Lancement… »
+  désactivé. `__gshineLaunchUi()` expose launchAction et launchDatasetAction,
+  #launchBtn porte data-action.
+- Clic #launchBtn : action stop → requestStopGame() (même chemin que #stopBtn :
+  {t:"stop"}, écran noir immédiat, désactivation) ; sinon launchGame(selected).
+- Pendant/après remplacement : Beta sélectionné et courant → « Arrêter » ;
+  sélection d'Alpha pendant Beta → « Remplacer » ; retour Beta → « Arrêter ».
+- Après arrêt/fin naturelle : retour « Lancer », sélection conservée.
+- Le hook __gshineLaunch(path) reste un lancement direct (preuves de relance).
+
+Preuves headless :
+- tests/launch_headless.py (rc=0, 32 OK) : Lancer → jeu en cours bouton
+  « Arrêter »/action stop → hook __gshineLaunch relance direct → bouton
+  Arrêter → stopBtn → bouton Lancer/action launch → relance → clic sur le
+  bouton principal « Arrêter » stoppe le jeu et rend « Lancer ».
+- tests/replace_headless.py (rc=0, 21 OK) : Alpha → bouton Arrêter ; sélection
+  Beta → Remplacer/action replace ; clic → Beta remplace Alpha (PID mort/
+  vivant, overlay, même WS, flux repris) ; Beta courant → Arrêter ; bascule
+  Alpha → Remplacer puis Beta → Arrêter.
+- tests/loading_headless.py (rc=0, 48 OK) : chargement/arrêt/relance/fin
+  naturelle sans régression.
+- ./check.sh : 174 tests OK (tests statiques mis à jour : launchButtonAction,
+  requestStopGame, launchAction, Arrêter/Remplacer).
+
+Logs complets : ~/.cache/opencode/tk37-{launch,replace,loading}.log.

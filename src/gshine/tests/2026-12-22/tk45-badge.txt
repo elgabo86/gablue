@@ -1,0 +1,27 @@
+TK-45 — Masquer le badge technique WS+WebCodecs pour l'utilisateur final
+Date : 22/12/2026
+
+Implémentation :
+- web/app.js : `updateTransportSurface()` force `#transportBadge.hidden = true`
+  et `textContent = ""` (jamais affiché) ; le mode reste exposé par
+  `__gshineTransport().mode/videoCodec/audioCodec` et le hook `badge` garde sa
+  forme `{hidden:true, text:""}`. Textes visibles simplifiés : overlay
+  « Connexion au flux… » / « En attente de la première image… » (sans
+  « Transport WS+WebCodecs »), statut « connecté, attente de l'image… »,
+  « média reçu » (sans « (WS+WebCodecs) »).
+- web/index.html : span #transportBadge vide (toujours hidden).
+- Tests adaptés : ws_transport_headless.mjs attend `hidden===true` et texte
+  vide (mode ws conservé), mobile_ui_headless.py idem portrait/paysage,
+  test_ws_transport.py vérifie `transportBadgeEl.hidden = true` ; documentation
+  AGENTS.md/README.md. Badges qualité Auto et chat (#chatBadge) intacts.
+
+Preuve headless sans jeu/gamescope (mobile_tools_headless.py étendu) rc=0 :
+`?transport=ws` demandé → `#transportBadge` {hidden:true, text:"", display:none,
+visible:false}, `__gshineTransport().requested === "ws"` ; les 14 autres
+vérifications mobiles restent vertes. JSON tests/2026-12-22/tk45-badge.json.
+
+./check.sh : `Ran 178 tests` — OK / check: OK.
+Note : ws_transport_headless.py et mobile_ui_headless.py (fake_game dans
+gamescope) non relancés pendant qu'un jeu utilisateur tourne sur le serveur
+8080 (règle AGENTS.md) ; leurs assertions badge sont mises à jour et la
+preuve sans gamescope couvre le masquage.

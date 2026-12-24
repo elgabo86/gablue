@@ -1,0 +1,9 @@
+TK-68 — Édition du pseudo déplacée dans la fenêtre de chat
+Date : 22/12/2026
+web/index.html : #pcNameInput retiré de #padsPanel et placé dans #chatPanel
+(.chatPseudoRow sous chatHead), même label/placeholder/aria et styles.
+web/app.js inchangé (même comportement persistance/propagation).
+Preuve pseudo_prompt_headless rc=0 (champ dans chat, plus dans Manettes,
+édition Sam depuis le chat persistée) ; non-régression pads_headless,
+pad_remove, mobile_tools, ui, chat_emoji, chat_toast rc=0. ./check.sh :
+Ran 178 tests — OK / check: OK. JSON tests/2026-12-22/tk49-pseudo.json.

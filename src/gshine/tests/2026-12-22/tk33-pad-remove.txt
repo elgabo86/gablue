@@ -1,0 +1,46 @@
+TK-33 — Retrait et réattribution d'une manette assignée
+Date : 22/12/2026
+Commande : PAD_REMOVE_SHOT_DIR=tests/2026-12-22 .venv/bin/python tests/pad_remove_headless.py --json-out tests/2026-12-22/pad_remove.json
+
+Fonctionnalité :
+- Chaque ligne de manette assignée dans #padsList possède un bouton « Retirer »
+  (.pad-remove-btn) avec aria-label « Retirer <nom> (Joueur N) ».
+- Clic → WS {t:"pad_remove", station_id, key} → GamepadSet.remove_pad :
+  libère binding/meta du poste/clé, remet la manette à zéro, ferme et retire
+  la manette virtuelle uinput (slot libéré), sans toucher aux autres postes.
+  Le poste reste dans known_stations : les messages tardifs de la clé retirée
+  ne ressuscitent pas le slot ; le serveur diffuse {t:"roster"} puis
+  {t:"pad_removed", station_id, key, slot}.
+- Client cible : ajoute la clé à removedPadKeys (filtre roster/ordre/envoi
+  des pads), retire l'index de padOrder et le persiste sans la clé, met à jour
+  #padStatus ; tactile retirée : manuel off (touchPadRemoved).
+- Ligne « Retirée » (.pad-removed-row) avec bouton « Réattribuer »
+  (.pad-readd-btn, aria-label « Réattribuer <nom> ») : réintègre la manette
+  physique (ou réaffiche la tactile) et renvoie le roster pads ; le serveur
+  attribue le plus petit slot libre (Joueur 1 en priorité).
+- Hooks __gshinePadUiState() enrichis (removedKeys, removedPads,
+  touchPadRemoved, removeButtons, readdButtons, lignes Retirée) et
+  __gshineTouchPadState().removed.
+
+Preuve headless (40 assertions OK, 0 erreur JS) :
+- Deux postes simulés : Gen1 (Joueur 1) et Gigafed (Joueur 2), uinput slots 1/2.
+- Retrait distant du Joueur 1 depuis Gigafed : roster = Gigafed J2 seul,
+  uinput slot 1 supprimé (pads = {"2": ...}), Gen1 affiche ligne « Retirée »
+  + « Réattribuer Wireless Controller », #padStatus « manette : aucune »,
+  appui A sur la manette retirée n'envoie plus de pad et ne ressuscite pas le slot.
+- Réattribution depuis Gen1 : reprend Joueur 1 (uinput slot 1 recréé,
+  roster 1/2 restauré, plus de ligne Retirée).
+- Retrait local du Joueur 1 de Gen1 : slot 1 et uinput libérés.
+- Nouveau poste Pote : récupère Joueur 1 ; Gigafed reste Joueur 2 ; uinput
+  slots 1/2 ; page de Pote et de Gigafed cohérentes.
+- Tactile de Pote : activation → slot 3 (uinput 3), retrait → slot 3 libéré
+  et uinput fermé (pads 1/2), ligne Retirée + Réattribuer visible ;
+  réattribution → reprend slot 3, visible/active.
+- Captures : tests/2026-12-22/tk33-removed.png (ligne Retirée + Réattribuer),
+  tests/2026-12-22/tk33-new-station.png (Pote Joueur 1 / Gigafed Joueur 2).
+
+Unités/statiques : tests/test_padreorder.py (remove_pad, slot le plus petit
+libre, uinput fermé/remis à zéro, tactile, protocole pad_remove/pad_removed,
+boutons Retirer/Réattribuer) ; ./check.sh : 173 tests OK.
+Non-régression desktop headless : tests/pads_headless.py → rc=0 (roster
+multi-PC, glisser-déposer et persistance intacts).

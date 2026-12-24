@@ -1,0 +1,26 @@
+TK-40 — Plein écran PC : masquer toute l'interface, y compris l'en-tête
+Date : 22/12/2026
+
+Implémentation :
+- web/index.html : styles `body.fs-mode` masquant `header`, `#gamesPanel`,
+  `#chatPanel`, `#touchPad` et `#toasts` (`display:none !important`), avec
+  `.layout`, `main`, `.videoWrap` en 100vw × 100vh (100dvh) et vidéo/canvas
+  plein écran sans arrondi/ombre ; `html:fullscreen` fond noir.
+- web/app.js : `syncFullscreenUi()` sur `fullscreenchange` ajoute/retire
+  `body.fs-mode` ; `#fsBtn` demande `document.documentElement.requestFullscreen`
+  (repli visuel `fs-mode` si l'API est refusée) ; Échap sort du plein écran
+  natif ou du repli ; l'état antérieur des panneaux (hidden/localStorage)
+  est restauré. Hook `__gshineFullscreenState()` +
+  `__gshinePanelsState().fullscreenMode`.
+- Docs AGENTS.md / README.md ; tests/test_ui.py vérifie le CSS et les hooks.
+
+Preuve `tests/ui_headless.py` rc=0 (capture
+tests/2026-12-22/tk40-fullscreen.png, JSON tk40-fullscreen.json) :
+- avant plein écran : liste jeux et chat ouverts
+- clic Plein écran : API Fullscreen active (fullscreenElement=HTML),
+  header/gamesPanel/chatPanel/touchPad/toasts display:none, main et videoWrap
+  1280×800 = viewport
+- Échap : mode désactivé, en-tête et panneaux (jeux+chat) restaurés ouverts
+- 0 pageerror ; captures tk13-ui-* et tk40-fullscreen.png > 2 Ko.
+
+`./check.sh` : `Ran 178 tests` — `OK` / `check: OK`.

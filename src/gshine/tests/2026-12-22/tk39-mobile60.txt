@@ -1,0 +1,21 @@
+TK-39 — Mobile : garder 60 fps par défaut
+Date : 22/12/2026
+
+Correctif : `MOBILE_DEFAULT_SETTINGS` dans web/app.js passe de fps 30 à
+fps 60 ; le profil mobile reste 1280x720 / Moyenne (le reste inchangé).
+Docs AGENTS.md, README.md et rapport TK-35 mis à jour ; test
+`tests/mobile_preset_headless.mjs` attend 720p/60/Moyenne sur mobile et
+1080p60 Auto sur desktop.
+
+Preuve : `.venv/bin/python tests/mobile_preset_headless.py` rc=0 :
+```
+OK   mobile détecté (UA Android)
+OK   profil mobile prudent appliqué
+OK   mobile : 720p / 60 fps / Moyenne dans les sélecteurs : {"fps":60,"size":"1280x720","max_size":"1280x720","quality":"medium","mangohud":false}
+OK   desktop non mobile
+OK   desktop ne prend pas le profil mobile
+OK   desktop garde les défauts serveur 1080p60 Auto : {"fps":60,"size":"1920x1080","max_size":"1920x1080","quality":"auto","mangohud":false}
+OK   aucune pageerror
+```
+JSON : tests/2026-12-22/tk35-mobile-preset.json.
+`./check.sh` : `Ran 178 tests in 1.480s` — `OK` / `check: OK`.

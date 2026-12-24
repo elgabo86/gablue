@@ -1,0 +1,24 @@
+TK-43 — Chat : messages utilisateur en toast même chat caché
+Date : 22/12/2026
+
+Implémentation web/app.js : dans le message WS `chat` kind=`message`, après
+`appendChatMessage(msg, true)`, si `#chatPanel` est caché (`chatPanelEl.hidden`
+ou absent), que le message n'est ni système ni propre (`msg.sender === myChatId`),
+appel `notifyToast(msg.text, {title: msg.user || "Anonyme", kind: "info",
+duration: 6000})` : pseudo en titre + message échappé (textContent), même pile
+max 3. Badge non-lus inchangé. Aucun toast si chat ouvert, message propre ou
+message système. Docs AGENTS.md/README.md, assertions statiques test_chat.py.
+
+Preuve headless sans jeu/gamescope `tests/chat_toast_headless.py` rc=0 (12 OK) :
+- Alice et Bob connectés WS, chat caché au départ ;
+- Bob envoie « salut <b>Alice</b> » : toast chez Alice title=Bob
+  text="salut <b>Alice</b>" kind=info visible, hasInjected=false ; badge
+  non-lus=1 visible ; Bob (message propre) 0 toast ;
+- chat ouvert chez Alice, Bob envoie « message chat ouvert » : 0 toast,
+  message affiché, badge caché/0 ;
+- Alice chat caché envoie « mon propre message » : 0 toast, badge incrémenté ;
+- départ de Bob (message système) chat caché : 0 toast ;
+- 0 pageerror.
+JSON tests/2026-12-22/tk43-chat-toast.json, capture tk43-chat-toast.png.
+
+./check.sh : `Ran 178 tests in 1.495s` — OK / check: OK.

@@ -1,0 +1,18 @@
+TK-80 — Saisie du pseudo au clavier : fromInput évite de réécrire le champ
+pendant la frappe (espaces internes conservés, champ vidable). Preuve
+tests/pseudo_prompt_headless.py rc=0 (frappe « Jean Pierre »).
+TK-81 — Réglages persistés côté serveur (client-settings.json) + /api/status
+settings_persisted ; nouvelle origine (tunnel/local/Tailscale) restaure les
+réglages. Preuve tests/client_settings_headless.py rc=0 (contexte vierge).
+TK-82 — Titres .panelHeadRow uniformes 44px + croix Réglages/Manettes ;
+#mouseGrabBtn masqué sur mobile. Preuve tests/menu_submenus_headless.py rc=0,
+tests/settings_groups_headless.py rc=0.
+TK-83 — Liste manettes : icône 🎮 sur toutes les lignes (y compris distantes),
+flèches ↑/↓ visibles (aria-disabled, jamais disabled), repli d'appariement
+local. Preuves tests/pad_reorder_two_headless.py rc=0,
+tests/pads_headless.py rc=0.
+TK-84 — Manette tactile masquée par défaut sur PC, auto sur mobile.
+Preuve tests/touchpad_headless.py rc=0 (65 OK), tests/pads_headless.py rc=0.
+TK-85 — Overlay lancement : « Jeu lancé : <nom> » / « Démarrage de
+l'affichage… » au lieu de « la première image arrive… ».
+./check.sh : Ran 181 tests — OK / check: OK.

@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "errors": [],
+  "page_errors": [],
+  "cleaned_names": [
+    "Wireless Controller",
+    "Xbox 360 Controller",
+    "Xbox 360 Controller",
+    "Manette"
+  ],
+  "two_pcs_roster": [
+    {
+      "slot": 1,
+      "station_id": "cli-f41a5e4b3442",
+      "pc_name": "Gen1",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    },
+    {
+      "slot": 2,
+      "station_id": "cli-6be599dfd127",
+      "pc_name": "Gigafed",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    }
+  ],
+  "shots": {
+    "drag": "/home/gab/.cache/opencode/tk20-drag.png"
+  }
+}

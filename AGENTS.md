@@ -13,6 +13,7 @@ Gablue est une distribution immuable personnalisée basée sur **Fedora Kinoite*
 - **Virtualisation** : Mode DX avec Docker, Libvirt, QEMU
 - **Gaming** : Optimisations poussées (Gamescope, MangoHud, schedulers)
 - **gremote** : remote desktop Wayland éphémère entre postes Gablue (waypipe + KWin imbriqué) — pont en attendant krdp, pas un remplacement (détail → `files/system/AGENTS.md`)
+- **Gshine** : serveur de streaming de jeux local (`.lgp`/`.wgp`) dans un navigateur — gamescope headless, PipeWire + H.264 VAAPI + Opus, WebSocket/WebCodecs, manettes virtuelles uinput, clavier/souris XTest, tunnel HTTPS à la demande, `.desktop` et icône (détail → `src/gshine/AGENTS.md`)
 
 ## Variantes d'images
 
@@ -106,6 +107,12 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── AGENTS.md                       # Protocole, découverte, invariants
 │   │   ├── gablue_share/                   # GUI PySide6 (découverte, navigation, transferts)
 │   │   └── daemon/                         # Démon Rust `gablue-shared` (src/, tests/)
+│   ├── gshine/                             # Gshine : streaming de jeux local dans le navigateur
+│   │   ├── AGENTS.md                       # Contrat : pipeline, WS+WebCodecs, intégration image
+│   │   ├── src/                            # Serveur Rust, helper GStreamer embarqué
+│   │   ├── web/                            # Client WebSocket + WebCodecs + manette tactile
+│   │   ├── assets/                         # Icône ruby du tray (embarquée)
+│   │   └── tests/                          # Harnais d'intégration/headless
 │   ├── gwine-launcher/                     # Sources du lanceur gwine (Bash modulaire)
 │   │   ├── AGENTS.md                        # Contrat du lanceur (CLI, structure, build)
 │   │   ├── gwine                           # Script point d'entrée
@@ -284,6 +291,7 @@ retroplayer en cours).
 - **Terra** : https://github.com/terrapkg
 - **Documentation uBlue** : https://docs.universal-blue.org/
 - **RetroPlayer** : `src/retroplayer/` (dépôt standalone supprimé le 20/11/2026)
+- **Gshine** : `src/gshine/` (migré depuis `~/Projets/gshine` le 24/12/2026)
 
 ## Architecture documentaire (AGENTS.md)
 
@@ -315,6 +323,7 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | Firmware DualSense / Edge (`gablue-dualsense`) | `src/gablue-dualsense/AGENTS.md` | modifier `dualsense-ctl.c`, le script `/usr/bin/gablue-dualsense` ou la détection de famille |
 | lgplaunch (modules Bash `lib/`) | `src/lgplaunch/AGENTS.md` | modifier `src/lgplaunch/` |
 | RetroPlayer (GUI Rust, boucle, cache, icône, `.desktop`) | `src/retroplayer/AGENTS.md` | modifier `src/retroplayer/` ou son installation |
+| Gshine (streaming de jeux local, capture PipeWire/H.264, tunnel, `.desktop`) | `src/gshine/AGENTS.md` | modifier `src/gshine/` ou son intégration image |
 | Manette : overlay, déclencheur, gate BPF, options | `src/gablue-pad/AGENTS.md` | modifier `src/gablue-pad/`, un geste, une unité ou un réglage du pad |
 | Enregistreur / replay écran (KMS + VAAPI, socket d'état) | `src/gablue-rec/AGENTS.md` | modifier `src/gablue-rec/`, brancher capture/replay dans l'overlay ou toucher aux privilèges DRM |
 

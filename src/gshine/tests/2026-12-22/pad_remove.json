@@ -1,0 +1,66 @@
+{
+  "ok": true,
+  "errors": [],
+  "page_errors": [],
+  "initial_roster": [
+    {
+      "slot": 1,
+      "station_id": "cli-4d968af9728c",
+      "pc_name": "Gen1",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    },
+    {
+      "slot": 2,
+      "station_id": "cli-ccab12b0bc46",
+      "pc_name": "Gigafed",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    }
+  ],
+  "after_remove_roster": [
+    {
+      "slot": 2,
+      "station_id": "cli-ccab12b0bc46",
+      "pc_name": "Gigafed",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    }
+  ],
+  "after_readd_roster": [
+    {
+      "slot": 1,
+      "station_id": "cli-4d968af9728c",
+      "pc_name": "Gen1",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    },
+    {
+      "slot": 2,
+      "station_id": "cli-ccab12b0bc46",
+      "pc_name": "Gigafed",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    }
+  ],
+  "after_new_station_roster": [
+    {
+      "slot": 1,
+      "station_id": "cli-cd8fa5677b5d",
+      "pc_name": "Pote",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    },
+    {
+      "slot": 2,
+      "station_id": "cli-ccab12b0bc46",
+      "pc_name": "Gigafed",
+      "key": "wireless-controller-18m5edu#1",
+      "name": "Wireless Controller"
+    }
+  ],
+  "shots": {
+    "removed": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk33-removed.png",
+    "newStation": "/var/home/gab/Projets/gshine/tests/2026-12-22/tk33-new-station.png"
+  }
+}

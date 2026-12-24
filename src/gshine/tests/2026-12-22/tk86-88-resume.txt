@@ -1,0 +1,11 @@
+TK-86 — Alignement titres Réglages/Manettes : wrappers .submenuClosed
+(supprime le gap fantôme), corps panneau pleine largeur/fond var(--panel),
+.panelHeadRow bordure var(--border) pleine largeur ; titres x=12/y=288
+comme Chat/Liste des jeux. tests/menu_submenus_headless.py rc=0.
+TK-87 — Auth auto sur lien tunnel (#token=) + sessions persistantes
+(auth-sessions.json, auth-link-token 0600, X-Token). test_auth/test_tunnel
+verts, ./check.sh OK ; vérifié en headless : /?transport=ws#token=… ouvre
+l'app sans formulaire mot de passe.
+TK-88 — Profil appareil serveur (client-profiles.json, /api/client-profile)
+restaure pseudo + station sur nouvelle origine. pseudo_prompt_headless.py
+rc=0 (nouveau contexte : Jean Pierre et station restaurés).

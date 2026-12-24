@@ -1,0 +1,13 @@
+TK-71 — Chat comme sous-menu du menu de gauche
+Date : 22/12/2026
+web/index.html : #chatBtn (💬 Chat + badge) dans #submenuTabs avec .submenuBtn ;
+plus de bouton icône chat dans headerPrimary ; grille desktop 2 colonnes,
+#chatPanel en colonne 1 ligne 2 comme #gamesPanel ; plein écran : chat suit
+le menu escamotable à gauche (fsMenuIn/fsMenuOut), règles fsChatIn/Out retirées.
+web/app.js : closeOtherSubmenus ferme le chat, setChatOpen ferme les autres
+sous-menus, normalisation au démarrage, __gshineMenuState().chatOpen.
+Preuve tests/ui_headless.py rc=0 : chat sous-menu gauche (vidéo stable, liste
+jeux refermée), rechargement persistant, plein écran chat visible/masqué avec
+le menu ; non-régression mobile_tools, chat_emoji, chat_toast, pseudo,
+menu_submenus, visual_theme, online_quality rc=0. ./check.sh : Ran 178 tests
+— OK / check: OK. JSON tk71-chat-menu.json.

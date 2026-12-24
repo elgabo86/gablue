@@ -1,0 +1,37 @@
+TK-46 — Réglages : séparer les options immédiates / à relancer, MangoHud dans le lot
+Date : 22/12/2026
+
+Implémentation :
+- web/index.html : deux blocs .settings sans libellé technique visible (retour
+  user « à chaud et à relancer c'est moche / pas utile ») :
+  * data-settings-group="live" aria-label="Réglage immédiat" : Qualité +
+    #qualityEffective ;
+  * data-settings-group="restart" aria-label="Réglage après relance" : FPS,
+    Résolution, case #mangoHudToggle, #pendingSettings, #applyRestartBtn,
+    bordure/fond ambrés + liseré (style distinct du bloc Qualité).
+- web/app.js : listener change #mangoHudToggle → sendSettingsPatch({mangohud})
+  (avant, la case n'envoyait rien pendant le jeu) ; pendingSummary(settings,
+  active) n'affiche que les champs différents (dont « MangoHud activé ») ;
+  setPendingSettings reçoit active_settings ; toast/statut d'attente utilisent
+  la même liste. Serveur déjà câblé : mangohud pendant un jeu → pending_settings
+  (active_settings inchangé, /api/status pending_restart=true) jusqu'à
+  {t:"restart"} ; qualité seule toujours à chaud ; sans jeu modifie les défauts.
+- Docs AGENTS.md/README.md ; tests/test_live_settings.py assertions groupes +
+  listener ; tests/live_settings_headless.* étendu (MangoHud en attente puis
+  Relancer, 4 lancements ; non relancé pendant un jeu utilisateur actif).
+
+Preuve headless sans jeu tests/settings_groups_headless.py rc=0 (desktop
+1280x800 + mobile 390x844) :
+- groupes distincts, aria-label « Réglage immédiat » / « Réglage après
+  relance », aucun texte « À chaud »/« À relancer » visible ;
+- live = Qualité seule (qualitySelect) ; restart = FPS + Résolution + MangoHud
+  + pendingSettings + Relancer sans Qualité ;
+- styles distincts : live bordure rgb(27,36,52) fond rgba(11,14,20,.55) ;
+  restart bordure rgba(224,185,107,.38) fond rgba(224,185,107,.07) ;
+- clic MangoHud → WS {t:"settings",mangohud:true}, /api/status.settings.
+  mangohud=true, pending_restart=false sans jeu, aucun jeu lancé ;
+- mobile : les deux groupes visibles dans le tiroir (largeur 366) ;
+- 0 pageerror ; captures tk46-settings-groups.png et
+  tk46-settings-groups-mobile.png ; JSON tk46-settings-groups.json.
+
+./check.sh : `Ran 178 tests` — OK / check: OK.

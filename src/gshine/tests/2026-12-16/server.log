@@ -1,0 +1,29 @@
+[23:17:13] PAD: manette virtuelle Xbox 360 créée (/dev/input/event16)
+[23:17:13] AUDIO: sink nul 'lgpweb-31047' créé (module 536870916)
+[23:17:13] GAME: lancement gamescope headless : gamescope --backend headless -W 960 -H 540 -w 960 -h 540 -r 30 -o 30 -- sh -c '/usr/bin/python3 /home/gab/Projets/lgp-webstream/tests/fake_game.py'
+[23:17:13] GAME: gamescope headless prêt : node PipeWire=132, Xwayland=:2 (log /home/gab/.cache/opencode/lgp-webstream/run-31047/gamescope.log)
+[23:17:13] VIDEO: capture PipeWire node 132 → 960x540@30 RGB
+[23:17:13] AUDIO: capture du moniteur PulseAudio lgpweb-31047.monitor (48000 Hz stéréo)
+[23:17:13] WEB: interface prête : http://127.0.0.1:8099/ (ws /ws)
+[23:17:13] VIDEO: image 1 capturée (1555200 octets, luminance moyenne ~0.0)
+[23:17:13] VIDEO: image 2 capturée (1555200 octets, luminance moyenne ~27.5)
+[23:17:16] WS: navigateur connecté (('127.0.0.1', 39040))
+[23:17:16] WEBRTC: offre envoyée au navigateur (12 candidat(s) ICE locaux)
+[23:17:17] WEBRTC: réponse du navigateur acceptée (2 candidat(s) ICE dans la SDP)
+[23:17:17] WEBRTC: état ICE: completed
+[23:17:17] WEBRTC: état connexion: connecting
+[23:17:17] WEBRTC: état connexion: connected
+/home/gab/Projets/lgp-webstream/.venv/lib64/python3.15/site-packages/aiortc/codecs/vpx.py:230: UnusedOptionWarning: The libvpx encoder did not use these options: {'partitions': '0'}
+  for package in self.codec.encode(frame):
+[23:17:18] AUDIO: premier son capturé sur le moniteur du sink
+[23:17:20] WEBRTC: état ICE: closed
+[23:17:20] WEBRTC: état connexion: closed
+[23:17:20] WS: navigateur déconnecté
+[23:17:20] CLEANUP: arrêt en cours…
+[23:17:20] CLEANUP: serveur web arrêté
+[23:17:20] GST: pipelines de capture arrêtés
+[23:17:20] GAME: arrêt du groupe gamescope (pids [31091, 31111, 31113])
+[23:17:20] GAME: processus gamescope/jeu arrêtés, aucun PID restant
+[23:17:20] CLEANUP: sink nul déchargé (module 536870916)
+[23:17:20] CLEANUP: manette virtuelle fermée
+[23:17:20] CLEANUP: terminé

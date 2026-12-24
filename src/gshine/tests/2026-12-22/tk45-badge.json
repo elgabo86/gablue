@@ -1,0 +1,1376 @@
+{
+  "failures": [],
+  "pageErrors": [],
+  "shots": {
+    "padHidden": "/var/home/gab/Projets/gshine/tests/2026-12-22/mobile-pad-hidden.png",
+    "landscape": "/var/home/gab/Projets/gshine/tests/2026-12-22/mobile-rotate-landscape.png",
+    "fullscreen": "/var/home/gab/Projets/gshine/tests/2026-12-22/mobile-fullscreen.png"
+  },
+  "steps": {
+    "initial": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [],
+      "orientationUnlocks": 0,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": null,
+        "rosterActive": false,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": null,
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "padHidden": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [],
+      "orientationUnlocks": 0,
+      "touch": {
+        "visible": false,
+        "elementHidden": true,
+        "manual": "off",
+        "rosterActive": false,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : masquée",
+        "touchBtnExpanded": "false",
+        "floatBtnExpanded": "false",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": null,
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": false,
+        "touchPadElementHidden": true,
+        "touchPadFloatExpanded": "false",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "padShown": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [],
+      "orientationUnlocks": 0,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": null,
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "orientationRequested": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [
+        "landscape"
+      ],
+      "orientationUnlocks": 0,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": "landscape",
+        "orientationLocked": true,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": true,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": true
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "landscape": {
+      "vw": 844,
+      "vh": 390,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 844,
+        "h": 44,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 44,
+        "w": 844,
+        "h": 346,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 44,
+        "w": 844,
+        "h": 346,
+        "visible": true
+      },
+      "tools": {
+        "x": 751,
+        "y": 50,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 751,
+        "y": 50,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 798,
+        "y": 50,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [
+        "landscape"
+      ],
+      "orientationUnlocks": 1,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": false,
+        "orientationTarget": "landscape",
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en portrait",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "portraitBack": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [
+        "landscape",
+        "portrait"
+      ],
+      "orientationUnlocks": 2,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": "portrait",
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "mobileFullscreen": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [
+        "landscape",
+        "portrait"
+      ],
+      "orientationUnlocks": 2,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": "portrait",
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": true,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": true
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    },
+    "fullscreenExit": {
+      "vw": 390,
+      "vh": 844,
+      "overflowX": false,
+      "overflowY": false,
+      "header": {
+        "x": 0,
+        "y": 0,
+        "w": 390,
+        "h": 52,
+        "visible": true
+      },
+      "main": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "touchPad": {
+        "x": 0,
+        "y": 52,
+        "w": 390,
+        "h": 792,
+        "visible": true
+      },
+      "tools": {
+        "x": 297,
+        "y": 58,
+        "w": 87,
+        "h": 40,
+        "visible": true
+      },
+      "rotateBtn": {
+        "x": 297,
+        "y": 58,
+        "w": 41,
+        "h": 40,
+        "visible": true
+      },
+      "touchPadFloatBtn": {
+        "x": 344,
+        "y": 58,
+        "w": 40,
+        "h": 40,
+        "visible": true
+      },
+      "canvas": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0,
+        "visible": false
+      },
+      "controlsAllInViewport": true,
+      "orientationLog": [
+        "landscape",
+        "portrait"
+      ],
+      "orientationUnlocks": 3,
+      "touch": {
+        "visible": true,
+        "elementHidden": false,
+        "manual": "on",
+        "rosterActive": true,
+        "removed": false,
+        "slot": 1,
+        "physical": 0,
+        "pointerCount": 0,
+        "axes": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "buttons": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "triggers": [
+          0,
+          0
+        ],
+        "indicatorHidden": false,
+        "indicatorText": "manette : aucune · tactile : active (Joueur 1)",
+        "touchBtnExpanded": "true",
+        "floatBtnExpanded": "true",
+        "indicatorBtnExpanded": "true"
+      },
+      "ui": {
+        "mobileLayout": true,
+        "portrait": true,
+        "orientationTarget": "portrait",
+        "orientationLocked": false,
+        "orientationError": null,
+        "touchPadVisible": true,
+        "touchPadElementHidden": false,
+        "touchPadFloatExpanded": "true",
+        "rotateLabel": "Passer en paysage",
+        "toolsDisplay": "flex",
+        "fullscreenMode": false,
+        "hideUi": false
+      },
+      "panels": {
+        "gamesOpen": false,
+        "chatOpen": false,
+        "gamesBtnExpanded": "false",
+        "chatBtnExpanded": "false",
+        "headerSheetOpen": false,
+        "headerSheetBtnExpanded": "false",
+        "mobileLayout": true,
+        "fullscreenMode": false
+      },
+      "transport": {
+        "mode": "webrtc",
+        "serverDefault": "webrtc",
+        "requested": "ws",
+        "webCodecs": true,
+        "videoCodec": null,
+        "width": 0,
+        "height": 0,
+        "frames": 0,
+        "audioFrames": 0,
+        "videoBytes": 0,
+        "audioBytes": 0,
+        "inits": 0,
+        "keyRequests": 0,
+        "errors": [],
+        "fallback": false,
+        "jitterMs": 0,
+        "rttMs": null,
+        "decoderQueue": null,
+        "queueMax": 0,
+        "queuePeak": 0,
+        "resyncs": 0,
+        "skippedFrames": 0,
+        "awaitKeyframe": false,
+        "audioCtxState": null,
+        "audioResyncs": 0,
+        "audioDropped": 0,
+        "audioAheadS": 0,
+        "audioMaxAheadS": 0,
+        "audioBaseLatency": null,
+        "audioOutputLatency": null,
+        "audioDecoderQueue": null,
+        "badge": {
+          "hidden": true,
+          "text": ""
+        }
+      },
+      "badge": {
+        "hidden": true,
+        "text": "",
+        "display": "none",
+        "visible": false
+      }
+    }
+  }
+}

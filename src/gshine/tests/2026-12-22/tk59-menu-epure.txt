@@ -1,0 +1,9 @@
+TK-59 — Retirer bouton Déconnexion et ligne de statut texte du menu
+Date : 22/12/2026
+web/index.html : suppression de #logoutBtn ; #status masqué en permanence
+(display:none !important) tout en gardant le texte pour hooks/tests.
+web/app.js : suppression des références logoutBtn/data.auth.
+test_auth.py adapté (logoutBtn absent HTML/JS, route serveur /logout gardée).
+Preuves : tests/ui_headless.py rc=0 (logout=False, statusVisible=False, menu/
+plein écran verts), tests/mobile_tools_headless.py rc=0. ./check.sh : Ran 178
+tests — OK / check: OK. Captures tk13-ui-open.png, JSON tk59-ui.json.
