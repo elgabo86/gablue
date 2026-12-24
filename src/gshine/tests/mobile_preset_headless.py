@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Preuve headless TK-35 : profil mobile prudent (720p30 Moyenne)."""
+"""Preuve headless TK-35 : profil mobile prudent (flux Auto, plus de 720p forcé)."""
 
 from __future__ import annotations
 

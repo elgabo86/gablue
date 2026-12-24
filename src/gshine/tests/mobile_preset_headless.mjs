@@ -1,6 +1,6 @@
-// Preuve headless TK-35/TK-39 : profil mobile prudent (720p60 Moyenne) appliqué
-// localement quand le serveur est sur ses défauts 1080p60 Auto ; le desktop
-// garde les défauts serveur.
+// Preuve headless TK-35/TK-39 : profil mobile prudent sans plafond de flux
+// (stream_size Auto ; l'ancien plafond 720p forcé causait des artefacts Android) ;
+// le desktop garde les défauts serveur.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -88,14 +88,14 @@ try {
     'mobile ne touche plus aux réglages partagés (jeu 1080p60 Auto) : ' + JSON.stringify(m.settings)
   );
   check(
-    m.profile.streamSize === '1280x720' &&
-      m.stream.size === '1280x720' &&
-      m.stream.selectValue === '1280x720' &&
-      m.selects.streamSize === '1280x720',
-    'mobile plafonne seulement son flux à 720p : ' + JSON.stringify(m.stream)
+    m.profile.streamSize === 'auto' &&
+      m.stream.size === 'auto' &&
+      m.stream.selectValue === 'auto' &&
+      m.selects.streamSize === 'auto',
+    'mobile garde son flux Auto (plus de plafond 720p forcé) : ' + JSON.stringify(m.stream)
   );
   check(
-    m.stream.fps === 'auto' && m.selects.streamFps === 'auto',
+    m.stream.fps === 'auto' && m.stream.fpsSelectValue === 'auto',
     'mobile garde les FPS flux Auto : ' + JSON.stringify(m.stream)
   );
   const d = out.desktop;

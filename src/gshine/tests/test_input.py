@@ -199,7 +199,14 @@ class TestFrontClavierSouris(unittest.TestCase):
             "__lgpWebstreamInputState",
         ):
             self.assertIn(needle, js)
-        for needle in ("requestPointerLock", "pointerlockchange", "pointerLockActive", "movementX"):
+        for needle in (
+            "requestPointerLock",
+            "pointerlockchange",
+            "pointerLockActive",
+            "movementX",
+            "pointerLockMovementIsSpike",
+            "pointerLockSpikesDropped",
+        ):
             self.assertIn(needle, js)
 
 

@@ -202,6 +202,12 @@ pub struct XTestInput {
     // des requêtes X synchrones (QueryTree/GetWindowAttributes/Translate),
     // coûteuses à chaque mouvement souris ; la fenêtre change rarement.
     window_cache: Mutex<Option<((i32, i32, i32, i32), std::time::Instant)>>,
+    // Dernière position absolue visée (rect de fenêtre utilisé + cible écran) :
+    // les mouvements suivants sont envoyés en XTest relatif (même delta) pour
+    // que les jeux qui lisent XI_RawMotion (souris capturée en mode relatif)
+    // voient aussi le mouvement en mode souris non réel ; XWarpPointer reste
+    // utilisé au premier mouvement et quand la fenêtre/le mappage change.
+    last_abs: Mutex<Option<(Option<(i32, i32, i32, i32)>, i32, i32)>>,
     closed: AtomicBool,
     x_dead: AtomicBool,
     #[cfg(test)]
@@ -363,6 +369,7 @@ impl XTestInput {
             keys: Mutex::new(HashSet::new()),
             buttons: Mutex::new(HashSet::new()),
             window_cache: Mutex::new(None),
+            last_abs: Mutex::new(None),
             closed: AtomicBool::new(false),
             x_dead: AtomicBool::new(false),
             #[cfg(test)]
@@ -383,6 +390,7 @@ impl XTestInput {
             keys: Mutex::new(HashSet::new()),
             buttons: Mutex::new(HashSet::new()),
             window_cache: Mutex::new(None),
+            last_abs: Mutex::new(None),
             closed: AtomicBool::new(false),
             x_dead: AtomicBool::new(false),
             test_calls: Mutex::new(Vec::new()),
@@ -589,6 +597,10 @@ impl XTestInput {
                     if self.closed.load(Ordering::SeqCst) {
                         return false;
                     }
+                    // Le pointeur quitte la position suivie par `last_abs` :
+                    // le prochain mouvement absolu doit re-warper au lieu de
+                    // calculer un delta depuis une position périmée.
+                    *self.last_abs.lock().unwrap() = None;
                     self.relative_motion(dx, dy);
                     self.flush();
                     return true;
@@ -603,7 +615,8 @@ impl XTestInput {
                     if self.closed.load(Ordering::SeqCst) {
                         return false;
                     }
-                    let (px, py) = match self.active_window_rect() {
+                    let rect = self.active_window_rect();
+                    let (px, py) = match rect {
                         Some((wx, wy, ww, wh)) => map_output_to_window(
                             nx, ny, self.width as u32, self.height as u32, wx, wy, ww, wh,
                         ),
@@ -612,6 +625,25 @@ impl XTestInput {
                             (ny * (self.height - 1) as f64).round() as i32,
                         ),
                     };
+                    let mut last = self.last_abs.lock().unwrap();
+                    if let Some((prev_rect, lx, ly)) = *last {
+                        if prev_rect == rect {
+                            let dx = px - lx;
+                            let dy = py - ly;
+                            *last = Some((rect, px, py));
+                            drop(last);
+                            if dx != 0 || dy != 0 {
+                                // Mouvement relatif : le pointeur X avance du même
+                                // delta et les consommateurs XI_RawMotion (SDL
+                                // relatif, Wine) reçoivent aussi le mouvement.
+                                self.relative_motion(dx, dy);
+                                self.flush();
+                            }
+                            return true;
+                        }
+                    }
+                    *last = Some((rect, px, py));
+                    drop(last);
                     self.warp_pointer(px, py);
                     self.flush();
                     return true;
@@ -802,10 +834,18 @@ mod tests {
         let inp = XTestInput::new_test(960, 540);
         assert!(inp.apply_mouse(&json!({"t": "mouse", "kind": "move", "abs": [0.25, 0.75]})));
         assert_eq!(inp.take_calls(), vec![TestCall::Warp(240, 404), TestCall::Flush]);
+        // Mouvement absolu suivant : delta relatif (les jeux en souris relative
+        // reçoivent le mouvement, le pointeur X arrive au même endroit).
         assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [-1, 2]})));
-        assert_eq!(inp.take_calls(), vec![TestCall::Warp(0, 539), TestCall::Flush]);
+        assert_eq!(inp.take_calls(), vec![TestCall::Rel(-240, 135), TestCall::Flush]);
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
+        assert_eq!(inp.take_calls(), vec![TestCall::Rel(480, -269), TestCall::Flush]);
         assert!(inp.apply_mouse(&json!({"kind": "move", "rel": [10, -5]})));
         assert_eq!(inp.take_calls(), vec![TestCall::Rel(10, -5), TestCall::Flush]);
+        // Après un mouvement relatif, l'absolu suivant re-warpe (le pointeur
+        // n'est plus à la position suivie par last_abs).
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
+        assert_eq!(inp.take_calls(), vec![TestCall::Warp(480, 270), TestCall::Flush]);
         assert!(inp.apply_mouse(&json!({"kind": "button", "button": 2, "down": true})));
         assert!(inp.apply_mouse(&json!({"kind": "button", "button": 2, "down": true})));
         assert_eq!(inp.take_calls(), vec![TestCall::Button(3, true), TestCall::Flush]);
@@ -833,6 +873,9 @@ mod tests {
         inp.set_test_window(Some((257, 81, 575, 488)));
         assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
         assert_eq!(inp.take_calls(), vec![TestCall::Warp(544, 325), TestCall::Flush]);
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.6, 0.5]})));
+        let calls = inp.take_calls();
+        assert!(matches!(calls.as_slice(), [TestCall::Rel(_, 0), TestCall::Flush]));
         inp.set_test_window(Some((475, 289, 330, 141)));
         assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
         assert_eq!(inp.take_calls(), vec![TestCall::Warp(640, 359), TestCall::Flush]);

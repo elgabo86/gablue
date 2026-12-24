@@ -1617,24 +1617,26 @@
       header {
         position: relative;
         display: grid;
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: auto minmax(0, 1fr);
         grid-template-areas:
-          "primary"
-          "tools";
+          "brand primary"
+          "tools tools";
         grid-template-rows: 42px 40px;
         justify-items: center;
         align-items: center;
+        column-gap: 4px;
         row-gap: 2px;
         height: var(--mobile-header-h);
         padding: env(safe-area-inset-top, 0px) max(6px, env(safe-area-inset-right, 0px)) 0 max(6px, env(safe-area-inset-left, 0px));
       }
       .brandRow {
-        position: absolute;
-        left: max(6px, env(safe-area-inset-left, 0px));
-        top: env(safe-area-inset-top, 0px);
+        grid-area: brand;
+        justify-self: start;
+        position: static;
         height: 42px;
         min-width: 0;
         gap: 2px;
+        flex-wrap: nowrap;
         pointer-events: none;
       }
       .headerGroup.headerPrimary {
@@ -2062,6 +2064,11 @@
     body.fs-mode.fs-reveal-menu main,
     body.fs-mode.fs-reveal-closing main { position: fixed; inset: 0; z-index: 40; }
     body.fs-mode:not(.fs-hide-ui) header { display: flex; }
+    /* Plein écran mobile (pas de fs-hide-ui) : garder la grille à deux rangées
+       du portrait au lieu d'écraser l'en-tête en flex. */
+    @media (max-width: 720px) and (orientation: portrait) {
+      body.fs-mode:not(.fs-hide-ui) header { display: grid; }
+    }
     @keyframes fsMenuIn {
       from { opacity: 0; transform: translateX(-100%); }
       to { opacity: 1; transform: translateX(0); }

@@ -257,10 +257,18 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `tests/mobile_ui_headless.py` (mobile : plein écran garde manette + outils).
 - **En-tête mobile complet, options directes et masquage auto (23/12/2026)** :
   en portrait mobile l'en-tête fait **deux rangées centrées** (88 px +
-  safe-area) : ▶ ■ ⛶ 🔊 ⚙ sur la première (le petit indicateur qualité/
-  connectés reste en absolu à gauche, masqué sous 340 px), puis jeux (☰),
-  manette tactile (🎮), chat (💬, badge `#mobileChatBadge`), clavier (⌨) et
-  rotation (⟳) sur la seconde (`#mobileHeaderTools`). `#touchPadFloatBtn` est
+  safe-area) : sur la première, `.brandRow` (logo, qualité, compteurs
+  connectés/manettes) dans sa propre colonne de grille à gauche et ▶ ■ ⛶ 🔊 ⚙
+  (`#headerPrimary`) à droite ; sur la seconde, jeux (☰), manette tactile
+  (🎮), chat (💬, badge `#mobileChatBadge`), clavier (⌨) et rotation (⟳)
+  (`#mobileHeaderTools`). Correction 24/12/2026 : `.brandRow` n'est plus en
+  position absolue (les compteurs qualité/connectés/manettes chevauchaient les
+  boutons sur Android portrait) ; la grille `"brand primary" / "tools tools"`
+  est réappliquée en plein écran mobile par
+  `body.fs-mode:not(.fs-hide-ui) header { display: grid; }` (la règle
+  `display: flex` du plein écran écrasait la grille portrait). Sous 380 px la
+  qualité et le titre sont masqués pour garder les deux compteurs lisibles
+  (vérifié 360–430 px, plein écran inclus, aucun chevauchement). `#touchPadFloatBtn` est
   dans cet en-tête (plus d'outil flottant sur la vidéo, `#mobileGameTools`
   supprimé). `#mobileGameBtn` bascule la liste des jeux : si `#gamesPanel`
   est déjà ouvert, un second clic le referme. `#fsBtn` est **de nouveau
@@ -394,9 +402,28 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   mouvement de manette physique (axes > 0.12 / bouton) ou tactile
   (`touchPadActive()`) ; côté serveur `XTestInput::flush()` utilise **XFlush**
   (asynchrone) et non plus `XSync` (aller-retour bloquant par événement qui
-  créait un backlog en capture souris haute fréquence) ; hooks `__gshineInputState()` enrichi
-  (`pointerLock`, `pointerLockElement`, `pointerLockError`, `button`),
-  `__gshineTogglePointerLock`, `__gshineReleasePointerLock`.
+  créait un backlog en capture souris haute fréquence) ; filtre anti-sauts
+  (24/12/2026) : sous Pointer Lock, le clic sur un bouton supplémentaire (clic
+  droit maintenu en visée puis clic gauche, ex. GoldenEye Project Midas) peut
+  délivrer un pointermove/pointerrawupdate avec un movementX/Y aberrant qui
+  envoyait le curseur de visée du jeu en haut à gauche ;
+  `pointerLockMovementIsSpike` ignore le mouvement des événements qui changent
+  `ev.buttons` (état suivi `pointerLockButtons`) et les sauts invraisemblables
+  (> max(200 px, 1/4 de la fenêtre)), consomme l'événement pour ne pas laisser
+  le mousemove apparié le renvoyer, et expose le compteur
+  `pointerLockSpikesDropped` dans `__gshineInputState()`. Mode souris non
+  réel et jeux en souris relative (24/12/2026) : `XWarpPointer` seul ne produit
+  que des MotionNotify classiques, sans XI_RawMotion ; les jeux qui capturent
+  la souris en relatif (SDLCapturé/XInput2, Wine ; ex. visée caméra au clic
+  droit maintenu) ne recevaient donc aucun mouvement hors Pointer Lock.
+  `XTestInput::apply_mouse` (abs) garde un `last_abs` (rect fenêtre + cible) :
+  premier mouvement ou changement de rect → `XWarpPointer`, mouvements
+  suivants → `XTestFakeRelativeMotionEvent` du delta (le pointeur X arrive à
+  la même position et XI_RawMotion reçoit le delta). hooks
+  `__gshineInputState()` enrichi
+  (`pointerLock`, `pointerLockElement`, `pointerLockError`,
+  `pointerLockSpikesDropped`, `button`), `__gshineTogglePointerLock`,
+  `__gshineReleasePointerLock`.
 - **Manette tactile masquée par défaut sur PC (TK-84)** : `touchPadAutoVisible()`
   exige `isMobileLayout() || isMobileDevice()` en plus de l'absence de manette
   physique ; sur PC la manette tactile n'est plus affichée automatiquement et
@@ -986,9 +1013,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   fixe : l'utilisateur garde son cran, seule la file est bornée. Profil
   mobile : `isMobileDevice()` (UA Android/iOS/mobile, `userAgentData.mobile`
   ou pointeur grossier + largeur ≤ 950) ; `maybeApplyMobilePreset` ne touche
-  plus aux réglages partagés (jeu/qualité) et plafonne seulement le flux de
-  ce spectateur à 720p (`stream_size`, 60 fps conservé — TK-39) sauf choix
-  local explicite. Hooks `__gshineTransport()` enrichis (`queuePeak`,
+  plus aux réglages partagés (jeu/qualité). Le plafond de flux mobile forcé
+  720p (`stream_size: "1280x720"`) a été retiré le 24/12/2026 (artefacts
+  couleur Android : changements d'échelle/décodeur en auto) : le profil mobile
+  laisse désormais `stream_size: "auto"` (adaptatif par spectateur), sauf choix
+  local explicite `gshine.streamSize`. Hooks `__gshineTransport()` enrichis (`queuePeak`,
   `resyncs`, `skippedFrames`, `awaitKeyframe`), `__gshineClientProfile()`,
   `__gshineStreamSettings()`, `__gshineWsQueueGuard(bool)` (test). H.264
   constrained-baseline reste le défaut (encodage VAAPI matériel) ; VP8
@@ -1003,7 +1032,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   1280x720@60 Haute fixe et 640x360@30 Auto restent couverts par le harnais
   (qualité fixe = seule la file est bornée, 480p/30 stable).
   `python3 tests/mobile_preset_headless.py` (mobile : jeu 1080p60
-  Auto inchangé + plafond flux 720p, desktop 1080p60 Auto flux Auto).
+  Auto inchangé + flux Auto, desktop 1080p60 Auto flux Auto).
   Non-régression : `adaptive_headless.py`, `ws_transport_headless.py` (H264
   et VP8), `replace_ws_headless.py`, `loading_headless.py`, `./check.sh` vert.
 - **Résolution de flux par spectateur (23/12/2026)** : le sélecteur

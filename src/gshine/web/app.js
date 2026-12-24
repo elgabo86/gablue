@@ -119,11 +119,13 @@
       return false;
     }
   }
-  // Profil mobile : on ne change plus la résolution du jeu (qui reste
-  // partagée, ex. 1080p pour le PC) ; seul le flux de CE spectateur est
-  // plafonné à 720p via le message WS `stream_size`.
+  // Profil mobile : on ne change ni la résolution du jeu (partagée, ex. 1080p
+  // pour le PC) ni de plafond de flux par défaut (Auto) — l'ancien plafond
+  // forcé 1280x720 pour les vieux Android causait des artefacts couleur sur
+  // Android (changement d'échelle encodeur/décodeur). Le choix explicite de
+  // l'utilisateur reste respecté via localStorage `gshine.streamSize`.
   const MOBILE_DEFAULT_SETTINGS = {
-    stream_size: "1280x720",
+    stream_size: "auto",
   };
   const STORAGE_STREAM_SIZE = "gshine.streamSize";
   const STORAGE_STREAM_FPS = "gshine.streamFps";
@@ -800,6 +802,25 @@
   let pointerLockActive = false;
   let lastRawPointerAt = 0;
   let pointerLockError = null;
+  let pointerLockButtons = 0;
+  let pointerLockSpikesDropped = 0;
+  // Sous Pointer Lock, un clic sur un bouton supplémentaire (clic droit
+  // maintenu + clic gauche) peut produire un pointermove/pointerrawupdate
+  // avec un mouvementX/Y aberrant (coordonnées du curseur ou demi-fenêtre) :
+  // le curseur de visée du jeu saute alors en haut à gauche. On ignore le
+  // mouvement des événements qui changent l'état des boutons et les sauts
+  // invraisemblables.
+  const POINTER_LOCK_SPIKE_MIN_PX = 200;
+  function pointerLockMovementIsSpike(ev, dx, dy) {
+    const buttons = typeof ev.buttons === "number" ? ev.buttons : 0;
+    if (buttons !== pointerLockButtons) {
+      pointerLockButtons = buttons;
+      return true;
+    }
+    const maxX = Math.max(POINTER_LOCK_SPIKE_MIN_PX, (window.innerWidth || 0) / 4);
+    const maxY = Math.max(POINTER_LOCK_SPIKE_MIN_PX, (window.innerHeight || 0) / 4);
+    return Math.abs(dx) > maxX || Math.abs(dy) > maxY;
+  }
   function updateMouseGrabUi() {
     if (!mouseGrabBtnEl) return;
     mouseGrabBtnEl.setAttribute("aria-pressed", pointerLockActive ? "true" : "false");
@@ -871,6 +892,7 @@
     const el = document.pointerLockElement;
     pointerLockActive = !!el && (el === video || el === wsCanvas);
     lastRawPointerAt = 0;
+    pointerLockButtons = 0;
     if (!pointerLockActive) {
       heldButtons.forEach((b) => sendMouseButton(b, false));
       heldButtons = new Set();
@@ -902,6 +924,7 @@
     }
     heldKeys = new Set();
     heldButtons = new Set();
+    pointerLockButtons = 0;
     pendingAbs = null;
     releaseTouchPadPointers(true);
   }
@@ -1037,6 +1060,10 @@
       // movementX/Y = 0 ; ne pas consommer l'événement, laisser mousemove
       // fournir le mouvement relatif (sinon la souris capturée ne bouge plus).
       if (!dx && !dy) return false;
+      if (pointerLockMovementIsSpike(ev, dx, dy)) {
+        pointerLockSpikesDropped += 1;
+        return true;
+      }
       if (inputWsOpen()) {
         ws.send(JSON.stringify({ t: "mouse", kind: "move", rel: [dx, dy] }));
         lastMouseSent = { kind: "move", rel: [dx, dy], ts: Date.now() };
@@ -1598,8 +1625,8 @@
     try {
       if (localStorage.getItem(STORAGE_STREAM_SIZE)) return false;
     } catch (_) {}
-    // Ne touche pas aux réglages partagés (jeu/qualité) : plafonne seulement
-    // le flux de ce spectateur à 720p max.
+    // Ne touche pas aux réglages partagés (jeu/qualité) et n'impose plus de
+    // plafond de flux 720p : laisse le flux Auto (adaptatif par spectateur).
     streamSizeChoice = MOBILE_DEFAULT_SETTINGS.stream_size;
     if (streamSizeSelect) streamSizeSelect.value = streamSizeChoice;
     mobilePresetApplied = true;
@@ -6934,6 +6961,7 @@
     pointerLock: pointerLockActive,
     pointerLockElement: document.pointerLockElement ? (document.pointerLockElement.id || document.pointerLockElement.tagName) : null,
     pointerLockError,
+    pointerLockSpikesDropped,
     button: mouseGrabBtnEl
       ? { disabled: mouseGrabBtnEl.disabled, pressed: mouseGrabBtnEl.getAttribute("aria-pressed"), visible: getComputedStyle(mouseGrabBtnEl).display !== "none" }
       : null,
