@@ -62,7 +62,7 @@ class TestCommandes(unittest.TestCase):
             self.assertFalse(st["running"])
             self.assertIsNone(st["game"])
             self.assertIsNone(st["pid"])
-        for needle in ("let mut game = None;", "let mut cmd = None;", "let mut port: u16 = 8080;"):
+        for needle in ("let mut game = None;", "let mut cmd = None;", "let mut port: u16 = 8090;"):
             self.assertIn(needle, MAIN)
 
     def test_override_commande_test_navigateur(self) -> None:

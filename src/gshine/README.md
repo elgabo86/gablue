@@ -35,7 +35,7 @@ python3 server.py --game "/home/gab/Games/Win/Mon Jeu.wgp" --size 1920x1080 --fp
 python3 server.py --cmd '/usr/bin/python3 tests/fake_game.py' --size 960x540 --fps 60
 ```
 
-Ouvrir `http://127.0.0.1:8080/`, cliquer un jeu dans la liste (ligne surlignée)
+Ouvrir `http://127.0.0.1:8090/`, cliquer un jeu dans la liste (ligne surlignée)
 pour la sélectionner puis utiliser le bouton d'action de la ligne (▶ Lancer ;
 pendant qu'un jeu tourne : ⟳ Remplacer pour un autre jeu — arrête proprement
 l'ancien et lance le nouveau sans couper la session — ou ■ Arrêter sur le jeu
@@ -79,7 +79,7 @@ serveur. `.lgp` est lancé par `lgplaunch`, `.wgp` par `gwine` **sans**
 `--xbox` (Gshine fournit déjà ses manettes virtuelles ; ds2xbox doublerait une
 manette Sony de l'hôte — voir `AGENTS.md` pour la limite `.xbox` /
 `xbox_default=on`). Sur le même réseau (LAN), ajouter
-`--bind 0.0.0.0 --tls` et ouvrir `https://<ip-de-la-machine>:8080/` en
+`--bind 0.0.0.0 --tls` et ouvrir `https://<ip-de-la-machine>:8090/` en
 acceptant le certificat auto-signé (la Gamepad API exige HTTPS ou localhost).
 Le transport est **unique** : WebSocket binaire + WebCodecs (vidéo H.264
 VAAPI et audio Opus, décodés par le navigateur ; la page utilise une seconde
@@ -156,7 +156,7 @@ tunnel.
 
 ```bash
 # Gshine écoute locale, mot de passe conseillé (le tunnel rend le serveur public)
-python3 server.py --bind 127.0.0.1 --port 8080 --password secret
+python3 server.py --bind 127.0.0.1 --port 8090 --password secret
 # logs attendus :
 #   TUNNEL: lien Cloudflare : https://…trycloudflare.com/#token=…
 #   TUNNEL: lien copié dans le presse-papiers (wl-copy)
@@ -173,9 +173,9 @@ et le LAN/Tailscale local restent inchangés.
 `tunnel.sh` reste utilisable à la main (et pour les tunnels nommés) :
 
 ```bash
-./tunnel.sh --port 8080            # quick tunnel
+./tunnel.sh --port 8090            # quick tunnel
 ./tunnel.sh --named gshine         # tunnel nommé (jeton CLOUDFLARE_TUNNEL_TOKEN ou ~/.cloudflared)
-./tunnel.sh --port 8080 --https    # origine locale --tls (certificat auto-signé accepté)
+./tunnel.sh --port 8090 --https    # origine locale --tls (certificat auto-signé accepté)
 ```
 
 Ouvrir l'URL `https://…trycloudflare.com` sur le client distant : le tunnel

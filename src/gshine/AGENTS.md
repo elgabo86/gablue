@@ -46,7 +46,7 @@ gshine --bind 0.0.0.0 --tls
 python3 server.py --game "/chemin/jeu.lgp"          # ou .wgp
 python3 server.py --cmd '/usr/bin/python3 tests/fake_game.py'  # test
 # équivalent direct : binaire Rust dans ~/.cache/opencode/cargo-target/release/gshine
-# client local : http://127.0.0.1:8080/
+# client local : http://127.0.0.1:8090/
 # LAN / distant : --bind 0.0.0.0 --tls   puis accepter le certificat auto-signé
 #   (la Gamepad API exige un contexte sécurisé : HTTPS ou localhost)
 # RÈGLE : toute relance du serveur Gshine de l'utilisateur se fait avec
@@ -54,7 +54,7 @@ python3 server.py --cmd '/usr/bin/python3 tests/fake_game.py'  # test
 #   Tailscale 100.64.0.45 ; WebCodecs/Gamepad exigent un contexte sécurisé).
 ```
 
-Options : `--size 1920x1080`, `--max-size 1920x1080`, `--fps 60`, `--quality auto`, `--port 8080`, `--bind 127.0.0.1`,
+Options : `--size 1920x1080`, `--max-size 1920x1080`, `--fps 60`, `--quality auto`, `--port 8090`, `--bind 127.0.0.1`,
 `--no-audio`, `--tls` (certificat auto-signé dans
 `~/.cache/opencode/gshine/`), `--tls-cert/--tls-key`, `--timeout 30`,
 `--idle-stop 300`, `--no-tunnel`, `--tunnel-bin`, `--password`/`--password-file`

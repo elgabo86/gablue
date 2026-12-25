@@ -4,9 +4,9 @@
 #
 # Côté Gshine, lancer le serveur en transport WS+WebCodecs, écoute locale et
 # mot de passe recommandé (le tunnel rend le serveur public) :
-#   .venv/bin/python server.py --transport ws --bind 127.0.0.1 --port 8080 --password secret
+#   .venv/bin/python server.py --transport ws --bind 127.0.0.1 --port 8090 --password secret
 # Puis dans un autre terminal :
-#   ./tunnel.sh --port 8080
+#   ./tunnel.sh --port 8090
 # L'URL https://…trycloudflare.com est affichée par cloudflared ; l'ouvrir sur
 # le client distant : HTTPS/WSS fournit le contexte sécurisé requis par la
 # Gamepad API, et le média WS+WebCodecs passe dans le WebSocket (pas de TURN).
@@ -17,7 +17,7 @@
 # Binaire personnalisé : --bin /chemin/cloudflared ou CLOUDFLARED_BIN=…
 set -euo pipefail
 
-port="${GSHINE_PORT:-8080}"
+port="${GSHINE_PORT:-8090}"
 bin="${CLOUDFLARED_BIN:-cloudflared}"
 name="${GSHINE_TUNNEL_NAME:-}"
 proto="http"
@@ -25,7 +25,7 @@ proto="http"
 usage() {
   cat <<'EOF'
 Usage : ./tunnel.sh [options]
-  --port N        port local de Gshine (défaut GSHINE_PORT ou 8080)
+  --port N        port local de Gshine (défaut GSHINE_PORT ou 8090)
   --named NAME    tunnel nommé Cloudflare au lieu d'un quick tunnel
   --bin CHEMIN    binaire cloudflared (défaut CLOUDFLARED_BIN ou cloudflared)
   --https         origine locale HTTPS (--tls, certificat auto-signé accepté)

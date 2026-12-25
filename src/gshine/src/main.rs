@@ -84,7 +84,7 @@ fn parse_args_from(argv: Vec<String>) -> Result<server::Args, String> {
     let mut fps: u32 = settings::DEFAULT_FPS;
     let mut quality = settings::DEFAULT_QUALITY.to_string();
     let mut mangohud = false;
-    let mut port: u16 = 8080;
+    let mut port: u16 = 8090;
     let mut bind = "127.0.0.1".to_string();
     let mut timeout: f64 = 30.0;
     let mut idle_stop: Option<f64> = None;
@@ -616,7 +616,7 @@ mod tests {
         let a = parse_args_from(vec![]).unwrap();
         assert!(a.game.is_none());
         assert!(a.cmd.is_none());
-        assert_eq!(a.port, 8080);
+        assert_eq!(a.port, 8090);
         assert_eq!(a.fps, 60);
         assert_eq!(a.size, "1920x1080");
         assert_eq!(a.max_size, "1920x1080");
