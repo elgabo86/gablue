@@ -81,8 +81,11 @@ try {
   const b = out.burst.last;
   const maxStart = Math.max(...out.burst.audio.starts);
   check(b.frames === 40, 'rafale : 40 trames traitées (' + b.frames + ')');
-  check(b.resyncs >= 1, 'rafale : resynchronisation audio déclenchée (' + b.resyncs + ')');
-  check(b.dropped > 0 && out.burst.audio.stops > 0, 'rafale : buffers en retard abandonnés (dropped=' + b.dropped + ', stops=' + out.burst.audio.stops + ')');
+  check(b.resyncs >= 1, 'rafale : dépassement de file détecté (' + b.resyncs + ')');
+  check(
+    b.dropped > 0 && out.burst.audio.stops === 0,
+    'rafale : trames entrantes abandonnées sans couper le son en cours (dropped=' + b.dropped + ', stops=' + out.burst.audio.stops + ')'
+  );
   check(
     b.maxAheadS <= 0.171 && maxStart <= 0.171,
     'rafale : décalage de planification borné (maxAhead=' + b.maxAheadS.toFixed(3) + 's, maxStart=' + maxStart.toFixed(3) + 's)'
@@ -110,6 +113,31 @@ try {
   check(out.realtime.audio.stops === 0, 'temps réel : aucun buffer coupé');
   await rtPage.close();
 
+  // 3) Geste tactile en cours de lecture (Android) : un pointerdown/touchstart
+  // ne doit pas remettre wsAudioNextTime à zéro et chevaucher les buffers
+  // déjà planifiés (causait des grésillements à chaque appui sur la manette).
+  const gestPage = await openFakeClock();
+  out.gesture = await gestPage.evaluate(() => {
+    window.__gshineTestAudioChunk(480, 48000, 2);
+    window.__fakeAC.currentTime = 0.005;
+    window.__gshineTestAudioChunk(480, 48000, 2);
+    window.__fakeAC.currentTime = 0.006;
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+    document.body.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    const last = window.__gshineTestAudioChunk(480, 48000, 2);
+    return { starts: window.__fakeAudio.starts.slice(), audio: window.__fakeAudio, last };
+  });
+  const gstarts = out.gesture.starts;
+  check(
+    gstarts.length === 3 && Math.abs(gstarts[1] - gstarts[0] - 0.01) < 1e-6 && Math.abs(gstarts[2] - gstarts[1] - 0.01) < 1e-6,
+    'geste tactile : planification continue sans chevauchement (' + gstarts.map((v) => v.toFixed(3)).join(', ') + ')'
+  );
+  check(
+    out.gesture.last.resyncs === 0 && out.gesture.last.dropped === 0 && out.gesture.audio.stops === 0,
+    'geste tactile : aucune resynchronisation ni coupure (' + out.gesture.last.resyncs + '/' + out.gesture.last.dropped + ')'
+  );
+  await gestPage.close();
+
   check(pageErrors.length === 0, 'aucune pageerror');
   const summary = {
     ok: failures.length === 0,
@@ -120,6 +148,8 @@ try {
     burst_max_start_s: maxStart,
     burst_stops: out.burst.audio.stops,
     realtime: out.realtime.last,
+    gesture: out.gesture.last,
+    gesture_starts: out.gesture.starts,
     latency_hint: out.latencyHint && out.latencyHint.latencyHint,
   };
   console.log('WS_AUDIO_JSON ' + JSON.stringify(summary));

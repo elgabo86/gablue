@@ -142,8 +142,15 @@
   let ws = null;
   const transportMode = "ws";
   // desynchronized : le canvas n'attend pas la synchro du compositeur pour
-  // présenter la dernière image (latence d'affichage réduite sous Chromium).
-  let wsCtx = wsCanvas ? wsCanvas.getContext("2d", { alpha: false, desynchronized: true }) : null;
+  // présenter la dernière image (latence d'affichage réduite sous Chromium
+  // desktop). Désactivé sur mobile : sur Android (GPU/Exynos) ce chemin de
+  // présentation hors compositeur fait clignoter des pixels multicolores
+  // même sur une image statique (invisible dans screenrecord, donc côté GPU
+  // d'affichage et pas dans le flux décodé).
+  const WS_CANVAS_DESYNC = !(isMobileDevice() || isMobileLayout());
+  let wsCtx = wsCanvas
+    ? wsCanvas.getContext("2d", { alpha: false, desynchronized: WS_CANVAS_DESYNC })
+    : null;
   let replaceSurfaceCleared = false;
   let wsSuppressRender = false;
   let wsVideoDecoder = null;
@@ -1329,15 +1336,52 @@
   // Fermer le tiroir mobile dès qu'on touche ailleurs que dans le tiroir ou
   // son bouton ⚙ (en capture : les contrôles de la manette tactile appellent
   // preventDefault et certains navigateurs Android n'émettent pas toujours
-  // pointerdown sur les zones non interactives).
+  // pointerdown sur les zones non interactives). Un élément voile explicite
+  // (#mobileSheetBackdrop) couvre aussi la zone hors panneau : le tap y est
+  // intercepté et le click suivant avalé pour ne pas actionner un bouton de
+  // la manette qui réapparaît sous le doigt.
+  let mobileSheetDismissClickGuardUntil = 0;
+  window.addEventListener(
+    "click",
+    (ev) => {
+      if (!mobileSheetDismissClickGuardUntil) return;
+      if (performance.now() > mobileSheetDismissClickGuardUntil) {
+        mobileSheetDismissClickGuardUntil = 0;
+        return;
+      }
+      mobileSheetDismissClickGuardUntil = 0;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+    },
+    { capture: true }
+  );
   const closeMobileSheetOnOutsideTouch = (ev) => {
     if (!mobileSheetOpen) return;
     const t = ev.target;
     if (t && t.closest && t.closest("#headerSheet, #mobileMenuBtn")) return;
+    // Hors en-tête (vidéo, manette, voile) : le click synthétique qui suit le
+    // relâchement ne doit pas atteindre le contrôle découvert par la fermeture.
+    const inHeader = !!(t && t.closest && t.closest("header"));
+    if (!inHeader) mobileSheetDismissClickGuardUntil = performance.now() + 450;
     setMobileSheetOpen(false);
   };
   document.addEventListener("pointerdown", closeMobileSheetOnOutsideTouch, { capture: true, passive: true });
   document.addEventListener("touchstart", closeMobileSheetOnOutsideTouch, { capture: true, passive: true });
+  const mobileSheetBackdropEl = document.getElementById("mobileSheetBackdrop");
+  if (mobileSheetBackdropEl) {
+    for (const type of ["pointerdown", "touchstart", "click"]) {
+      mobileSheetBackdropEl.addEventListener(type, (ev) => {
+        if (!mobileSheetOpen) return;
+        if (type === "pointerdown" || type === "touchstart") {
+          ev.preventDefault();
+          mobileSheetDismissClickGuardUntil = performance.now() + 450;
+        }
+        ev.stopPropagation();
+        setMobileSheetOpen(false);
+      });
+    }
+  }
 
   function setGamesOpen(open, persist = true) {
     const desktop = isDesktopSidebarLayout();
@@ -2064,17 +2108,27 @@
     if (audioBtnEl) audioBtnEl.classList.toggle("audioBlocked", blocked);
   }
   function ensureWsAudioUnlocked() {
+    const hadCtx = !!wsAudioCtx;
     if (!wsAudioCtx) wsAudioCtx = createWsAudioContext();
     if (!wsAudioCtx) return;
     if (wsAudioCtx.state !== "running") {
+      // Contexte suspendu/bloqué (politique autoplay) : la file planifiée
+      // avant la pause est obsolète, on repart de la trame courante.
+      wsAudioNextTime = 0;
       try {
         const p = wsAudioCtx.resume();
         if (p && typeof p.then === "function") {
           p.then(() => updateAudioBlockedUi()).catch(() => {});
         }
       } catch (_) {}
+    } else if (!hadCtx) {
+      wsAudioNextTime = 0;
     }
-    wsAudioNextTime = 0;
+    // Surtout ne pas remettre wsAudioNextTime à 0 quand le contexte tourne
+    // déjà : markUserGesture appelle cette fonction à chaque pointerdown /
+    // touchstart (donc à chaque appui sur la manette tactile Android), ce qui
+    // re-planifiait la trame suivante par-dessus les buffers en cours
+    // (~5 ms de chevauchement = grésillements à chaque touche).
     updateAudioBlockedUi();
   }
   function markUserGesture() {
@@ -2578,7 +2632,10 @@
         wsCanvas.height = h;
       }
       if (!wsCtx && wsCanvas) {
-        wsCtx = wsCanvas.getContext("2d", { alpha: false, desynchronized: true });
+        wsCtx = wsCanvas.getContext("2d", {
+          alpha: false,
+          desynchronized: WS_CANVAS_DESYNC,
+        });
       }
       // 3 arguments : le canvas vient d'être dimensionné à la taille de la
       // frame, copie 1:1 sans passer par le chemin de mise à l'échelle.
@@ -2694,14 +2751,16 @@
         wsAudioDropped++;
       } else if (wsAudioCtx.state === "running") {
         const now = wsAudioCtx.currentTime;
-        // File déjà planifiée trop loin : le son a pris du retard sur le
-        // direct. On abandonne les buffers en attente et on repart de la
-        // trame courante (décalage borné à ~150 ms).
+        // File déjà planifiée au-delà de la borne (~150 ms) après une rafale
+        // réseau/serveur : on abandonne la trame entrante (saute un morceau)
+        // sans arrêter les buffers déjà planifiés. L'ancien
+        // stopWsAudioNodes()+reset produisait une vraie coupure de silence à
+        // chaque rafale (constaté Android : 86 resyncs/coupures en ~80 s).
         if (wsAudioNextTime && wsAudioNextTime - now > WS_AUDIO_MAX_AHEAD_S) {
           wsAudioResyncs++;
-          wsAudioDropped += wsAudioNodes.size;
-          stopWsAudioNodes();
-          wsAudioNextTime = 0;
+          wsAudioDropped++;
+          wsAudioAheadS = Math.max(0, wsAudioNextTime - now);
+          return;
         }
         let start = wsAudioNextTime;
         if (!start || start < now + 0.002) start = now + WS_AUDIO_LEAD_S;
@@ -3207,6 +3266,77 @@
     }
   }
 
+  // ----- Maintien de l'écran allumé pendant une partie (Screen Wake Lock) -----
+  let wakeLockSentinel = null;
+  let wakeLockRequesting = false;
+  let wakeLockAcquiredCount = 0;
+  let wakeLockError = null;
+  function wakeLockWanted() {
+    if (typeof navigator === "undefined" || !navigator.wakeLock) return false;
+    if (typeof document !== "undefined" && document.hidden) return false;
+    return (
+      videoState === "playing" ||
+      videoState === "launching" ||
+      videoState === "waiting"
+    );
+  }
+  function releaseWakeLock() {
+    if (!wakeLockSentinel) return;
+    const s = wakeLockSentinel;
+    wakeLockSentinel = null;
+    try {
+      const p = s.release();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) {}
+  }
+  function syncWakeLock() {
+    const wanted = wakeLockWanted();
+    if (!wanted) {
+      releaseWakeLock();
+      return;
+    }
+    if (wakeLockSentinel || wakeLockRequesting) return;
+    wakeLockRequesting = true;
+    let req;
+    try {
+      req = navigator.wakeLock.request("screen");
+    } catch (e) {
+      wakeLockRequesting = false;
+      wakeLockError = String((e && e.message) || e);
+      return;
+    }
+    Promise.resolve(req)
+      .then((sentinel) => {
+        wakeLockRequesting = false;
+        if (!wakeLockWanted()) {
+          try {
+            const p = sentinel.release();
+            if (p && typeof p.catch === "function") p.catch(() => {});
+          } catch (_) {}
+          return;
+        }
+        wakeLockSentinel = sentinel;
+        wakeLockAcquiredCount++;
+        wakeLockError = null;
+        if (sentinel && typeof sentinel.addEventListener === "function") {
+          sentinel.addEventListener("release", () => {
+            if (wakeLockSentinel === sentinel) wakeLockSentinel = null;
+          });
+        }
+      })
+      .catch((e) => {
+        wakeLockRequesting = false;
+        wakeLockError = String((e && e.message) || e);
+      });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      releaseWakeLock();
+    } else {
+      syncWakeLock();
+    }
+  });
+
   // ----- Overlay vidéo : chargement, arrêt immédiat, fin de jeu -----
   function currentVideoFrames() {
     return wsDecodedFrames;
@@ -3214,6 +3344,7 @@
 
   function setVideoUi(state, title, detail) {
     videoState = state;
+    syncWakeLock();
     if (videoOverlayTitleEl) videoOverlayTitleEl.textContent = title || "";
     if (videoOverlayDetailEl) videoOverlayDetailEl.textContent = detail || "";
     if (videoSpinnerEl) videoSpinnerEl.hidden = !(state === "launching" || state === "waiting");
@@ -4468,24 +4599,70 @@
       document.body.classList.add("mobile-header-hidden");
     }, MOBILE_HEADER_IDLE_MS);
   }
+  function hideMobileHeaderNow() {
+    if (!isMobileLayout() || mobileHeaderHidden || !canAutoHideMobileHeader()) return;
+    if (mobileHeaderHideTimer != null) {
+      clearTimeout(mobileHeaderHideTimer);
+      mobileHeaderHideTimer = null;
+    }
+    mobileHeaderHidden = true;
+    document.body.classList.add("mobile-header-hidden");
+  }
   function onMobileHeaderActivity() {
     if (!isMobileLayout() || mobileHeaderHidden) return;
     updateMobileHeaderAutoHide();
   }
+  // Un appui hors de l'en-tête (vidéo, zone noire, manette) referme l'en-tête
+  // immédiatement au relâchement (et non après 6 s, voire jamais tant qu'on
+  // joue puisque chaque touche relançait le minuteur). On attend le relâchement
+  // pour ne pas décaler les contrôles sous le doigt pendant l'appui.
+  function onMobileHeaderPointerUp(ev) {
+    if (!isMobileLayout() || mobileHeaderHidden) return;
+    const now = performance.now();
+    if (now < mobileHeaderRevealClickGuardUntil || now < mobileSheetDismissClickGuardUntil) return;
+    const t = ev && ev.target;
+    if (t && t.closest && (t.closest("header") || t.closest("#mobileHeaderRevealBtn"))) return;
+    hideMobileHeaderNow();
+  }
+  // Après un geste qui réaffiche l'en-tête, le navigateur émet encore un
+  // `click` au relâchement : selon la position, il tombait sur le bouton ■
+  // Arrêter qui vient d'apparaître sous le doigt (au centre en portrait).
+  // On avale ce click unique pour que seul le geste d'affichage agisse.
+  let mobileHeaderRevealClickGuardUntil = 0;
+  function armMobileHeaderClickGuard() {
+    mobileHeaderRevealClickGuardUntil = performance.now() + 450;
+  }
+  window.addEventListener(
+    "click",
+    (ev) => {
+      if (!mobileHeaderRevealClickGuardUntil) return;
+      if (performance.now() > mobileHeaderRevealClickGuardUntil) {
+        mobileHeaderRevealClickGuardUntil = 0;
+        return;
+      }
+      mobileHeaderRevealClickGuardUntil = 0;
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.stopImmediatePropagation();
+    },
+    { capture: true }
+  );
   function onMobileHeaderStripReveal(ev) {
     if (!isMobileLayout() || !mobileHeaderHidden) return;
     if (!ev || ev.clientY > 32) return;
-    // Réaffiche après le relâchement : le pointeur ne peut pas cliquer par
-    // erreur un bouton de l'en-tête qui vient de réapparaître sous le doigt.
+    // Réaffiche et neutralise le click synthétique qui suivrait le relâchement.
+    armMobileHeaderClickGuard();
     showMobileHeader();
   }
   window.addEventListener("pointerdown", onMobileHeaderActivity, { capture: true, passive: true });
   window.addEventListener("pointerup", onMobileHeaderStripReveal, { capture: true, passive: true });
+  window.addEventListener("pointerup", onMobileHeaderPointerUp, { capture: true, passive: true });
   window.addEventListener("keydown", onMobileHeaderActivity, { capture: true });
   if (mobileHeaderRevealBtnEl) {
     mobileHeaderRevealBtnEl.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      armMobileHeaderClickGuard();
       showMobileHeader();
     });
   }
@@ -7161,6 +7338,14 @@
     setVideoUi(state || "idle", title || "", detail || "");
     return videoState;
   };
+  window.__gshineWakeLockState = () => ({
+    supported: !!(typeof navigator !== "undefined" && navigator.wakeLock),
+    wanted: wakeLockWanted(),
+    active: !!wakeLockSentinel,
+    requesting: wakeLockRequesting,
+    acquiredCount: wakeLockAcquiredCount,
+    error: wakeLockError,
+  });
   window.__gshineSendKey = (code, down) => {
     if (inputWsOpen()) {
       ws.send(JSON.stringify({ t: "key", code, down: !!down }));

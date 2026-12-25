@@ -1978,7 +1978,11 @@ async fn audio_session_task(
                             let now = tokio::time::Instant::now();
                             if next_time > now {
                                 tokio::time::sleep(next_time - now).await;
-                            } else if now.duration_since(next_time) > Duration::from_millis(300) {
+                            } else if now.duration_since(next_time) > Duration::from_millis(20) {
+                                // Retard de plus d'une trame : repartir de now
+                                // au lieu de rattraper en rafale (plusieurs
+                                // paquets 10 ms collés remplissaient la file
+                                // WebAudio du client jusqu'à la coupure).
                                 next_time = now;
                             }
                             if ctl.closed.load(Ordering::SeqCst) { return; }
@@ -1990,7 +1994,10 @@ async fn audio_session_task(
                                 ctl.audio_packets.fetch_add(1, Ordering::SeqCst);
                             }
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            next_time = tokio::time::Instant::now();
+                            continue;
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }

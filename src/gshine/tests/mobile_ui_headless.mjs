@@ -96,17 +96,19 @@ async function metrics(page) {
         visible: cs.display !== 'none' && cs.visibility !== 'hidden' && !el.hidden,
       };
     };
-    const controls = Array.from(document.querySelectorAll('#touchPad .tpBtn, #touchPad .tpStick')).map((el) => {
-      const r = el.getBoundingClientRect();
-      return {
-        w: Math.round(r.width * 10) / 10,
-        h: Math.round(r.height * 10) / 10,
-        left: Math.round(r.left),
-        top: Math.round(r.top),
-        right: Math.round(r.right),
-        bottom: Math.round(r.bottom),
-      };
-    });
+    const controls = Array.from(document.querySelectorAll('#touchPad .tpBtn, #touchPad .tpStick'))
+      .filter((el) => getComputedStyle(el).display !== 'none')
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          w: Math.round(r.width * 10) / 10,
+          h: Math.round(r.height * 10) / 10,
+          left: Math.round(r.left),
+          top: Math.round(r.top),
+          right: Math.round(r.right),
+          bottom: Math.round(r.bottom),
+        };
+      });
     const st = window.__gshineState();
     const tr = window.__gshineTransport ? window.__gshineTransport() : null;
     const touch = window.__gshineTouchPadState ? window.__gshineTouchPadState() : null;
@@ -218,6 +220,30 @@ try {
       };
     });
 
+    // En-tête affiché en jeu : un appui hors de l'en-tête (sur la vidéo) le
+    // masque tout de suite, et la vidéo descend juste sous le ⌄ de réouverture.
+    await page.evaluate(() => {
+      window.__gshineSetVideoUi('playing', '', '');
+      if (window.__gshineMobileUiState().headerHidden) {
+        document.getElementById('mobileHeaderRevealBtn').click();
+      }
+    });
+    await sleep(520);
+    out.steps.headerVisible = await metrics(page);
+    await page.evaluate(() => {
+      const c = document.getElementById('wsCanvas').getBoundingClientRect();
+      const x = Math.round(c.left + c.width / 2);
+      const y = Math.round(c.top + c.height / 2);
+      const el = document.elementFromPoint(x, y) || document.getElementById('wsCanvas');
+      const opts = { bubbles: true, cancelable: true, pointerId: 77, pointerType: 'touch', clientX: x, clientY: y };
+      el.dispatchEvent(new PointerEvent('pointerdown', opts));
+      el.dispatchEvent(new PointerEvent('pointerup', opts));
+    });
+    await sleep(120);
+    out.steps.headerHiddenOutsideTap = await metrics(page);
+    await page.click('#mobileHeaderRevealBtn');
+    await sleep(520);
+
     // Tiroir réglages : les options s'affichent directement (pas de sous-menu).
     await page.click('#mobileMenuBtn');
     await sleep(200);
@@ -227,6 +253,19 @@ try {
     await page.keyboard.press('Escape');
     await sleep(150);
     out.steps.settingsClosed = await metrics(page);
+
+    // Appui hors du tiroir (sur le voile, au niveau du bouton A qui se trouve
+    // dessous) : le tiroir disparaît sans actionner la manette tactile.
+    await page.click('#mobileMenuBtn');
+    await sleep(150);
+    const aPoint = await page.evaluate(() => {
+      const r = document.querySelector('#touchPad [data-tp-btn="0"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    await page.touchscreen.tap(aPoint.x, aPoint.y);
+    await sleep(250);
+    out.steps.settingsBackdropDismiss = await metrics(page);
+    out.steps.settingsBackdropPad = await page.evaluate(() => window.__gshineTouchPadState());
 
     // Panneau jeux en surimpression sous l'en-tête, refermable via sa croix.
     await page.click('#mobileGameBtn');

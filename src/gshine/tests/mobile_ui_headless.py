@@ -68,6 +68,7 @@ def main() -> int:
     env["GSHINE_NO_TUNNEL"] = "1"
     env["XDG_CONFIG_HOME"] = str(tmp / "cfg")
     env["XDG_CACHE_HOME"] = str(tmp / "cache")
+    env["GSHINE_WEB_DIR"] = str(ROOT / "web")
     logf = open(server_log, "w", encoding="utf-8")
     proc = subprocess.Popen(
         [
@@ -176,15 +177,45 @@ def main() -> int:
             errors,
         )
 
+        hv = c["steps"].get("headerVisible") or {}
+        hh = c["steps"].get("headerHiddenOutsideTap") or {}
+        hh_ui = hh.get("mobileUi") or {}
+        hh_can = hh.get("canvas") or {}
+        hv_can = hv.get("canvas") or {}
+        check(
+            hv_can.get("y", 0) >= 90,
+            f"portrait : en-tête visible, vidéo sous l'en-tête ({hv_can.get('y')})",
+            errors,
+        )
+        check(
+            (hv.get("mobileUi") or {}).get("headerHidden") is False
+            and hh_ui.get("headerHidden") is True
+            and hh_ui.get("headerRevealVisible") is True
+            and hh_can.get("y", 0) >= 28
+            and hh_can.get("y", 0) <= 40,
+            f"portrait : appui hors de l'en-tête le masque et vidéo juste sous le ⌄ "
+            f"(hidden={hh_ui.get('headerHidden')}, reveal={hh_ui.get('headerRevealVisible')}, canvasY={hh_can.get('y')})",
+            errors,
+        )
+
         so = c["steps"]["settingsOpen"]
         check(so["panels"]["headerSheetOpen"] is True and so["headerSheet"]["visible"], "portrait : tiroir réglages ouvert", errors)
         check(so["fpsSelect"]["visible"] and so["fpsSelect"]["y"] + so["fpsSelect"]["h"] <= so["vh"], "portrait : réglages accessibles dans l'écran", errors)
         check(so["noHorizontalOverflow"], "portrait : tiroir réglages sans débordement", errors)
         sc = c["steps"]["settingsClosed"]
         check(sc["panels"]["headerSheetOpen"] is False and not sc["headerSheet"]["visible"], "portrait : Échap ferme le tiroir réglages", errors)
+        sd = c["steps"].get("settingsBackdropDismiss") or {}
+        sp = c["steps"].get("settingsBackdropPad") or {}
+        check(
+            sd.get("panels", {}).get("headerSheetOpen") is False
+            and not (sd.get("headerSheet") or {}).get("visible")
+            and (sp.get("buttons") or [0])[0] == 0,
+            f"portrait : appui hors du tiroir le ferme sans appuyer sur A : open={sd.get('panels', {}).get('headerSheetOpen')} pad={(sp.get('buttons') or [])[:1]}",
+            errors,
+        )
 
         go = c["steps"]["gamesOpen"]
-        check(go["gamesPanel"]["visible"] and go["gamesPanel"]["y"] == go["header"]["h"] and go["gamesPanel"]["w"] == go["vw"], "portrait : jeux en surimpression sous l'en-tête", errors)
+        check(go["gamesPanel"]["visible"] and abs(go["gamesPanel"]["y"] - go["header"]["h"]) <= 1 and go["gamesPanel"]["w"] == go["vw"], "portrait : jeux en surimpression sous l'en-tête", errors)
         check(go["header"]["visible"] and go["mobileMenuBtn"]["visible"], "portrait : en-tête accessible au-dessus du panneau", errors)
         check(not c["steps"]["gamesClosed"]["gamesPanel"]["visible"], "portrait : bouton Jeux referme le panneau", errors)
         co = c["steps"]["chatOpen"]

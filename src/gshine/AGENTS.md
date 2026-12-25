@@ -336,15 +336,97 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   (classe posée par `setMobileKeyboardOpen`). En paysage mobile il est collé en
   bas (`bottom: 4px + safe-area`) avec fond `rgba(12,18,30,.58)` et touches
   `rgba(40,54,80,.66)` pour laisser voir le jeu derrière.
-- **Manette tactile en portrait Android (23/12/2026)** : le bandeau du haut
-  (LT/LB/Select/Start/＋/RT/RB) est ancré en haut de `.videoWrap` (grille
-  `auto minmax(0, 1fr)` + `padding-top: 82px`, sous les outils mobiles et les
-  toasts) pour ne plus recouvrir l'image du jeu ; le **stick droit est visible
-  par défaut** en portrait (au-dessus des boutons A/B/X/Y, dans la zone noire
-  sous la vidéo) ; le bouton ＋ ne bascule plus que la croix directionnelle
-  (`#touchPad.tp-full .tpDpad`). Vérifié headless 390×844 et 360×740 :
-  bandeau y≈134 (< haut de l'image 16:9), stick droit visible/actif, aucun
-  chevauchement des outils mobiles.
+- **Manette tactile en portrait Android (23/12/2026, layout revu 25/12/2026)** :
+  l'image du jeu est en haut sur toute la largeur (canvas `aspect-ratio: 16/9`
+  sous l'en-tête avec `--video-top-gap: 10px`, overlay vidéo et invite son
+  alignés sur cette variable ; en-tête masqué, la variable passe à 32 px pour
+  que la vidéo commence juste sous le ⌄ `#mobileHeaderRevealBtn` de 28 px au
+  lieu d'être recouverte ; `#streamStatsOverlay` est décalé de la même
+  variable pour ne pas passer derrière le ⌄) et **toute la manette tactile
+  occupe la zone restante en dessous**
+  (`.touchPad` relative/flex dans `.videoWrap` colonne, plus d'overlay sur la
+  vidéo). Disposition compacte dans la zone des pouces (inspirée des guides
+  d'ergonomie tactile : commandes principales dans le tiers bas, coins bas) :
+  grand stick gauche 120 px dans le coin bas-gauche et boutons A/B/X/Y 44 px
+  dans le coin bas-droit, stick droit 92 px juste au-dessus des boutons,
+  gâchettes LT/LB au-dessus du stick gauche et RT/RB au-dessus du stick droit,
+  Select/Start/＋ (34×36) centrés en bas entre les deux groupes ; la croix
+  directionnelle reste masquée par défaut (`#touchPad.tp-full .tpDpad`
+  l'affiche au-dessus du stick gauche, bouton ＋). Vérifié headless 390×844
+  et 360×740 (canvas 390×219 à y=98 en-tête visible / y=32 en-tête masqué,
+  tactile y=317 h=527, tous les contrôles dans l'écran) ;
+  `tests/mobile_ui_headless.py` force désormais `GSHINE_WEB_DIR` sur `web/`
+  du dépôt (sinon `find_web_dir` testait la copie installée) et ignore les
+  contrôles `display:none` dans la mesure des cibles.
+- **En-tête mobile masqué par appui hors de l'en-tête (25/12/2026)** :
+  `onMobileHeaderPointerUp` masque `mobile-header-hidden` immédiatement au
+  `pointerup` quand l'appui est hors `header` (vidéo, zone noire, manette) et
+  que le jeu est en cours — avant, chaque appui sur la manette relançait le
+  minuteur de 6 s (`onMobileHeaderActivity`), donc l'en-tête ne se masquait
+  jamais tant qu'on jouait. Masquage différé au relâchement pour ne pas
+  décaler les contrôles sous le doigt pendant l'appui ; les gestes de
+  réouverture (⌄) et de fermeture du tiroir réglages (`mobileSheetDismissClickGuardUntil`)
+  sont exclus. Vérifié headless : appui sur le canvas en jeu → `headerHidden=true`,
+  ⌄ visible, canvas y=32 ; bouton ⌄ réaffiche l'en-tête (y=98).
+- **Android : artefacts couleur GPU et écran maintenu allumé (25/12/2026)** :
+  - le canvas WebCodecs passait `desynchronized: true` ; sur Android/GPU
+    Exynos cela faisait clignoter des pixels multicolores même sur une image
+    statique, absents d'un `screenrecord` (donc artefact de composition GPU,
+    pas du flux décodé) → `WS_CANVAS_DESYNC` désactive desynchronized sur
+    mobile (`isMobileDevice() || isMobileLayout()`), conservé sur desktop.
+  - **Screen Wake Lock** : pendant une partie (`playing`, `launching`,
+    `waiting` et onglet visible), `syncWakeLock()` demande
+    `navigator.wakeLock.request("screen")`, libère le verrou à l'arrêt/fin de
+    jeu et quand l'onglet est caché, le redemande au retour visible ; API
+    absente ou refus ignorés sans erreur (`wakeLockError`). Hook
+    `__gshineWakeLockState()` (`supported`, `wanted`, `active`,
+    `requesting`, `acquiredCount`, `error`). Preuve
+    `python3 tests/wakelock_headless.py` (mock wakeLock, mobile simulé :
+    demande en attente/jeu, un seul verrou, libération à l'arrêt/onglet caché,
+    redemande au retour visible, API absente sans erreur).
+  - **Coupures / grésillements de son (Android, 25/12/2026)** : trois causes
+    corrigées — `audio_session_task` (serveur) rattrapait un retard
+    réseau/charge en envoyant jusqu'à 300 ms de trames Opus collées (boucle
+    `next_time += 10ms` sans recaler `next_time = now` quand en retard
+    >20 ms ; aussi sur `RecvError::Lagged`), la page réagissait à la file
+    WebAudio >150 ms en coupant tous les buffers planifiés
+    (`stopWsAudioNodes` + reset, silence audible : 86 resyncs / 1958 trames
+    abandonnées en ~80 s mesurés sur Android), et surtout
+    `ensureWsAudioUnlocked()` remettait `wsAudioNextTime = 0` à **chaque**
+    `pointerdown`/`touchstart` (via `markUserGesture`) : sur Android chaque
+    appui sur la manette tactile re-planifiait la trame suivante par-dessus
+    les buffers en cours (~5 ms de chevauchement = grésillement à chaque
+    touche, rare sur PC où l'on clique peu). Désormais le serveur repart de
+    `now` dès qu'il est en retard de plus d'une trame (pas de rafale), la
+    page abandonne seulement la trame entrante quand la file dépasse
+    `WS_AUDIO_MAX_AHEAD_S` sans arrêter les buffers en cours (continuité du
+    son, saut de contenu borné), et `ensureWsAudioUnlocked()` ne remet
+    `wsAudioNextTime` à zéro que si le contexte audio était suspendu/venait
+    d'être créé (pas quand il tourne déjà). Délai audio Android > PC normal :
+    latence de sortie du téléphone (`outputLatency` ~24 ms) + Wi-Fi/tunnel,
+    d'où un `WS_AUDIO_LEAD_S` conservé à 20 ms pour ne pas l'aggraver.
+    Preuve `GSHINE_WEB_DIR=web python3 tests/ws_audio_headless.py` (rafale :
+    26 trames entrantes abandonnées, `stops=0`, maxAhead 0,150 s ; temps
+    réel : 0 resync/0 perte ; geste tactile : starts 0,020/0,030/0,040 sans
+    chevauchement, 0 resync/0 perte) et `ws_congestion_headless.py`.
+  - **Menu mobile : plus de clic sur Arrêter (25/12/2026)** : le réaffichage de
+    l'en-tête au `pointerup` du bord haut / appui sur ⌄ laissait passer le
+    `click` synthétique sur le bouton ■ Arrêter apparu sous le doigt (centre
+    en portrait) ; `armMobileHeaderClickGuard()` (450 ms, listener `click`
+    en capture) avale ce click unique dans `onMobileHeaderStripReveal` (le
+    gestionnaire du bouton ⌄ garde `stopPropagation`). Vérifié headless
+    mobile : tap (195,12) après masquage auto → en-tête réaffiché, `#stopBtn`
+    0 clic, état reste `playing`.
+  - **Menu mobile : fermeture par appui hors du tiroir (25/12/2026)** : le
+    pseudo-élément `body.mobile-settings-open::after` est remplacé par un
+    vrai voile `#mobileSheetBackdrop` (`z-index: 44`, sous `#headerSheet` à
+    45) qui reçoit les taps hors panneau ; `closeMobileSheetOnOutsideTouch`
+    (capture `pointerdown`/`touchstart`) et les listeners du voile ferment le
+    tiroir, et un garde `click` (450 ms) avale le click synthétique pour ne
+    pas actionner un bouton de la manette découvert sous le doigt (hors
+    en-tête ; un bouton d'en-tête reste actionnable). Vérifié headless :
+    tiroir ouvert puis tap tactile sur le bouton A masqué par le voile →
+    `headerSheetOpen=false`, `#touchPad` buttons[0]=0.
 - **Outils mobiles (TK-41)** : dans `.videoWrap`, `#mobileGameTools`
   (mobile uniquement) contient deux boutons flottants 40×40 :
   `#rotateBtn` « Passer en paysage/portrait » (demande

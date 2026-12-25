@@ -1312,6 +1312,7 @@
       .settings { padding: 3px 6px; gap: 6px; }
     }
     .headerSheet { display: contents; }
+    .mobileSheetBackdrop { display: none; }
     .mobileOnly { display: none; }
     .mobileHeaderRevealBtn { display: none; }
     .mobileKeyboard { display: none; }
@@ -1349,8 +1350,8 @@
       header button { min-width: 36px; min-height: 38px; padding: 0 4px; font-size: 12px; }
       .mobileOnly { display: inline-flex; align-items: center; justify-content: center; font-size: 18px; flex: 0 0 auto; }
       .headerSheet { display: none; }
-      body.mobile-settings-open::after {
-        content: "";
+      .mobileSheetBackdrop {
+        display: none;
         position: fixed;
         z-index: 44;
         top: var(--mobile-header-h);
@@ -1358,7 +1359,9 @@
         right: 0;
         bottom: 0;
         background: rgba(3, 6, 12, .28);
+        touch-action: manipulation;
       }
+      body.mobile-settings-open .mobileSheetBackdrop { display: block; }
       body.mobile-settings-open .headerSheet {
         display: flex;
         position: fixed;
@@ -1697,35 +1700,98 @@
       .tpTriggers .tpBtn { min-width: 54px; height: 38px; }
       .tpSmall .tpBtn { min-width: 48px; height: 32px; }
     }
-    /* Mobile portrait : manette épurée et ergonomique — grand stick gauche,
-       stick droit et grands boutons A/B/X/Y en bas ; bandeau LT/LB/Select/
-       Start/RT/RB en haut (hors de la zone vidéo, sous les outils mobiles) ;
-       croix directionnelle masquée par défaut (bouton ＋ pour l'afficher). */
+    /* Mobile portrait : image du jeu en haut (16:9 pleine largeur, petite
+       marge sous l'en-tête) et manette tactile compacte dans la zone de
+       préhension des pouces : grands stick gauche et boutons A/B/X/Y dans
+       les coins bas, stick droit juste au-dessus des boutons, gâchettes
+       au-dessus de chaque groupe, Select/Start/＋ au centre bas ; croix
+       directionnelle masquée par défaut (bouton ＋ pour l'afficher). */
     @media (max-width: 720px) and (orientation: portrait) {
-      .touchPad {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-        grid-template-rows: auto minmax(0, 1fr);
-        grid-template-areas:
-          "trigL small trigR"
-          "mainL mainL mainR";
-        align-items: end;
-        gap: 8px 4px;
-        padding: 82px 4px calc(12px + env(safe-area-inset-bottom, 0px)) 4px;
+      .videoWrap {
+        --video-top-gap: 10px;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        padding-top: var(--video-top-gap);
       }
-      .tpCluster { display: contents; }
-      .tpCluster:first-child .tpTriggers { grid-area: trigL; justify-self: start; }
-      .tpCluster:first-child .tpRow { grid-area: mainL; justify-self: start; }
-      .tpCluster:first-child .tpSmall { grid-area: small; justify-self: center; }
-      .tpCluster:last-child .tpTriggers { grid-area: trigR; justify-self: end; }
-      .tpCluster:last-child .tpRow { grid-area: mainR; justify-self: end; }
-      .tpTriggers { gap: 4px; }
-      .tpTriggers .tpBtn { min-width: 44px; height: 32px; font-size: 11px; border-radius: 12px 12px 7px 7px; }
-      .tpSmall { display: flex; gap: 3px; align-items: center; justify-content: center; }
-      .tpSmall .tpBtn { min-width: 32px; width: 32px; height: 32px; padding: 0; font-size: 9px; letter-spacing: 0; }
+      /* En-tête masqué : le ⌄ de réouverture (28 px) reste seul en haut,
+         la vidéo commence juste en dessous au lieu d'être recouverte. */
+      body.mobile-header-hidden .videoWrap { --video-top-gap: 32px; }
+      video, #wsCanvas {
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+        flex: 0 0 auto;
+      }
+      .videoOverlay {
+        inset: var(--video-top-gap, 10px) 0 auto 0;
+        height: calc(100vw * 9 / 16);
+      }
+      .audioBlockedHint {
+        top: calc(var(--video-top-gap, 10px) + 100vw * 9 / 16 - 52px);
+        bottom: auto;
+      }
+      /* Stats du flux : sous l'en-tête ou sous le ⌄ quand il est masqué, pas
+         derrière le bouton de réouverture. */
+      .streamStatsOverlay {
+        top: calc(var(--video-top-gap, 10px) + max(6px, env(safe-area-inset-top, 0px)));
+      }
+      .touchPad {
+        position: relative;
+        inset: auto;
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 0;
+        padding: 10px 8px calc(12px + env(safe-area-inset-bottom, 0px)) 8px;
+        background: linear-gradient(to top, rgba(4, 7, 12, .38) 0%, transparent 55%);
+      }
+      .tpCluster {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: none;
+        flex: 0 0 auto;
+      }
+      .tpCluster:first-child { align-items: flex-start; }
+      .tpCluster:last-child { align-items: flex-end; }
+      .tpCluster .tpRow { gap: 8px; align-items: flex-end; }
+      .tpCluster:last-child .tpRow {
+        flex-direction: column-reverse;
+        align-items: center;
+        gap: 8px;
+      }
+      .tpTriggers { gap: 6px; }
+      .tpTriggers .tpBtn { min-width: 50px; height: 36px; font-size: 12px; border-radius: 14px 14px 8px 8px; }
+      .tpCluster:first-child .tpSmall {
+        position: absolute;
+        left: 50%;
+        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        transform: translateX(-50%);
+        display: flex;
+        gap: 4px;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+      .tpSmall .tpBtn { min-width: 36px; width: 36px; height: 34px; padding: 0; font-size: 8px; letter-spacing: 0; }
       .tpSmall .tpModeBtn { display: flex; font-size: 16px; letter-spacing: 0; }
-      .tpStick { width: 112px; height: 112px; }
-      .tpKnob { width: 48px; height: 48px; margin: -24px 0 0 -24px; }
+      .touchPad .tpRow > .tpStick[data-tp-stick="left"] { width: 120px; height: 120px; }
+      .touchPad .tpRow > .tpStick[data-tp-stick="left"] .tpKnob {
+        width: 52px;
+        height: 52px;
+        margin: -26px 0 0 -26px;
+      }
+      .touchPad .tpRow > .tpStick[data-tp-stick="right"] { width: 92px; height: 92px; }
+      .touchPad .tpRow > .tpStick[data-tp-stick="right"] .tpKnob {
+        width: 40px;
+        height: 40px;
+        margin: -20px 0 0 -20px;
+      }
       .tpFace { grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 2px; }
       .tpFace .tpBtn { width: 44px; height: 44px; font-size: 16px; border-width: 2px; }
       .touchPad .tpDpad {
@@ -1733,26 +1799,12 @@
         visibility: hidden;
         pointer-events: none;
         left: 12px;
-        bottom: calc(136px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px) + 120px + 8px + 36px + 10px);
         grid-template-columns: repeat(3, 38px);
         grid-template-rows: repeat(3, 38px);
         gap: 3px;
       }
       .touchPad .tpDpad .tpBtn { width: 38px; height: 38px; font-size: 13px; }
-      .touchPad .tpRow > .tpStick[data-tp-stick="right"] {
-        position: absolute;
-        visibility: visible;
-        pointer-events: auto;
-        right: 16px;
-        bottom: calc(156px + env(safe-area-inset-bottom, 0px));
-        width: 88px;
-        height: 88px;
-      }
-      .touchPad .tpRow > .tpStick[data-tp-stick="right"] .tpKnob {
-        width: 38px;
-        height: 38px;
-        margin: -19px 0 0 -19px;
-      }
       #touchPad.tp-full .tpDpad {
         visibility: visible;
         pointer-events: auto;
@@ -2263,6 +2315,7 @@
       <button id="rotateBtn" class="secondary" type="button" aria-label="Passer en paysage" title="Passer en paysage">⟳</button>
     </div>
   </header>
+  <div id="mobileSheetBackdrop" class="mobileSheetBackdrop" aria-hidden="true"></div>
   <div class="layout">
     <aside id="gamesPanel">
       <div class="panelHead">
