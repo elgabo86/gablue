@@ -74,6 +74,17 @@ type XWarpPointerFn = unsafe extern "C" fn(
     c_int,
 ) -> c_int;
 type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+type XQueryPointerFn = unsafe extern "C" fn(
+    *mut c_void,
+    c_ulong,
+    *mut c_ulong,
+    *mut c_ulong,
+    *mut c_int,
+    *mut c_int,
+    *mut c_int,
+    *mut c_int,
+    *mut c_uint,
+) -> c_int;
 type XTestFakeKeyEventFn =
     unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int;
 type XTestFakeButtonEventFn =
@@ -136,6 +147,7 @@ struct X11 {
     translate: XTranslateCoordinatesFn,
     warp_pointer: XWarpPointerFn,
     flush: XFlushFn,
+    query_pointer: XQueryPointerFn,
     test_key: XTestFakeKeyEventFn,
     test_button: XTestFakeButtonEventFn,
     test_rel_motion: XTestFakeRelativeMotionFn,
@@ -163,6 +175,7 @@ impl X11 {
             let translate = sym!(libx11, "XTranslateCoordinates", XTranslateCoordinatesFn);
             let warp_pointer = sym!(libx11, "XWarpPointer", XWarpPointerFn);
             let flush = sym!(libx11, "XFlush", XFlushFn);
+            let query_pointer = sym!(libx11, "XQueryPointer", XQueryPointerFn);
             let test_key = sym!(libxtst, "XTestFakeKeyEvent", XTestFakeKeyEventFn);
             let test_button = sym!(libxtst, "XTestFakeButtonEvent", XTestFakeButtonEventFn);
             let test_rel_motion =
@@ -182,6 +195,7 @@ impl X11 {
                 translate,
                 warp_pointer,
                 flush,
+                query_pointer,
                 test_key,
                 test_button,
                 test_rel_motion,
@@ -214,6 +228,8 @@ pub struct XTestInput {
     test_calls: Mutex<Vec<TestCall>>,
     #[cfg(test)]
     test_window: Mutex<Option<(i32, i32, i32, i32)>>,
+    #[cfg(test)]
+    test_cursor: Mutex<Option<(i32, i32)>>,
 }
 
 #[allow(dead_code)]
@@ -376,6 +392,8 @@ impl XTestInput {
             test_calls: Mutex::new(Vec::new()),
             #[cfg(test)]
             test_window: Mutex::new(None),
+            #[cfg(test)]
+            test_cursor: Mutex::new(None),
         })
     }
 
@@ -395,6 +413,7 @@ impl XTestInput {
             x_dead: AtomicBool::new(false),
             test_calls: Mutex::new(Vec::new()),
             test_window: Mutex::new(None),
+            test_cursor: Mutex::new(None),
         }
     }
 
@@ -407,6 +426,11 @@ impl XTestInput {
     pub fn set_test_window(&self, rect: Option<(i32, i32, i32, i32)>) {
         *self.test_window.lock().unwrap() = rect;
         *self.window_cache.lock().unwrap() = None;
+    }
+
+    #[cfg(test)]
+    pub fn set_test_cursor(&self, pos: Option<(i32, i32)>) {
+        *self.test_cursor.lock().unwrap() = pos;
     }
 
     fn record(&self, #[allow(unused_variables)] call: TestCall) {
@@ -442,6 +466,42 @@ impl XTestInput {
                 (x11.flush)(self.display)
             });
         }
+    }
+
+    /// Position réelle du pointeur X dans la racine : le jeu peut déplacer ou
+    /// recentrer le pointeur (capture relative SDL/Wine, confinement), donc
+    /// la position supposée par `last_abs` n'est plus fiable pour un delta.
+    fn query_pointer_root(&self) -> Option<(i32, i32)> {
+        #[cfg(test)]
+        {
+            return *self.test_cursor.lock().unwrap();
+        }
+        let x11 = self.x11.as_ref()?;
+        guarded_xcall(&self.x_dead, None, || unsafe {
+            let mut root_ret: c_ulong = 0;
+            let mut child_ret: c_ulong = 0;
+            let mut rx: c_int = 0;
+            let mut ry: c_int = 0;
+            let mut wx: c_int = 0;
+            let mut wy: c_int = 0;
+            let mut mask: c_uint = 0;
+            let ok = (x11.query_pointer)(
+                self.display,
+                self.root,
+                &mut root_ret,
+                &mut child_ret,
+                &mut rx,
+                &mut ry,
+                &mut wx,
+                &mut wy,
+                &mut mask,
+            );
+            if ok == 0 {
+                None
+            } else {
+                Some((rx, ry))
+            }
+        })
     }
 
     fn warp_pointer(&self, x: i32, y: i32) {
@@ -625,6 +685,23 @@ impl XTestInput {
                             (ny * (self.height - 1) as f64).round() as i32,
                         ),
                     };
+                    // Position réelle du pointeur : si le jeu l'a récentré/
+                    // confiné entre deux mouvements, un delta calculé depuis
+                    // `last_abs` laissait un décalage permanent entre le
+                    // curseur du jeu et celui du navigateur (clics décalés).
+                    // On calcule donc le delta depuis la position réelle lue
+                    // par XQueryPointer (le mouvement relatif produit aussi
+                    // XI_RawMotion pour les jeux en souris capturée).
+                    if let Some((ax, ay)) = self.query_pointer_root() {
+                        let dx = px - ax;
+                        let dy = py - ay;
+                        *self.last_abs.lock().unwrap() = Some((rect, px, py));
+                        if dx != 0 || dy != 0 {
+                            self.relative_motion(dx, dy);
+                            self.flush();
+                        }
+                        return true;
+                    }
                     let mut last = self.last_abs.lock().unwrap();
                     if let Some((prev_rect, lx, ly)) = *last {
                         if prev_rect == rect {
@@ -865,6 +942,31 @@ mod tests {
         assert!(!inp.apply_mouse(&json!({"kind": "button", "button": 9, "down": true})));
         assert!(!inp.apply_mouse(&json!({"kind": "button", "button": true, "down": true})));
         assert!(!inp.apply_mouse(&json!({"kind": "nope"})));
+    }
+
+    #[test]
+    fn abs_corrige_position_reelle_apres_deplacement_du_jeu() {
+        let inp = XTestInput::new_test(1280, 720);
+        inp.set_test_cursor(Some((300, 200)));
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
+        assert_eq!(inp.take_calls(), vec![TestCall::Rel(340, 160), TestCall::Flush]);
+        // Le jeu a recentré/déplacé le pointeur : le delta suivant repart de
+        // la position réelle lue par XQueryPointer pour retomber exactement
+        // sur la cible demandée.
+        inp.set_test_cursor(Some((500, 400)));
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
+        assert_eq!(inp.take_calls(), vec![TestCall::Rel(140, -40), TestCall::Flush]);
+        inp.set_test_cursor(Some((640, 360)));
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.5, 0.5]})));
+        assert!(inp.take_calls().is_empty());
+        inp.set_test_cursor(Some((640, 360)));
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.25, 0.25]})));
+        assert_eq!(inp.take_calls(), vec![TestCall::Rel(-320, -180), TestCall::Flush]);
+        // Le repli last_abs reste utilisé si XQueryPointer échoue.
+        inp.set_test_cursor(None);
+        assert!(inp.apply_mouse(&json!({"kind": "move", "abs": [0.75, 0.75]})));
+        let calls = inp.take_calls();
+        assert!(matches!(calls.as_slice(), [TestCall::Rel(_, _), TestCall::Flush]));
     }
 
     #[test]

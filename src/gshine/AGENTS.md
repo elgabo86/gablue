@@ -419,7 +419,17 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `XTestInput::apply_mouse` (abs) garde un `last_abs` (rect fenêtre + cible) :
   premier mouvement ou changement de rect → `XWarpPointer`, mouvements
   suivants → `XTestFakeRelativeMotionEvent` du delta (le pointeur X arrive à
-  la même position et XI_RawMotion reçoit le delta). hooks
+  la même position et XI_RawMotion reçoit le delta). **Recalage sur la
+  position réelle du pointeur (25/12/2026)** : en mode souris non réel, les
+  jeux qui recentrent/confinent le pointeur (capture relative SDL/Wine)
+  désynchronisaient `last_abs`, laissant le curseur du jeu décalé de celui du
+  navigateur (clics au mauvais endroit) jusqu'à un changement de fenêtre ;
+  `apply_mouse` lit désormais la position réelle par `XQueryPointer`
+  (`query_pointer_root`) et envoie le delta `cible - réel` en
+  `XTestFakeRelativeMotionEvent` (XI_RawMotion conservé, pointeur exactement
+  sur la cible à chaque mouvement et avant chaque clic), `last_abs`/warp ne
+  servant que de repli si la requête échoue. Test Rust
+  `input::tests::abs_corrige_position_reelle_apres_deplacement_du_jeu`. hooks
   `__gshineInputState()` enrichi
   (`pointerLock`, `pointerLockElement`, `pointerLockError`,
   `pointerLockSpikesDropped`, `button`), `__gshineTogglePointerLock`,
