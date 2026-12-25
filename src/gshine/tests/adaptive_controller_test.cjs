@@ -427,4 +427,159 @@ testPicSevereBaisseRapideEtPrudence();
 testPicIsoleMemoriseUneSeuleBaisse();
 testGelEtPertesServeur();
 testDemarrageIgnoreCadence();
+
+function testPressionSoutenueConvergeSansPurge() {
+  // Tunnel saturé : Auto monté à 16 Mbit/s alors que le lien livre ~8 Mbit/s.
+  // La pression continue (serverPressureMs) baisse vite vers 0,9 × débit reçu,
+  // sans plafond décodeur ni période de prudence sévère.
+  const c = A.createController();
+  feedMany(c, stable, 0, 12000, 500);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  const sat = {
+    ...stable,
+    throughputBps: 8000000,
+    serverPressure: 1,
+    serverPressureMs: 0,
+  };
+  // Première alerte (< 100 ms) : aucune baisse, la montée est gelée.
+  const early = c.sample(sat, 12500);
+  assert.strictEqual(early.changed, false);
+  // 100 ms de pression continue : baisse vers 0,85 × 8 Mbit/s = 6,8 Mbit/s.
+  const r = c.sample({ ...sat, serverPressureMs: 100 }, 12750);
+  assert.strictEqual(r.changed, true);
+  assert.strictEqual(r.direction, "down");
+  assert.strictEqual(r.bitrate, 6800000);
+  assert.ok(r.reasons.includes("pression"));
+  assert.strictEqual(c.state().decodeCeiling, 16000000);
+  assert.strictEqual(c.state().pressureCeiling, 6800000);
+  // Stabilité : aucune remontée ni changement de débit après la baisse
+  // (chaque commande bitrate produit une rafale transitoire côté encodeur).
+  assert.strictEqual(
+    feedMany(c, stable, 13000, 22000, 250).length,
+    0,
+    "débit stable après la baisse de pression"
+  );
+  assert.strictEqual(c.state().bitrate, 6800000, "plafond pression respecté");
+  assert.strictEqual(c.state().effective, "high");
+  // Re-sondage très prudent : +3 % après 60 s stables (12750 + 60000 = 72750).
+  const relax = c.sample(stable, 72750);
+  assert.strictEqual(relax.changed, true, "re-sondage après 60 s");
+  assert.strictEqual(relax.bitrate, 7004000);
+}
+
+function testPressionUneSeuleBaisseParEpisode() {
+  // La file met du temps à se vider : une fois la baisse appliquée, la
+  // pression encore signalée ne doit pas déclencher de baisse en cascade.
+  const c = A.createController();
+  feedMany(c, stable, 0, 12000, 500);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  const sat = {
+    ...stable,
+    throughputBps: 8000000,
+    serverPressure: 1,
+    serverPressureMs: 200,
+  };
+  const first = c.sample(sat, 12500);
+  assert.strictEqual(first.changed, true);
+  assert.strictEqual(first.bitrate, 6800000);
+  assert.strictEqual(c.state().pressureConsumed, true);
+  // Pression soutenue < 2 s : aucune nouvelle baisse (ni remontée).
+  const changes = feedMany(c, sat, 12750, 14000, 250);
+  assert.deepStrictEqual(changes, [], "pas de cascade pendant l'épisode");
+  assert.strictEqual(c.state().bitrate, 6800000);
+  // Pression levée >= 1,5 s : réarmement.
+  feedMany(c, stable, 15750, 17500, 250);
+  assert.strictEqual(c.state().pressureConsumed, false);
+  // Nouvel épisode réel (capacité tombée à 4 Mbit/s) : peut baisser.
+  const second = c.sample(
+    { ...stable, throughputBps: 4000000, serverPressure: 1, serverPressureMs: 200 },
+    17750
+  );
+  assert.strictEqual(second.changed, true);
+  assert.strictEqual(second.direction, "down");
+  assert.strictEqual(second.bitrate, 3400000);
+}
+
+function testPressionRetrySiSature() {
+  // Si la pression persiste après la baisse (cible encore au-dessus de la
+  // capacité réelle), une nouvelle baisse est autorisée après 2 s au lieu de
+  // rester bloqué avec une file qui stagne à 100–300 ms.
+  const c = A.createController();
+  feedMany(c, stable, 0, 12000, 500);
+  const sat = {
+    ...stable,
+    throughputBps: 8000000,
+    serverPressure: 1,
+    serverPressureMs: 200,
+  };
+  const first = c.sample(sat, 12500);
+  assert.strictEqual(first.changed, true);
+  assert.strictEqual(first.bitrate, 6800000);
+  // Avant 2 s : aucune nouvelle baisse.
+  assert.deepStrictEqual(
+    feedMany(c, { ...sat, throughputBps: 9300000 }, 12750, 14250, 250),
+    []
+  );
+  // Après 2 s de pression continue : baisse suivante (×0,85 du débit courant).
+  const retry = c.sample(sat, 14500);
+  assert.strictEqual(retry.changed, true);
+  assert.strictEqual(retry.direction, "down");
+  assert.strictEqual(retry.bitrate, Math.floor(6800000 * 0.85));
+}
+
+function testPressionCourteIgnoree() {
+  // Pression très brève (image clé en vol) : jamais de congestion ni de baisse.
+  const c = A.createController();
+  const brief = { ...stable, serverPressure: 1, serverPressureMs: 20 };
+  assert.strictEqual(c.sample(brief, 0).changed, false);
+  const plain = { ...stable };
+  assert.strictEqual(c.sample(plain, 250).changed, false);
+  assert.ok(!c.state().lastReasons.includes("pression"));
+  assert.strictEqual(c.state().lastPressureAt, 0);
+  // Gigue tunnel de 80 ms (< 100 ms) : ignorée elle aussi.
+  const cj = A.createController();
+  const jitter = { ...stable, serverPressure: 1, serverPressureMs: 80 };
+  assert.strictEqual(cj.sample(jitter, 0).changed, false);
+  assert.ok(!cj.state().lastReasons.includes("pression"));
+  // Pression pendant le démarrage du jeu (rafale/acquittements irréguliers) :
+  // ignorée, aucune chute au plancher.
+  const c2 = A.createController();
+  const boot = {
+    ...stable,
+    throughputBps: 300000,
+    serverPressure: 1,
+    serverPressureMs: 400,
+    startup: true,
+  };
+  const changes = feedMany(c2, boot, 0, 3000, 250);
+  assert.deepStrictEqual(changes.filter((x) => x.direction === "down"), []);
+  assert.strictEqual(c2.state().lastPressureAt, null);
+}
+
+function testPressionBaisseMalgréMontéeRécente() {
+  // Une montée vient d'avoir lieu (dernier changement < 1 s) : la pression
+  // doit quand même pouvoir baisser tout de suite (cooldown 250 ms), sinon
+  // la file serveur vieillit jusqu'à 300 ms et purge des trames.
+  const c = A.createController();
+  c.sample(stable, 0);
+  const up = c.sample(stable, 1000);
+  assert.strictEqual(up.changed, true);
+  assert.strictEqual(up.direction, "up");
+  const sat = {
+    ...stable,
+    throughputBps: 7000000,
+    serverPressure: 1,
+    serverPressureMs: 200,
+  };
+  const down = c.sample(sat, 1300);
+  assert.strictEqual(down.changed, true);
+  assert.strictEqual(down.direction, "down");
+  assert.ok(down.bitrate <= Math.floor(7000000 * 0.85) + 1);
+}
+
+testPressionSoutenueConvergeSansPurge();
+testPressionUneSeuleBaisseParEpisode();
+testPressionRetrySiSature();
+testPressionCourteIgnoree();
+testPressionBaisseMalgréMontéeRécente();
 console.log("adaptive_controller_test: OK");

@@ -515,6 +515,19 @@ impl SessionHub {
             let _ = e.close_tx.send(true);
         }
     }
+    /// Envoie un message texte sur le canal audio dédié rattaché à `sid`
+    /// (chemin non saturé par la vidéo pour les alertes de pression/pertes).
+    pub fn send_audio_for(&self, sid: &str, text: String) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        for e in sessions.values() {
+            if e.audio_only && e.pair_sid.as_deref() == Some(sid) {
+                if e.tx.send(OutMsg::Text(text.clone())).is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
     /// Ferme les canaux audio rattachés à la session principale `sid`.
     pub fn close_audio_for(&self, sid: &str) {
         let sessions = self.sessions.lock().unwrap();
@@ -1185,9 +1198,20 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
     let video_writer = video_backlog.clone();
     let notify_writer = video_notify.clone();
     let ctl_writer = ctl.clone();
+    let hub_writer = state.hub.clone();
+    let sid_writer = sid.clone();
     let writer = tokio::spawn(async move {
         let mut drops_sent: u64 = 0;
         let mut last_drop_notice = Instant::now() - Duration::from_secs(1);
+        // Âge au-delà duquel une trame en attente compte comme pression de
+        // file plutôt que gigue normale du tunnel : à 50 ms, le jitter TCP/QUIC
+        // déclenchait des baisses de débit (et donc une image clé IDR
+        // transitoire de l'encodeur = une mini-coupure) sans vraie saturation.
+        const PRESSURE_MIN_AGE_MS: u64 = 100;
+        // Octets envoyés jusqu'à l'image clé : tant qu'elle n'est pas
+        // acquittée, la fenêtre pleine est transitoire (clé plus grosse que
+        // la fenêtre) et ne doit pas être signalée comme saturation du lien.
+        let mut key_guard_bytes: Option<u64> = None;
         loop {
             let mut stop = false;
             // Priorité aux messages déjà prêts (audio, contrôle, chat, manette).
@@ -1231,28 +1255,51 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
             );
             let inflight = ctl_writer.inflight_video_bytes();
             let ack_seen = ctl_writer.ack_seen.load(Ordering::SeqCst);
-            let (drop_total, queued, front_is_key) = {
+            let (drop_total, queued, front_is_key, oldest_age_ms) = {
                 let b = video_writer.lock().unwrap();
                 (
                     b.dropped_frames,
                     b.items.len(),
                     b.items.front().map(|it| it.key).unwrap_or(false),
+                    b.items
+                        .front()
+                        .map(|it| it.created.elapsed().as_millis() as u64)
+                        .unwrap_or(0),
                 )
             };
             let drop_delta = drop_total.saturating_sub(drops_sent);
-            let blocked = ack_seen && queued > 0 && inflight >= window && !front_is_key;
+            if let Some(guard) = key_guard_bytes {
+                if ctl_writer.video_bytes_acked.load(Ordering::SeqCst) >= guard {
+                    key_guard_bytes = None;
+                }
+            }
+            // Pression = une trame attend depuis >= 100 ms (la file vieillit,
+            // la latence s'accumule) ; un simple passage d'une trame ou une
+            // image clé en vol (key_guard) ne déclenche rien.
+            let pressure_now =
+                ack_seen && queued > 0 && oldest_age_ms >= PRESSURE_MIN_AGE_MS && key_guard_bytes.is_none();
+            let pressure_ms = if pressure_now { oldest_age_ms } else { 0 };
             // Informe la page des pertes/ralentissements (auto) au plus toutes
-            // les 100 ms : la page baisse alors le débit avant l'engorgement.
-            if (drop_delta > 0 || blocked)
-                && now_i.duration_since(last_drop_notice) >= Duration::from_millis(100)
+            // les 50 ms : la page baisse alors le débit avant l'engorgement.
+            // `pressure_ms` = âge de la plus ancienne trame en attente : la page
+            // distingue une vraie saturation (tunnel/4G) d'une image clé en vol.
+            // Le message part sur le canal audio dédié quand il existe : sur la
+            // WS vidéo saturée il attendrait derrière les octets vidéo (HOL TCP)
+            // et arriverait trop tard pour éviter la purge de la file.
+            if (drop_delta > 0 || pressure_now)
+                && now_i.duration_since(last_drop_notice) >= Duration::from_millis(50)
             {
                 last_drop_notice = now_i;
                 let msg = json!({
                     "t": "video_drop",
                     "count": drop_delta,
-                    "pressure": blocked,
+                    "pressure": pressure_now,
+                    "pressure_ms": pressure_ms,
                 });
-                if sink.send(text_msg(msg.to_string())).await.is_err() {
+                let text = msg.to_string();
+                if !hub_writer.send_audio_for(&sid_writer, text.clone())
+                    && sink.send(text_msg(text)).await.is_err()
+                {
                     break;
                 }
                 if drop_delta > 0 {
@@ -1268,6 +1315,9 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
                     ctl_writer
                         .video_bytes_sent
                         .fetch_add(item.packet.len() as u64, Ordering::SeqCst);
+                    if item.key {
+                        key_guard_bytes = Some(ctl_writer.video_bytes_sent.load(Ordering::SeqCst));
+                    }
                     if let Some(init) = item.init {
                         if sink.send(text_msg(init)).await.is_err() {
                             stop = true;
@@ -1610,6 +1660,7 @@ fn run_encoder_for_source(
     let mut cur_h = 0u32;
     let mut cur_fps = 0u32;
     let mut cur_bitrate = 0u32;
+    let mut last_bitrate_cmd: Option<Instant> = None;
 
     let cleanup = |child: &mut Option<std::process::Child>,
                    reader: &mut Option<std::thread::JoinHandle<()>>| {
@@ -1701,10 +1752,19 @@ fn run_encoder_for_source(
                 cmd_failed = true;
             }
         }
-        if !cmd_failed && bitrate != cur_bitrate {
-            let cmd = format!("bitrate {}\n", (bitrate / 1000).max(1));
+        if !cmd_failed
+            && bitrate_command_due(
+                cur_bitrate,
+                bitrate,
+                last_bitrate_cmd.map(|t| t.elapsed()),
+            )
+        {
+            let kbps = (bitrate / 1000).max(1);
+            let cmd = format!("bitrate {}\n", kbps);
             if send_encoder_command(&mut child, &cmd) {
                 cur_bitrate = bitrate;
+                last_bitrate_cmd = Some(Instant::now());
+                log("QUALITE", &format!("encodeur débit={} kbit/s", kbps));
             } else {
                 cmd_failed = true;
             }
@@ -1735,6 +1795,32 @@ fn send_encoder_command(child: &mut Option<std::process::Child>, cmd: &str) -> b
             .is_ok(),
         None => false,
     }
+}
+
+/// Espacement et seuil des changements de débit à chaud : chaque commande
+/// `bitrate` à vah264enc fait émettre une grosse trame transitoire (~6–8
+/// trames de débit, mesuré 39–42 Ko au lieu de 5–8 Ko à 640×360) ; sur tunnel
+/// cette rafale ajoute ~0,2 s de file et se voit comme un micro-ralentissement.
+/// Les baisses (sécurité/congestion) restent immédiates ; les hausses < 5 %
+/// (re-sondage +3 %) sont ignorées tant qu'elles ne cumulent pas 5 %, et les
+/// hausses sont espacées d'au moins 2 s.
+const BITRATE_UP_MIN_RATIO: f64 = 0.05;
+const BITRATE_UP_MIN_INTERVAL: Duration = Duration::from_secs(2);
+
+fn bitrate_command_due(current: u32, next: u32, since_last_cmd: Option<Duration>) -> bool {
+    if next == current {
+        return false;
+    }
+    if next < current {
+        return true;
+    }
+    let ratio = (next - current) as f64 / current.max(1) as f64;
+    if ratio < BITRATE_UP_MIN_RATIO {
+        return false;
+    }
+    since_last_cmd
+        .map(|d| d >= BITRATE_UP_MIN_INTERVAL)
+        .unwrap_or(true)
 }
 
 fn effective_stream_fps(source_fps: u32, cap: Option<u32>) -> u32 {
@@ -1813,6 +1899,9 @@ fn encoder_reader(
                         if au.key { crate::media::WS_FLAG_KEY } else { 0 },
                     )
                 };
+            if au.key {
+                log("VIDEO", &format!("image clé seq={} {} octets", seq, payload.len()));
+            }
             let packet = ws_packet(1, seq, now_ms(), flags, &payload);
             let accepted = video.lock().unwrap().push_frame(packet, au.key, &ctl);
             if accepted {
@@ -1958,6 +2047,21 @@ async fn handle_ws_text(
     match typ {
         "keyframe" | "ws_keyframe" => {
             sess.ctl.force_key.store(true, Ordering::SeqCst);
+        }
+        "stutter" => {
+            let num = |k: &str| msg.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+            log(
+                "STUTTER",
+                &format!(
+                    "trou client {} ms (file={}, pression={}, pression_ms={}, débit={}, resyncs={})",
+                    num("gap"),
+                    num("queue"),
+                    num("pressure"),
+                    num("pressure_ms"),
+                    num("bitrate"),
+                    num("resyncs")
+                ),
+            );
         }
         "audio" => {
             let enabled = msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -2846,5 +2950,22 @@ mod tests {
             &ctl
         ));
         assert_eq!(b.items.len(), 1);
+    }
+
+    #[test]
+    fn commandes_bitrate_espacees_et_seuil() {
+        use std::time::Duration;
+        // Baisse immédiate même juste après une commande.
+        assert!(bitrate_command_due(16_000_000, 6_800_000, Some(Duration::from_millis(10))));
+        // Hausse significative autorisée seulement si >= 2 s depuis la dernière.
+        assert!(!bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(1))));
+        assert!(bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(2))));
+        assert!(bitrate_command_due(2_500_000, 5_000_000, None));
+        // Micro-hausses (+3 % de re-sondage) ignorées tant qu'elles ne cumulent pas 5 %.
+        assert!(!bitrate_command_due(10_000_000, 10_300_000, Some(Duration::from_secs(999))));
+        // Cumul de deux +3 % : >= 5 % → transmis.
+        assert!(bitrate_command_due(10_000_000, 10_600_000, Some(Duration::from_secs(999))));
+        // Identique : rien.
+        assert!(!bitrate_command_due(10_000_000, 10_000_000, None));
     }
 }

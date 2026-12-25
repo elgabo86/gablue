@@ -97,6 +97,9 @@ class GshineServer:
             self.argv += ["--password", password]
         self.argv += args or []
         self.env = dict(os.environ)
+        # Tester le web du dépôt (et pas une copie installée dans
+        # /usr/share/gshine/web, prioritaire dans find_web_dir).
+        self.env.setdefault("GSHINE_WEB_DIR", str(ROOT / "web"))
         self.env["GSHINE_NO_TUNNEL"] = "1"
         self.env["GSHINE_NO_CLIPBOARD"] = "1"
         self.env["GSHINE_NO_NOTIFY"] = "1"

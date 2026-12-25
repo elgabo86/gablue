@@ -203,11 +203,15 @@
   // Pertes/ralentissements signalés par le serveur (message video_drop).
   let wsServerDropped = 0;
   let wsServerPressureAt = 0;
+  let wsServerPressureMs = 0;
+  let wsLastPresentAt = 0;
+  let wsStutterReportAt = 0;
   // WebSocket audio dédiée : l'audio ne partage plus le socket TCP de la vidéo
   // (une saturation vidéo ou un tunnel lent ne peut plus couper le son).
   let wsAudioSocket = null;
   let wsAudioReconnectTimer = null;
   let wsAdaptivePrev = null;
+  let wsThroughputPrev = null;
   let wsKeyframeBackoffUntil = 0;
   let wsLastKeyRequestAt = 0;
   // Borne de latence du VideoDecoder (TK-35) : au-delà de ce seuil de file on
@@ -2451,6 +2455,9 @@
     wsLastAckAt = 0;
     wsServerDropped = 0;
     wsServerPressureAt = 0;
+    wsServerPressureMs = 0;
+    wsLastPresentAt = 0;
+    wsStutterReportAt = 0;
     wsRttMs = null;
     wsClockOffsetMs = null;
     wsFrameSentMs.clear();
@@ -2459,6 +2466,7 @@
     wsFrameDecodeAt.clear();
     wsPresentWaitSamples = [];
     wsAdaptivePrev = null;
+    wsThroughputPrev = null;
     wsLastFrameAt = 0;
     wsPlaybackStartedAt = 0;
     wsLastGapMs = 0;
@@ -2576,10 +2584,49 @@
       // frame, copie 1:1 sans passer par le chemin de mise à l'échelle.
       if (wsCtx && wsCanvas) wsCtx.drawImage(frame, 0, 0);
       wsDecodedFrames++;
+      // Télémétrie légère des micro-trous de présentation (>100 ms) pour
+      // corréler côté serveur avec les images clés / la pression de file.
+      const presentNow = performance.now();
+      const inStartup =
+        !wsPlaybackStartedAt || presentNow - wsPlaybackStartedAt < 7000;
+      if (
+        videoState === "playing" &&
+        !inStartup &&
+        wsDecodedFrames > 1 &&
+        wsLastPresentAt > 0 &&
+        !replaceSurfaceCleared
+      ) {
+        const gap = presentNow - wsLastPresentAt;
+        if (gap >= 100 && presentNow - wsStutterReportAt >= 1000) {
+          wsStutterReportAt = presentNow;
+          try {
+            if (wsIsOpen()) {
+              ws.send(
+                JSON.stringify({
+                  t: "stutter",
+                  gap: Math.round(gap),
+                  queue: wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0,
+                  pressure:
+                    wsServerPressureAt > 0 && presentNow - wsServerPressureAt <= 500
+                      ? 1
+                      : 0,
+                  pressure_ms: wsServerPressureMs,
+                  bitrate: lastServerQuality && lastServerQuality.bitrate
+                    ? lastServerQuality.bitrate
+                    : 0,
+                  resyncs: wsResyncs,
+                })
+              );
+            }
+          } catch (_) {}
+        }
+      }
+      wsLastPresentAt = presentNow;
       if (streamStatsEnabled) recordWsLatencySample(frame);
       wsVideoWidth = w;
       wsVideoHeight = h;
       if (wsDecodedFrames === 1) setStatus("média reçu");
+      if (wsPlaybackStartedAt === 0) wsPlaybackStartedAt = performance.now();
       maybeMarkVideoPlaying();
     } catch (e) {
       wsErrors.push("rendu: " + (e && e.message ? e.message : String(e)));
@@ -2726,6 +2773,7 @@
       // visible jusqu'à la première image décodée de ce nouveau flux.
       wsSuppressRender = false;
       wsDecodedFrames = 0;
+      wsPlaybackStartedAt = 0;
       forceNewDecoder = true;
       blackenWsCanvas();
     }
@@ -2914,6 +2962,23 @@
     }
   }
 
+  function handleVideoDropMessage(msg) {
+    const count = Number(msg.count);
+    if (Number.isFinite(count) && count > 0) wsServerDropped += count;
+    if (msg.pressure) {
+      wsServerPressureAt = performance.now();
+      const pms = Number(msg.pressure_ms);
+      wsServerPressureMs = Number.isFinite(pms) && pms > 0 ? pms : 0;
+      // Pression soutenue (>= 100 ms de file, la gigue tunnel courte est
+      // ignorée) : échantillon adaptatif immédiat (au lieu du timer de 250 ms)
+      // pour baisser le débit avant que la file serveur n'atteigne 300 ms et
+      // ne jette des trames.
+      if (wsServerPressureMs >= 100) pollAdaptiveStats();
+    } else {
+      wsServerPressureMs = 0;
+    }
+  }
+
   function buildWsAdaptiveSample(nowMs) {
     let fps = null;
     let throughputBps = null;
@@ -2924,7 +2989,6 @@
       const dt = (nowMs - wsAdaptivePrev.nowMs) / 1000;
       if (dt > 0) {
         fps = (wsDecodedFrames - wsAdaptivePrev.frames) / dt;
-        throughputBps = ((totalBytes - wsAdaptivePrev.bytes) * 8) / dt;
         framesDropped = wsSkippedFrames - (wsAdaptivePrev.skipped || 0);
       }
       serverDropped = Math.max(
@@ -2933,6 +2997,26 @@
       );
     } else {
       serverDropped = wsServerDropped;
+    }
+    // Débit livré lissé sur >= 250 ms : les échantillons immédiats pris sur
+    // pression (toutes les 50 ms) tomberaient entre deux rafales de livraison
+    // TCP et sous-estimeraient massivement la capacité du lien.
+    if (!wsThroughputPrev) {
+      wsThroughputPrev = { nowMs, bytes: totalBytes, bps: null };
+    } else if (nowMs - wsThroughputPrev.nowMs >= 250) {
+      const dtT = (nowMs - wsThroughputPrev.nowMs) / 1000;
+      const inst = dtT > 0 ? ((totalBytes - wsThroughputPrev.bytes) * 8) / dtT : null;
+      const prevBps = wsThroughputPrev.bps;
+      const bps =
+        inst == null
+          ? prevBps
+          : prevBps == null
+          ? inst
+          : prevBps * 0.5 + inst * 0.5;
+      wsThroughputPrev = { nowMs, bytes: totalBytes, bps };
+      throughputBps = bps;
+    } else {
+      throughputBps = wsThroughputPrev.bps;
     }
     const queueNow = wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0;
     const decodeQueueSize = Math.max(queueNow, wsQueuePeak || 0);
@@ -2962,10 +3046,19 @@
       framesDropped,
       serverDropped,
       serverPressure:
-        wsServerPressureAt > 0 && nowMs - wsServerPressureAt <= 400 ? 1 : 0,
+        wsServerPressureAt > 0 && nowMs - wsServerPressureAt <= 250 ? 1 : 0,
+      serverPressureMs:
+        wsServerPressureAt > 0 && nowMs - wsServerPressureAt <= 250
+          ? wsServerPressureMs
+          : 0,
       stallMs,
       audioQueueSize: wsAudioDecoder ? wsAudioDecoder.decodeQueueSize : null,
-      startup: wsPlaybackStartedAt > 0 && nowMs - wsPlaybackStartedAt < 7000,
+      // Tant qu'aucune image du flux courant n'est affichée (lancement,
+      // remplacement de jeu) ou pendant les 7 s qui suivent la première
+      // image, la pression serveur est ignorée : les acquittements et le
+      // débit reçu ne reflètent pas encore le lien (sinon un lancement de jeu
+      // faisait chuter Auto et le bloquait en Moyenne).
+      startup: wsPlaybackStartedAt === 0 || nowMs - wsPlaybackStartedAt < 7000,
     };
   }
 
@@ -3186,12 +3279,15 @@
     wsVideoWidth = 0;
     wsVideoHeight = 0;
     wsAdaptivePrev = null;
+    wsPlaybackStartedAt = 0;
     blackenWsCanvas();
   }
 
   function resetReplaceSurfaceState() {
     replaceSurfaceCleared = false;
     wsSuppressRender = false;
+    // L'ancien flux reprend : on refait une fenêtre de grâce de démarrage.
+    wsPlaybackStartedAt = performance.now();
   }
 
   function showVideoLoading(title, detail) {
@@ -3720,6 +3816,7 @@
       try { msg = JSON.parse(ev.data); } catch (_) { return; }
       const typ = msg.type || msg.t;
       if (typ === "audio_init") handleWsAudioInit(msg);
+      else if (typ === "video_drop") handleVideoDropMessage(msg);
     };
     sock.onclose = () => {
       if (wsAudioSocket !== sock) return;
@@ -3854,9 +3951,7 @@
         }
         wsPingPending = wsPingOutstanding.length > 0;
       } else if (typ === "video_drop") {
-        const count = Number(msg.count);
-        if (Number.isFinite(count) && count > 0) wsServerDropped += count;
-        if (msg.pressure) wsServerPressureAt = performance.now();
+        handleVideoDropMessage(msg);
       } else if (typ === "game") {
         if (msg.state === "starting") {
           launchInProgress = true;

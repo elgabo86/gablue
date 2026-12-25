@@ -2084,6 +2084,88 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   verts ; `ws_transport_headless.py`, `ws_slow_decoder_headless.py` 720p60
   (méd 38,5 ms, 0 resync) et 1080p60 décodeur lent (méd 52 ms, p95 146 ms,
   resyncs 4) verts.
+- **Fluidité tunnel : convergence Auto sous la capacité (25/12/2026)** :
+  constat dans `server.log` (tunnel Cloudflare, Auto monté à 16 Mbit/s) :
+  purge récurrente de 19–20 trames (~300 ms de gel + image clé) toutes les
+  40–60 s, baisse sévère ×0,5, prudence 6 s puis remontée — la saturation du
+  lien fait vieillir la file serveur jusqu'à `VIDEO_BACKLOG_MAX_AGE_MS`.
+  Correctifs :
+  - serveur (`server.rs`) : `video_drop` porte `pressure_ms` = âge (ms) de la
+    plus ancienne trame en attente, émis toutes les 50 ms dès qu'il atteint
+    `PRESSURE_MIN_AGE_MS = 100` (seuil relevé le 25/12 soir : à 50 ms la
+    gigue TCP/QUIC du tunnel déclenchait des baisses inutiles, chacune
+    produisant une image clé IDR de l'encodeur ; une image clé en vol est
+    ignorée via `key_guard_bytes` jusqu'à son acquittement) ; le message part
+    sur la WS audio dédiée quand elle existe (`SessionHub::send_audio_for`,
+    sinon repli WS vidéo) pour ne pas attendre derrière les octets vidéo
+    (HOL TCP) ;
+  - page (`web/app.js`) : `handleVideoDropMessage` traite `video_drop` reçu
+    sur la WS principale OU la WS audio, déclenche un échantillon adaptatif
+    immédiat dès `pressure_ms >= 100`, et lisse le débit reçu sur ≥250 ms
+    (`wsThroughputPrev`, moyenne exponentielle) car un échantillon de 50 ms
+    tombe entre deux rafales TCP ;
+  - `web/adaptive.js` : raison `pression` (ignorée pendant le démarrage 7 s
+    `startup` — vrai aussi avant la première image du flux courant, lancé ou
+    remplacé, avec remise à zéro de `wsPlaybackStartedAt` dans
+    `prepareReplaceSurface`/`handleWsVideoInit` : un lancement de jeu ne
+    déclenche plus de baisse de pression prématurée qui bloquait Auto en
+    Moyenne pour toute la partie (constaté GoldenEye 12:49) — et si
+    `pressure_ms < pressurePersistMs = 100`) — baisse
+    `min(×0,85, 0,85 × débit reçu lissé)` avec cooldown 250 ms (même après
+    une montée récente), prudence 3 s, plafond mémorisé
+    `pressureCeiling` fixé exactement au débit retenu (aucune remontée juste
+    après la baisse, même quand le facteur ×0,85 domine l'estimation),
+    relevé de 3 % après 60 s stables sans pression pour re-sonder. **Une seule baisse par épisode**
+    (`pressureConsumed`, réarmé après `pressureRearmMs = 1,5 s` sans
+    pression) : la file déjà en attente met des centaines de ms à se vider et
+    déclenchait sinon une cascade (`12:34 13,2→10,5→9,2→8,1→7,1→6,4 Mbit/s`
+    observée en tunnel réel). **Rattrapage si la saturation persiste** :
+    `pressureRetryMs = 2 s` réarme `pressureConsumed` même sans retour au
+    calme, sinon une cible encore trop haute restait bloquée avec une file à
+    100–300 ms en continu (saccades Mario Kart 12:53 à 9,2 Mbit/s après
+    16→13→9). La simple `serverPressure` reste hors
+    `congestionReasons` (test existant) et une pression courte sans perte ne
+    baisse toujours pas.
+  - **micro-coupure au changement de qualité auto (25/12/2026, mesurée)** :
+    un `enc.set_property("bitrate", …)` sur `vah264enc` (gst_helper) fait
+    émettre à l'encodeur une **image clé IDR transitoire** (NAL 9,7,8,5
+    vérifiés : 37–44 Ko à 640×360, 68 Ko à 1080p pour ~11 Ko de trame
+    normale ; testé aussi en VBR/QVBR/CQP/`cpb-size` : tous les changements
+    de propriété RC forcent l'IDR) ; sur tunnel cette rafale de ~100 ms se
+    transmet en file et se ressent comme ~0,2 s de ralenti. Conséquence :
+    garder les changements de débit rares (seuil de pression 100 ms, une
+    seule baisse par épisode, plafond = cible) et les espacer. Côté serveur, `bitrate_command_due`
+    (server.rs) laisse les **baisses immédiates** (sécurité/pression), mais
+    espace les **hausses** à ≥ 2 s (`BITRATE_UP_MIN_INTERVAL`) et ignore les
+    hausses < 5 % (`BITRATE_UP_MIN_RATIO`, donc les re-sondages +3 % ne
+    passent qu'une fois cumulés) ; côté page, `pressureCeiling == cible`
+    évite le petit changement de remontée +6 % après chaque baisse. Le
+    décrochage du cran `high/veryhigh` ne changeait pas l'échelle (1,0) ; les
+    vrais changements de résolution (`scale`) restent réservés aux seuils
+    1,4/6 Mbit/s.
+  - **Télémétrie des micro-coupures (25/12/2026)** : le client mesure
+    l'intervalle entre images présentées et envoie `{t:"stutter", gap,
+    queue, pressure, pressure_ms, bitrate, resyncs}` (WS principale, au plus
+    une fois par seconde) quand un trou ≥ 100 ms survient hors démarrage/remplacement ;
+    le serveur le journalise `STUTTER: trou client … ms`, et journalise aussi
+    `VIDEO: image clé seq=… … octets` et `QUALITE: encodeur débit=… kbit/s`
+    pour corréler une saccade avec une image clé (GOP `key-int-max=1024`
+    vérifié : `key-int-max=0` force en réalité une image clé toutes les 60
+    images ; 1024 donne bien une clé à 0/1024/2048) ou une commande de débit.
+  Preuves : `tests/adaptive_controller_test.cjs` (pression soutenue → 6,8 M
+  sur lien 8 M, plafond 6,8 M, stabilité sans remontée, re-sondage +3 % à
+  60 s, une seule baisse par épisode + réarmement, pression
+  courte/startup ignorées, baisse malgré montée récente), test Rust
+  `commandes_bitrate_espacees_et_seuil` (87 tests), banc local
+  `/tmp/opencode/test_bitrate.py` (rafale au set_property),
+  `tests/ws_congestion_headless.py --rate-bps 1000000` (proxy 8 Mbit/s : 0
+  trame serveur ignorée/purge, contre 38–77 avant),
+  `ws_congestion_headless.py` par défaut (fort étranglement 1,6 Mbit/s :
+  audio intact, baisse pression/sévère), `./check.sh` (155) et `cargo test`.
+  `tests/rust_common.py` pose
+  `GSHINE_WEB_DIR=<repo>/web` par défaut : sans ça les harnais testaient la
+  copie installée `/usr/share/gshine/web` (prioritaire dans `find_web_dir`)
+  au lieu du client du dépôt.
 - **Icônes des jeux dans la liste (TK-78)** : chaque ligne `.game-row`
   affiche l'icône du paquet `.lgp`/`.wgp` (`.icon.png` à la racine du squashfs)
   extraite comme Gablue/glauncher par `unsquashfs -no-progress -cat <paquet>

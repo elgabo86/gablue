@@ -85,7 +85,13 @@ def main() -> int:
             ln
             for ln in log.splitlines()
             if "QUALITE:" in ln
-            and ("serveur" in ln or "rtt" in ln or "gel" in ln or "pic" in ln)
+            and (
+                "serveur" in ln
+                or "rtt" in ln
+                or "gel" in ln
+                or "pic" in ln
+                or "pression" in ln
+            )
         ]
         print(
             "OK   "

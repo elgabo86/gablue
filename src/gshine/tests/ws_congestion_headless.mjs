@@ -258,9 +258,11 @@ try {
   const minBitrate = Math.min(
     ...samples.filter((s) => s.at >= slowStart).map((s) => s.bitrate || Infinity)
   );
-  const downChanges = (out.phases.rec.adaptive.controller.changes || []).filter(
-    (c) => c.direction === 'down' && c.severe
+  const allDown = (out.phases.rec.adaptive.controller.changes || []).filter(
+    (c) => c.direction === 'down'
   );
+  const downChanges = allDown.filter((c) => c.severe);
+  const pressureDownChanges = allDown.filter((c) => !c.severe && /pression/.test(c.reason || ''));
   const reasonsSeen = new Set();
   for (const s of samples.filter((s) => s.at >= slowStart)) {
     for (const r of s.reasons || []) reasonsSeen.add(r);
@@ -290,6 +292,13 @@ try {
       effective: c.effective,
       reason: c.reason,
     })),
+    allDownChanges: allDown.map((c) => ({
+      at: Math.round(c.at - slowStart),
+      bitrate: c.bitrate,
+      effective: c.effective,
+      reason: c.reason,
+      severe: !!c.severe,
+    })),
     reasonsSeen: Array.from(reasonsSeen),
     serverDrops,
     duringSamples: during.length,
@@ -314,18 +323,23 @@ try {
       JSON.stringify(out.metrics.canvas) + ')'
   );
   check(
-    downChanges.length >= 1 && minBitrate <= 5000000,
-    'Auto baisse vite sous congestion (' + downChanges.length + ' baisses sévères, min ' + out.metrics.minBitrateAfterThrottle + ' bit/s)'
+    (downChanges.length + pressureDownChanges.length) >= 1 && minBitrate <= 5000000,
+    'Auto baisse vite sous congestion (' + downChanges.length + ' baisses sévères + ' +
+      pressureDownChanges.length + ' baisses pression, min ' + out.metrics.minBitrateAfterThrottle + ' bit/s)'
   );
   check(
-    reasonsSeen.has('serveur') || reasonsSeen.has('rtt') || reasonsSeen.has('pic') || reasonsSeen.has('gel'),
+    reasonsSeen.has('pression') || reasonsSeen.has('serveur') || reasonsSeen.has('rtt') || reasonsSeen.has('pic') || reasonsSeen.has('gel'),
     'raison de congestion détectée (' + Array.from(reasonsSeen).join(',') + ')'
   );
   check(
     !out.metrics.finalServerQuality || out.metrics.finalServerQuality.effective !== 'high',
     'qualité serveur abaissée (' + JSON.stringify(out.metrics.finalServerQuality) + ')'
   );
-  check(serverDrops > 0 || resyncDelta > 0, 'ralentissement serveur signalé (drops=' + serverDrops + ', resyncs=' + resyncDelta + ')');
+  check(
+    serverDrops > 0 || resyncDelta > 0 || reasonsSeen.has('pression'),
+    'ralentissement serveur signalé (drops=' + serverDrops + ', resyncs=' + resyncDelta +
+      ', pression=' + reasonsSeen.has('pression') + ')'
+  );
 } catch (e) {
   out.error = String(e && e.stack ? e.stack : e);
   failures.push('exception: ' + e);
