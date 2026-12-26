@@ -598,7 +598,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   icônes de boutons : deux langages visuels pour le même écran (signalé le
   23/11). Partout où `pad_hints()` choisit les glyphes, la branche clavier
   passe par `key_hint` : pied de page, page d'un jeu, dialogues (remplacer,
-  identifier, date, alias, choix d'image) et prompts de saisie.
+  identifier, date, choix d'image) et prompts de saisie.
 - **« Oublier les jeux disparus »** (Réglages ▸ Entretien, dernière ligne) :
   efface les fiches des jeux qui ne sont plus dans la liste — favoris,
   historique (`recent.txt`), temps de jeu (les trois fichiers), années,
@@ -1336,17 +1336,16 @@ menu Tri saute la valeur quand aucun partage n'est monté.
 - **Options réunies** : `Options ▸` ouvre un menu — Grid, Héros, Logo, Icône
   (`✓` = déjà là), `Identifier le jeu…` (ou `Revérifier sur SteamGridDB` quand
   la marque « introuvable » est fraîche, suivi de `Revenir à l'identification
-  auto` **seulement** si le jeu est identifié à la main), `Reprendre les
-  visuels d'un jeu…` (jeu aliasé), `Date de sortie…` (année connue en bout de
-  ligne), `Mettre à jour les visuels` **seulement si le jeu est déjà
-  identifié**, `Rafraîchir la description`, et `Copier le jeu…` pour un jeu
-  hors des dossiers choisis seulement (voir *Copier un paquet*) — **suivies
-  des options de lancement du jeu** (voir ci-dessous). **Mettre à jour les
-  visuels** : une seule confirmation pour les quatre types (si des visuels
-  existent), puis oublie les fichiers/marqueurs et redemande à SteamGridDB le
-  **premier** de chaque liste (`Query::Auto` → `client.top` : cover, héros,
-  logo, icône) ; l'icône SteamGridDB remplace celle du paquet (`picked`). Une
-  ligne mène au menu d'images du
+  auto` **seulement** si le jeu est identifié à la main), `Date de sortie…`
+  (année connue en bout de ligne), `Mettre à jour les visuels` **seulement si
+  le jeu est déjà identifié**, `Rafraîchir la description`, et `Copier le
+  jeu…` pour un jeu hors des dossiers choisis seulement (voir *Copier un
+  paquet*) — **suivies des options de lancement du jeu** (voir ci-dessous).
+  **Mettre à jour les visuels** : une seule confirmation pour les quatre types
+  (si des visuels existent), puis oublie les fichiers/marqueurs et redemande à
+  SteamGridDB le **premier** de chaque liste (`Query::Auto` → `client.top` :
+  cover, héros, logo, icône) ; l'icône SteamGridDB remplace celle du paquet
+  (`picked`). Une ligne mène au menu d'images du
   type choisi. **Aucun raccourci** n'ouvre ce menu depuis la liste, ni depuis la
   page (retiré le 20/11 : `C` sur la liste, puis `I`/`G`/`H`/`L`/`C`/`R`/`D` et
   les boutons manette Y/X sur la page) : le bouton de la page est le seul
@@ -1461,15 +1460,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   ligne (alors libellée **Revérifier sur SteamGridDB**) lève la marque, oublie
   les `.miss` du jeu et relance la recherche **immédiatement** ; une marque
   fraîche évite simplement de redemander à chaque démarrage. Le filet de
-  sécurité pour ces jeux est l'**alias visuel** (« Reprendre les visuels d'un
-  jeu… ») : la liste des jeux qui ont déjà des images, `alias_visuels` copie
-  les quatre types sous la clé du jeu cible, marque `.choice` (une recherche
-  automatique ne les remplacera pas), lève la marque « introuvable » et pose
-  `<slug>.alias` dans `<cache>/marks` : **aucune résolution automatique du nom**
-  ensuite, sinon la recherche auto renommerait les fichiers copiés sous la clé
-  d'un jeu qui n'est peut-être pas le bon (constaté au banc le 23/11). Les
-  fichiers restent dans `assets/`, donc l'alias suit les autres postes ;
-  `covers::forget` (identification, remplacement) retire le marqueur.
+  sécurité pour ces jeux est l'identification manuelle (autre nom SteamGridDB)
+  ou une image perso ; les anciens marqueurs `.alias` restent respectés
+  (`covers::est_alias`) mais la liste d'alias a été retirée du menu Options.
 - **Favoris** : `F` sur la page (ou View/Share) bascule l'étoile. Les slugs sont
   écrits dans `<cache>/favorites.txt` (trié, un par ligne, écriture
   temporaire + rename) — c'est la seule mémoire, un jeu momentanément absent

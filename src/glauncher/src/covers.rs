@@ -1224,69 +1224,15 @@ pub fn oublier_introuvables(marks_root: &Path, slug: &str) {
     }
 }
 
-/// Marqueur `.<slug>.alias` : les visuels de ce jeu ont été repris d'un autre
-/// jeu (ou choisis), donc aucune recherche automatique ne doit les renommer.
+/// Marqueur `.<slug>.alias` (compatibilité avec les caches existants) : les
+/// visuels de ce jeu ne doivent pas être renommés par une recherche auto.
 pub fn alias_mark(marks_root: &Path, slug: &str) -> PathBuf {
     marks_root.join(format!("{slug}.alias"))
 }
 
-/// Vrai si le jeu a des visuels repris d'un autre jeu (alias visuel).
+/// Vrai si le jeu porte un ancien marqueur d'alias visuel.
 pub fn est_alias(marks_root: &Path, slug: &str) -> bool {
     alias_mark(marks_root, slug).is_file()
-}
-
-/// Copie les visuels d'un jeu vers un autre (alias visuel) : la réponse pour
-/// un jeu absent de SteamGridDB — un fangame reprend l'art de sa série. Les
-/// fichiers copiés sont marqués `.choice` pour le jeu cible (une recherche
-/// automatique ne les remplacera pas) et ses marques « introuvable » tombent.
-/// Rend le nombre de visuels copiés.
-pub fn alias_visuels(
-    assets: &Path,
-    marks_root: &Path,
-    source_key: &str,
-    target_key: &str,
-    slug: &str,
-) -> usize {
-    if source_key == target_key {
-        // deux paquets du MÊME jeu partagent déjà leurs visuels : copier un
-        // fichier sur lui-même le tronquerait
-        return 0;
-    }
-    let mut copies = 0;
-    // marque d'alias : un jeu aux visuels repris ne doit plus être
-    // auto-identifié (la recherche par nom renommerait les fichiers copiés
-    // sous la clé d'un jeu qui n'est peut-être pas le bon)
-    let _ = std::fs::create_dir_all(marks_root);
-    write_atomic(&alias_mark(marks_root, slug), b"");
-    for kind in ArtKind::ALL {
-        let dir = assets.join(kind.dir());
-        let marks = marks_root.join(kind.dir());
-        let mut copie = None;
-        for ext in IMAGE_EXT {
-            let source = dir.join(format!("{source_key}.{ext}"));
-            if !source.is_file() {
-                continue;
-            }
-            let cible = dir.join(format!("{target_key}.{ext}"));
-            if std::fs::copy(&source, &cible).is_ok() {
-                copie = Some(ext);
-                copies += 1;
-            }
-        }
-        let Some(garde) = copie else {
-            continue;
-        };
-        // un seul fichier fait foi pour ce type
-        for ext in IMAGE_EXT {
-            if ext != garde {
-                let _ = std::fs::remove_file(dir.join(format!("{target_key}.{ext}")));
-            }
-        }
-        let _ = std::fs::create_dir_all(&marks);
-        write_atomic(&marks.join(format!("{slug}.choice")), b"");
-        let _ = std::fs::remove_file(marks.join(format!("{slug}.miss")));
-    }
-    copies
 }
 
 /// `AAAA-MM-JJ` → jours depuis l'époque (algorithme civil_from_days inverse).
@@ -3351,21 +3297,4 @@ mod tests_absents {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn alias_copie_et_marque_le_choix() {
-        let dir = std::env::temp_dir().join(format!("glauncher-alias-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let assets = dir.join("assets");
-        let marks = dir.join("marks");
-        std::fs::create_dir_all(assets.join("grids")).expect("dossier grids");
-        std::fs::write(assets.join("grids").join("source.png"), b"png").expect("source");
-        let copies = alias_visuels(&assets, &marks, "source", "cible", "slug-cible");
-        assert_eq!(copies, 1);
-        assert_eq!(
-            std::fs::read(assets.join("grids").join("cible.png")).expect("copie"),
-            b"png"
-        );
-        assert!(marks.join("grids").join("slug-cible.choice").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

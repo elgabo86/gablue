@@ -733,12 +733,6 @@ pub enum Message {
     /// Combien de captures/vidéos par jeu (lues en fond, pour savoir si la
     /// page d'un jeu propose le bouton « Galerie »).
     GalerieComptes(std::collections::HashMap<String, usize>),
-    /// Alias visuel : choisir un autre jeu de la bibliothèque comme source.
-    AliasOpen,
-    AliasNav(i32),
-    AliasChoose(usize),
-    AliasPick,
-    AliasClose,
     /// Une vignette de galerie est prête (ou absente).
     GalleryThumb {
         path: PathBuf,
@@ -842,17 +836,6 @@ struct Picker {
 /// SteamGridDB pour un nom donné. Choisir une ligne écrit l'identification
 /// dans `assets/identities.txt` (partagée par Syncthing) et redemande les
 /// quatre visuels du jeu choisi, en fond.
-/// Menu « reprendre les visuels d'un autre jeu » : choix figé à l'ouverture,
-/// pour que la liste ne bouge pas pendant la navigation.
-#[derive(Debug, Clone)]
-struct AliasMenu {
-    /// Jeu cible (le paquet ouvert).
-    slug: String,
-    /// `(nom affiché, slug source, vignette)` des jeux qui ont déjà des visuels.
-    choix: Vec<(String, String, Option<image::Handle>)>,
-    index: usize,
-}
-
 struct IdentifyMenu {
     slug: String,
     /// Nom envoyé à SteamGridDB (modifiable, souvent l'édition en trop).
@@ -1035,9 +1018,6 @@ enum ArtMenuEntry {
     /// Retour à l'identification automatique (seulement si identification
     /// manuelle) : recherche auto non destructive puis remplacement si trouvé.
     ResetAuto,
-    /// Reprendre les visuels d'un autre jeu (alias visuel) : la réponse pour
-    /// un jeu absent de SteamGridDB, un fangame qui reprend l'art de sa série.
-    Alias,
     Date,
     /// Mettre à jour les quatre visuels d'un jeu déjà identifié : premiers
     /// résultats SteamGridDB (cover, héros, logo, icône), avec confirmation.
@@ -1075,7 +1055,7 @@ fn art_menu_entries(
     if manuel {
         entries.push(ArtMenuEntry::ResetAuto);
     }
-    entries.extend([ArtMenuEntry::Alias, ArtMenuEntry::Date]);
+    entries.push(ArtMenuEntry::Date);
     if identifie {
         entries.push(ArtMenuEntry::RefreshArt);
     }
@@ -1771,8 +1751,6 @@ pub struct App {
     identify: Option<String>,
     /// Menu d'identification : jeux proposés par SteamGridDB.
     identify_menu: Option<IdentifyMenu>,
-    /// Menu « reprendre les visuels d'un autre jeu » (alias visuel).
-    alias_menu: Option<AliasMenu>,
     /// Jeu identifié qui a **déjà** des visuels : question « les remplacer ? »
     /// avant de les effacer (par défaut sur « Non »).
     replace: Option<Replace>,
@@ -2052,7 +2030,6 @@ impl App {
             picked: None,
             identify: None,
             identify_menu: None,
-            alias_menu: None,
             replace: None,
             oublier: None,
             reset_auto: None,
@@ -2768,43 +2745,6 @@ impl App {
         self.send_cover_query(covers::Query::Search { slug, name: query });
     }
 
-    /// Relit les visuels d'un jeu depuis `assets/` (après un alias visuel) :
-    /// l'interface n'a pas de téléchargement à attendre, les fichiers sont là.
-    fn recharger_visuels(&mut self, slug: &str) {
-        let assets = self.config.assets_dir();
-        let identity = self.identities.get(slug).cloned();
-        let lire = |kind: covers::ArtKind| {
-            covers::cached_for(&assets.join(kind.dir()), identity.as_ref(), slug)
-                .and_then(|path| std::fs::read(path).ok())
-                .map(image::Handle::from_bytes)
-        };
-        let cover = lire(covers::ArtKind::Grid);
-        let hero = lire(covers::ArtKind::Hero);
-        let logo = lire(covers::ArtKind::Logo);
-        let icon = lire(covers::ArtKind::Icon);
-        for game in self.games.iter_mut().chain(self.all_games.iter_mut()) {
-            if game.slug != slug {
-                continue;
-            }
-            game.cover = cover.clone();
-            game.hero = hero.clone();
-            game.logo = logo.clone();
-            game.thumb = None;
-            if icon.is_some() {
-                game.icon = icon.clone();
-            }
-        }
-        if let Some(art) = self.artwork.get_mut(slug) {
-            art.cover = cover;
-            art.hero = hero;
-            art.logo = logo;
-            art.thumb = None;
-            if icon.is_some() {
-                art.icon = icon;
-            }
-        }
-    }
-
     /// Efface les visuels en mémoire d'un jeu (l'icône extraite du paquet,
     /// elle, est correcte par définition : on la relit du cache).
     fn forget_local_art(&mut self, slug: &str) {
@@ -2877,7 +2817,6 @@ impl App {
         bit(self.identify.is_some());
         bit(self.identify_menu.is_some());
         bit(self.reset_auto.is_some());
-        bit(self.alias_menu.is_some());
         bit(self.replace.is_some());
         bit(self.date.is_some());
         // la galerie entre en fondu ; l'aperçu d'une photo et le panneau
@@ -3449,114 +3388,6 @@ impl App {
                         }
                     }
                 }
-                Task::none()
-            }
-            Message::AliasOpen => {
-                let Some(slug) = self.current_slug() else {
-                    return Task::none();
-                };
-                let assets = self.config.assets_dir();
-                let target_key = self.key_of(&slug);
-                // ne proposer que les jeux qui ont DÉJÀ un visuel sur le
-                // disque : reprendre le néant n'aide personne. Un autre paquet
-                // du MÊME jeu partage déjà les fichiers (même clé) : inutile.
-                let choix: Vec<(String, String, Option<image::Handle>)> = self
-                    .all_games
-                    .iter()
-                    .filter(|game| game.slug != slug && self.key_of(&game.slug) != target_key)
-                    .filter(|game| {
-                        covers::has_art(&assets, self.identities.get(&game.slug), &game.slug)
-                    })
-                    .map(|game| {
-                        (
-                            game.name.clone(),
-                            game.slug.clone(),
-                            game.cover.clone().or_else(|| game.thumb.clone()),
-                        )
-                    })
-                    .collect();
-                if choix.is_empty() {
-                    self.status = Some((
-                        "aucun autre jeu n'a de visuels — choisis une image pour un jeu (Carré sur sa page) avant de la reprendre"
-                            .to_string(),
-                        true,
-                    ));
-                    return Task::none();
-                }
-                self.pause_covers();
-                self.alias_menu = Some(AliasMenu {
-                    slug,
-                    choix,
-                    index: 0,
-                });
-                Task::none()
-            }
-            Message::AliasNav(delta) => {
-                if let Some(menu) = self.alias_menu.as_mut()
-                    && !menu.choix.is_empty()
-                {
-                    let last = menu.choix.len() - 1;
-                    menu.index = (menu.index as i32 + delta).clamp(0, last as i32) as usize;
-                }
-                Task::none()
-            }
-            Message::AliasChoose(index) => {
-                if let Some(menu) = self.alias_menu.as_mut() {
-                    menu.index = index.min(menu.choix.len().saturating_sub(1));
-                }
-                Task::done(Message::AliasPick)
-            }
-            Message::AliasPick => {
-                let Some(menu) = self.alias_menu.clone() else {
-                    return Task::none();
-                };
-                let Some((nom, source, _)) = menu.choix.get(menu.index).cloned() else {
-                    return Task::none();
-                };
-                let assets = self.config.assets_dir();
-                let marks = self.config.cache_dir().join("marks");
-                let source_key = self.key_of(&source);
-                let target_key = self.key_of(&menu.slug);
-                if source_key == target_key {
-                    self.alias_menu = None;
-                    self.resume_covers();
-                    self.status = Some((
-                        "même jeu SteamGridDB : les visuels sont déjà partagés".to_string(),
-                        false,
-                    ));
-                    return Task::none();
-                }
-                let copies =
-                    covers::alias_visuels(&assets, &marks, &source_key, &target_key, &menu.slug);
-                self.alias_menu = None;
-                if copies == 0 {
-                    self.status = Some((
-                        format!("aucun visuel à reprendre de « {nom} »"),
-                        true,
-                    ));
-                    self.resume_covers();
-                    return Task::none();
-                }
-                // l'alias vaut identification visuelle : plus de marque
-                // « introuvable », et les fichiers choisis ne seront pas
-                // remplacés par une recherche
-                self.oublier_absent(&menu.slug);
-                self.forget_local_art(&menu.slug);
-                self.recharger_visuels(&menu.slug);
-                if let Some(index) = self.games.iter().position(|game| game.slug == menu.slug) {
-                    self.reset_page_assets(index);
-                }
-                self.request_thumb(&menu.slug);
-                self.status = Some((
-                    format!("{copies} visuel(s) repris de « {nom} »"),
-                    false,
-                ));
-                self.resume_covers();
-                Task::none()
-            }
-            Message::AliasClose => {
-                self.alias_menu = None;
-                self.resume_covers();
                 Task::none()
             }
             Message::DateOpen => {
@@ -4612,10 +4443,6 @@ impl App {
                             index: 0,
                         });
                         Task::none()
-                    }
-                    ArtMenuEntry::Alias => {
-                        self.art_menu = None;
-                        Task::done(Message::AliasOpen)
                     }
                     ArtMenuEntry::Copier => {
                         self.art_menu = None;
@@ -7251,21 +7078,6 @@ impl App {
                 _ => Task::none(),
             };
         }
-        // liste des jeux sources pour un alias visuel
-        if self.alias_menu.is_some() {
-            let keyboard::Event::KeyPressed { key, .. } = event else {
-                return Task::none();
-            };
-            return match key {
-                keyboard::Key::Named(Named::Escape) => Task::done(Message::AliasClose),
-                keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
-                    Task::done(Message::AliasPick)
-                }
-                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::AliasNav(-1)),
-                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::AliasNav(1)),
-                _ => Task::none(),
-            };
-        }
         // liste des jeux proposés (identification)
         if self.identify_menu.is_some() {
             let keyboard::Event::KeyPressed { key, .. } = event else {
@@ -7743,15 +7555,6 @@ impl App {
                         _ => Task::none(),
                     };
                 }
-                if self.alias_menu.is_some() {
-                    return match button {
-                        PadButton::Confirm => Task::done(Message::AliasPick),
-                        PadButton::Back => Task::done(Message::AliasClose),
-                        PadButton::Up => Task::done(Message::AliasNav(-1)),
-                        PadButton::Down => Task::done(Message::AliasNav(1)),
-                        _ => Task::none(),
-                    };
-                }
                 if self.identify_menu.is_some() {
                     return match button {
                         PadButton::Confirm => Task::done(Message::IdentifyPick),
@@ -8087,9 +7890,6 @@ impl App {
         }
         if self.identify_menu.is_some() {
             menus = stack![menus, self.identify_menu_view()].into();
-        }
-        if self.alias_menu.is_some() {
-            menus = stack![menus, self.alias_menu_view()].into();
         }
         if self.identify.is_some() {
             menus = stack![menus, self.identify_view()].into();
@@ -11110,18 +10910,6 @@ impl App {
                     ]
                     .align_y(Alignment::Center),
                 ),
-                ArtMenuEntry::Alias => container(
-                    row![
-                        text("Reprendre les visuels d'un jeu…")
-                            .size(18)
-                            .width(Fill)
-                            .color(couleur),
-                        text(if game.cover.is_some() { "✓" } else { "" })
-                            .size(14)
-                            .color(if selected { Color::BLACK } else { MUTED }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
                 ArtMenuEntry::Copier => container(
                     row![
                         text("Copier le jeu…").size(18).width(Fill).color(couleur),
@@ -11225,103 +11013,6 @@ impl App {
             .style(|_| container::Style {
                 background: Some(Background::Color(Color {
                     a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
-    }
-
-    /// Menu « reprendre les visuels d'un autre jeu » : liste des jeux qui ont
-    /// déjà des images, avec leur cover pour les reconnaître d'un coup d'œil.
-    fn alias_menu_view(&self) -> Element<'_, Message> {
-        let Some(menu) = self.alias_menu.as_ref() else {
-            return Row::new().into();
-        };
-        let cible = self
-            .all_games
-            .iter()
-            .find(|game| game.slug == menu.slug)
-            .map(|game| game.name.clone())
-            .unwrap_or_else(|| menu.slug.clone());
-
-        let mut rows = Column::new().spacing(6);
-        for (index, (nom, _slug, vignette)) in menu.choix.iter().enumerate() {
-            let selected = index == menu.index;
-            let apercu: Element<'_, Message> = match vignette {
-                Some(handle) => image(handle.clone())
-                    .width(Length::Fixed(40.0))
-                    .height(Length::Fixed(56.0))
-                    .content_fit(ContentFit::Cover)
-                    .into(),
-                None => container(Row::new())
-                    .width(Length::Fixed(40.0))
-                    .height(Length::Fixed(56.0))
-                    .into(),
-            };
-            let line = container(
-                row![
-                    apercu,
-                    text(short(nom, 58))
-                        .size(17)
-                        .width(Fill)
-                        .color(if selected { Color::BLACK } else { TEXT }),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .width(Fill)
-            .padding([7.0, 12.0])
-            .style(move |_| action_style(selected));
-            rows = rows.push(mouse_area(line).on_press(Message::AliasChoose(index)));
-        }
-
-        let help: Element<'_, Message> = if self.pad_hints() {
-            row![
-                hint(self.glyphs.confirm.clone(), "Reprendre ces visuels"),
-                hint(self.glyphs.back.clone(), "Annuler"),
-            ]
-            .spacing(18)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            row![
-                key_hint(&["Entrée"], "reprendre ces visuels"),
-                key_hint(&["Échap"], "annuler"),
-            ]
-            .spacing(18)
-            .align_y(Alignment::Center)
-            .into()
-        };
-
-        let panel = container(
-            column![
-                text(format!("Visuels de quel jeu pour « {} » ?", short(&cible, 34)))
-                    .size(18)
-                    .color(TEXT),
-                text("Le jeu garde son nom et ses options ; seuls ses visuels changent.")
-                    .size(13)
-                    .color(MUTED),
-                scrollable(rows)
-                    .style(barre_style(self.barre))
-                    .height(Length::Fixed(340.0)),
-                help,
-            ]
-            .spacing(12),
-        )
-        .padding(20)
-        .width(Length::Fixed(660.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.78,
                     ..Color::BLACK
                 })),
                 ..container::Style::default()
@@ -13218,7 +12909,7 @@ mod tests {
             .position(|e| *e == ArtMenuEntry::ResetAuto)
             .unwrap();
         assert_eq!(manuel.get(rang - 1), Some(&ArtMenuEntry::Identify));
-        assert_eq!(manuel.get(rang + 1), Some(&ArtMenuEntry::Alias));
+        assert_eq!(manuel.get(rang + 1), Some(&ArtMenuEntry::Date));
     }
 
     #[test]
