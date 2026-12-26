@@ -6,7 +6,7 @@
 //! veilleur qui sont appliqués à l'index (`apply_changes`). Rien n'est jamais
 //! écrit dans les dossiers de jeux : ils peuvent être en lecture seule.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
@@ -123,6 +123,7 @@ pub fn from_rows(
     cache: &mut ArtworkCache,
     changed: &[PathBuf],
     identities: &std::collections::BTreeMap<String, covers::Identity>,
+    manuals: &BTreeSet<String>,
 ) -> Vec<Game> {
     let icons_cache = config.icon_cache_dir();
     let covers_dir = config.cover_cache_dir();
@@ -153,7 +154,7 @@ pub fn from_rows(
 
         games.push(Game {
             path: row.path.clone(),
-            name: row.name.clone(),
+            name: nom_affiche(&row.name, identity, manuals.contains(&slug)),
             kind: row.kind,
             mtime: row.mtime,
             slug,
@@ -167,6 +168,20 @@ pub fn from_rows(
 
     games.sort_by_cached_key(|game| game.name.to_lowercase());
     games
+}
+
+/// Nom affiché d'un jeu : celui du paquet (`.wgp`/`.lgp` sans extension) par
+/// défaut, remplacé par le nom SteamGridDB quand l'identification a été
+/// **choisie à la main** (et non apprise automatiquement, qui peut être fausse).
+fn nom_affiche(paquet: &str, identity: Option<&covers::Identity>, manuel: bool) -> String {
+    if manuel
+        && let Some(nom) = identity
+            .map(|identity| identity.name.trim())
+            .filter(|nom| !nom.is_empty())
+    {
+        return nom.to_string();
+    }
+    paquet.to_string()
 }
 
 /// Même nom de paquet dans plusieurs dossiers : on ne garde que le **plus
@@ -600,6 +615,30 @@ pub fn slugify(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nom_affiche_seulement_si_identifie_a_la_main() {
+        let identite = covers::Identity {
+            id: 5483961,
+            name: "Donkey Kong: Bananza".to_string(),
+        };
+        assert_eq!(
+            nom_affiche("DKB-Recomp", Some(&identite), true),
+            "Donkey Kong: Bananza",
+            "identification manuelle : le nom du jeu remplace celui du paquet"
+        );
+        assert_eq!(
+            nom_affiche("DKB-Recomp", Some(&identite), false),
+            "DKB-Recomp",
+            "identification automatique : le nom du paquet reste"
+        );
+        assert_eq!(nom_affiche("Jeu.lgp", None, true), "Jeu.lgp");
+        let sans_nom = covers::Identity {
+            id: 1,
+            name: "  ".to_string(),
+        };
+        assert_eq!(nom_affiche("Jeu", Some(&sans_nom), true), "Jeu");
+    }
 
     #[test]
     fn slug_est_stable() {

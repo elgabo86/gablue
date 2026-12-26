@@ -1,6 +1,6 @@
 //! État, messages et interface du launcher.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -367,6 +367,15 @@ fn cover_message(event: covers::CoverEvent) -> Message {
         covers::CoverEvent::Year { slug, key, year } => Message::Year { slug, key, year },
         covers::CoverEvent::Identified { slug, identity } => Message::Identified { slug, identity },
         covers::CoverEvent::Absent { slug, requete } => Message::Absent { slug, requete },
+        covers::CoverEvent::ResetAuto {
+            slug,
+            name,
+            result,
+        } => Message::ResetAutoResult {
+            slug,
+            name,
+            result,
+        },
     }
 }
 
@@ -613,6 +622,16 @@ pub enum Message {
     IdentifyChoose(usize),
     IdentifyPick,
     IdentifyClose,
+    /// « Revenir à l'identification automatique » : confirmation, puis
+    /// réponse de la recherche auto (rien n'est modifié avant le succès).
+    ResetAutoNav(i32),
+    ResetAutoChoose(usize),
+    ResetAutoPick,
+    ResetAutoResult {
+        slug: String,
+        name: String,
+        result: Result<Option<covers::FoundGame>, String>,
+    },
     /// Menu « Options » de la page (visuels, identification, date), ouvert par
     /// la pastille de la page : aucun message pour l'ouvrir à distance.
     ArtMenuNav(i32),
@@ -897,6 +916,15 @@ struct Oublier {
     index: usize,
 }
 
+/// Confirmation « Revenir à l'identification automatique ? » : 0 = annuler
+/// (défaut), 1 = relancer l'auto. `paquet` = nom du `.wgp`/`.lgp` sur lequel
+/// l'autocomplete doit repartir (pas le nom SteamGridDB actuellement affiché).
+struct ResetAuto {
+    slug: String,
+    paquet: String,
+    index: usize,
+}
+
 /// Géométrie de la grille (ou de la mosaïque) à un instant donné. Capturée
 /// avant un changement de taille, elle sert à faire **glisser** chaque vignette
 /// de son ancienne case vers la nouvelle au lieu de la faire sauter.
@@ -989,6 +1017,9 @@ enum Swap {
 enum ArtMenuEntry {
     Kind(covers::ArtKind),
     Identify,
+    /// Retour à l'identification automatique (seulement si identification
+    /// manuelle) : recherche auto non destructive puis remplacement si trouvé.
+    ResetAuto,
     /// Reprendre les visuels d'un autre jeu (alias visuel) : la réponse pour
     /// un jeu absent de SteamGridDB, un fangame qui reprend l'art de sa série.
     Alias,
@@ -1007,16 +1038,18 @@ fn hors_des_dossiers(path: &Path, dirs: &[PathBuf]) -> bool {
     !dirs.iter().any(|dir| path.starts_with(dir))
 }
 
-fn art_menu_entries(kind: Kind, gamescope: bool, copier: bool) -> Vec<ArtMenuEntry> {
+fn art_menu_entries(kind: Kind, gamescope: bool, copier: bool, manuel: bool) -> Vec<ArtMenuEntry> {
     let mut entries = vec![
         ArtMenuEntry::Kind(covers::ArtKind::Grid),
         ArtMenuEntry::Kind(covers::ArtKind::Hero),
         ArtMenuEntry::Kind(covers::ArtKind::Logo),
         ArtMenuEntry::Kind(covers::ArtKind::Icon),
         ArtMenuEntry::Identify,
-        ArtMenuEntry::Alias,
-        ArtMenuEntry::Date,
     ];
+    if manuel {
+        entries.push(ArtMenuEntry::ResetAuto);
+    }
+    entries.extend([ArtMenuEntry::Alias, ArtMenuEntry::Date]);
     // la copie sert à **ranger** un paquet trouvé sur un disque externe dans un
     // dossier de jeux : un jeu déjà sous un `game_dirs` n'a aucune destination
     // qui ne soit pas la sienne, la ligne n'aurait rien à proposer
@@ -1702,10 +1735,18 @@ pub struct App {
     replace: Option<Replace>,
     /// Dialogue « Oublier les jeux disparus ».
     oublier: Option<Oublier>,
+    /// Confirmation « Revenir à l'identification automatique ? ».
+    reset_auto: Option<ResetAuto>,
+    /// Slug en attente de la réponse auto : garde contre une réponse arrivée
+    /// après un autre choix (identification manuelle entre-temps).
+    reset_auto_attente: Option<String>,
     /// Identifications retenues, par jeu (`assets/identities.txt`, partagé
     /// par Syncthing) : id SteamGridDB exact, pour que ce jeu ne retombe pas
     /// sur le premier résultat de l'autocomplete.
     identities: BTreeMap<String, covers::Identity>,
+    /// Slugs identifiés **à la main** (`assets/manuals.txt`, partagé) : seuls
+    /// ces jeux affichent le nom SteamGridDB au lieu du nom de leur paquet.
+    manuals: BTreeSet<String>,
     /// Jeux marqués « introuvable sur SteamGridDB », datés (`assets/absents.txt`,
     /// partagé). Une marque fraîche évite une recherche à chaque démarrage ;
     /// elle expire (30 jours) et se lève dès qu'une identification réussit.
@@ -1783,6 +1824,7 @@ impl App {
         // identifications partagées (même dossier Syncthing que les visuels) :
         // elles nomment les fichiers, donc lues AVANT la bibliothèque
         let identities = covers::load_identities(&covers::identities_path(&config.assets_dir()));
+        let manuals = covers::load_manuals(&covers::manuals_path(&config.assets_dir()));
         let absents = covers::load_absents(&covers::absents_path(&config.assets_dir()));
         let (bus, receiver) = unbounded();
         let _ = BUS.set(bus);
@@ -1832,7 +1874,7 @@ impl App {
             .ok()
             .and_then(|db| db.as_ref().and_then(|db| db.all().ok()))
             .unwrap_or_default();
-        let all_games = library::from_rows(&config, &rows, &mut artwork, &[], &identities);
+        let all_games = library::from_rows(&config, &rows, &mut artwork, &[], &identities, &manuals);
         let favorites = favorites::load(&config.favorites_path());
         let recent = recent::load(&recent::path(&config.cache_dir()));
         // temps de jeu : avec les sauvegardes (lgp-saves / LocalSavesWGP).
@@ -1965,7 +2007,10 @@ impl App {
             alias_menu: None,
             replace: None,
             oublier: None,
+            reset_auto: None,
+            reset_auto_attente: None,
             identities,
+            manuals,
             absents,
             date: None,
             asked_year: None,
@@ -2135,6 +2180,7 @@ impl App {
             && self.picker.is_none()
             && self.identify.is_none()
             && self.identify_menu.is_none()
+            && self.reset_auto.is_none()
             && self.replace.is_none()
             && self.date.is_none()
             && self.to_launch.is_none()
@@ -2228,6 +2274,7 @@ impl App {
             || self.picker.is_some()
             || self.identify.is_some()
             || self.identify_menu.is_some()
+            || self.reset_auto.is_some()
             || self.date.is_some()
         {
             return false;
@@ -2458,6 +2505,8 @@ impl App {
     /// partagé (`assets/identities.txt`), puis met les visuels à jour — en
     /// demandant d'abord quand le paquet en a déjà (voir [`Replace`]).
     fn apply_identity(&mut self, slug: &str, game: covers::FoundGame) {
+        // un autre choix manuel annule une éventuelle recherche de retour auto
+        self.reset_auto_attente = None;
         // le jeu existe (on vient de le choisir) : la marque « introuvable »
         // est fausse
         self.oublier_absent(slug);
@@ -2481,6 +2530,13 @@ impl App {
             &identities,
         );
         self.identities = identities;
+        // choix explicitement fait par l'utilisateur : son nom devient le nom
+        // affiché du jeu (et non le nom du `.wgp`/`.lgp`), partagé comme
+        // l'identification
+        let assets = self.config.assets_dir();
+        covers::mark_manual(&covers::manuals_path(&assets), slug);
+        self.manuals.insert(slug.to_string());
+        self.renommer_jeu(slug, &game.name);
         // le jeu identifié apporte sa date (ou « pas de date »), rangée sous
         // la clé du jeu
         let key = self.key_of(slug);
@@ -2516,6 +2572,37 @@ impl App {
         }
 
         self.replace_art(slug, &game, &old_key);
+    }
+
+    /// Remplace le nom affiché d'un jeu identifié à la main par son nom
+    /// SteamGridDB, en gardant la sélection et la page ouverte sur le même jeu
+    /// malgré le réordonnancement alphabétique.
+    fn renommer_jeu(&mut self, slug: &str, nom: &str) {
+        let nom = nom.trim();
+        if nom.is_empty() {
+            return;
+        }
+        let selected_slug = self.games.get(self.selected).map(|game| game.slug.clone());
+        let page_slug = self.page_game().map(|game| game.slug.clone());
+        for game in self.all_games.iter_mut().chain(self.games.iter_mut()) {
+            if game.slug == slug {
+                game.name = nom.to_string();
+            }
+        }
+        self.all_games
+            .sort_by_cached_key(|game| game.name.to_lowercase());
+        self.sort_games();
+        if let Some(selected) = selected_slug
+            && let Some(index) = self.games.iter().position(|game| game.slug == selected)
+        {
+            self.selected = index;
+        }
+        if let (Some(page), Some(page_slug)) = (self.page.as_mut(), page_slug)
+            && let Some(index) = self.games.iter().position(|game| game.slug == page_slug)
+        {
+            page.index = index;
+        }
+        self.update_scroll_target();
     }
 
     /// Efface les visuels de l'ancien jeu et redemande les quatre types du jeu
@@ -2567,6 +2654,8 @@ impl App {
     /// d'entrée commun du prompt (Croix sur « Identifier ») et de
     /// « Revérifier » sur un jeu marqué introuvable.
     fn recherche_identite(&mut self, slug: String, query: String) {
+        // la recherche est urgente : on coupe les vignettes d'un menu éventuel
+        covers::cancel_choices();
         let current = self.identities.get(&slug).map(|identity| identity.id);
         self.identify_menu = Some(IdentifyMenu {
             slug: slug.clone(),
@@ -2691,6 +2780,7 @@ impl App {
         bit(self.picker.is_some());
         bit(self.identify.is_some());
         bit(self.identify_menu.is_some());
+        bit(self.reset_auto.is_some());
         bit(self.alias_menu.is_some());
         bit(self.replace.is_some());
         bit(self.date.is_some());
@@ -2943,6 +3033,9 @@ impl App {
                     return Task::none();
                 };
                 let (slug, name) = (game.slug.clone(), game.name.clone());
+                // un menu précédent encore en cours ne doit pas continuer à
+                // télécharger ses vignettes
+                covers::cancel_choices();
 
                 // l'icône du paquet est proposée avec les icônes SteamGridDB :
                 // elle reste sélectionnable même après un choix distant
@@ -3015,8 +3108,14 @@ impl App {
                         .unwrap_or_default()
                 });
                 self.identify = Some(name);
-                // le menu des visuels laisse la place au prompt
+                // le menu des visuels et le choix d'image laissent la place au
+                // prompt : le worker ne doit plus télécharger leurs vignettes
                 self.art_menu = None;
+                self.picker = None;
+                covers::cancel_choices();
+                if self.page.is_none() {
+                    self.resume_covers();
+                }
                 // session console : aucun clavier physique, le prompt ouvre
                 // celui de l'overlay (frappe uinput dans la fenêtre active)
                 self.clavier_console();
@@ -3113,7 +3212,7 @@ impl App {
                 let Some(menu) = self.identify_menu.as_ref() else {
                     return Task::none();
                 };
-                // erreur réseau ou liste vide : A relance la recherche
+                // erreur réseau : A relance la recherche
                 if let Some(error) = menu.error.clone() {
                     let (slug, query) = (menu.slug.clone(), menu.query.clone());
                     if let Some(menu) = self.identify_menu.as_mut() {
@@ -3122,6 +3221,11 @@ impl App {
                     }
                     self.send_cover_query(covers::Query::Search { slug, name: query });
                     return Task::none();
+                }
+                // liste vide : au lieu de ne rien faire, A/Croix rouvre le
+                // prompt pour corriger le nom (R n'existe pas à la manette)
+                if menu.games.is_empty() {
+                    return Task::done(Message::IdentifyOpen);
                 }
                 let Some(game) = menu.games.get(menu.index).cloned() else {
                     return Task::none();
@@ -3133,6 +3237,122 @@ impl App {
             Message::IdentifyClose => {
                 self.identify = None;
                 self.identify_menu = None;
+                Task::none()
+            }
+            Message::ResetAutoNav(delta) => {
+                if let Some(dialog) = self.reset_auto.as_mut() {
+                    dialog.index = (dialog.index as i32 + delta).clamp(0, 1) as usize;
+                }
+                Task::none()
+            }
+            Message::ResetAutoChoose(index) => {
+                if let Some(dialog) = self.reset_auto.as_mut() {
+                    dialog.index = index.min(1);
+                }
+                Task::done(Message::ResetAutoPick)
+            }
+            Message::ResetAutoPick => {
+                let Some(dialog) = self.reset_auto.take() else {
+                    return Task::none();
+                };
+                if dialog.index == 0 {
+                    return Task::none();
+                }
+                if self.reset_auto_attente.is_some() {
+                    self.status = Some((
+                        "recherche automatique déjà en cours…".to_string(),
+                        false,
+                    ));
+                    return Task::none();
+                }
+                self.reset_auto_attente = Some(dialog.slug.clone());
+                self.status = Some((
+                    format!("recherche automatique de « {} »…", dialog.paquet),
+                    false,
+                ));
+                self.send_cover_query(covers::Query::ResetAuto {
+                    slug: dialog.slug,
+                    name: dialog.paquet,
+                });
+                Task::none()
+            }
+            Message::ResetAutoResult {
+                slug,
+                name,
+                result,
+            } => {
+                // réponse d'une recherche abandonnée (autre choix entre-temps)
+                if self.reset_auto_attente.as_deref() != Some(slug.as_str()) {
+                    return Task::none();
+                }
+                self.reset_auto_attente = None;
+                match result {
+                    Err(error) => {
+                        eprintln!("glauncher : retour auto « {name} » : {error}");
+                        self.status = Some((
+                            format!(
+                                "recherche automatique impossible — identification manuelle conservée ({error})"
+                            ),
+                            true,
+                        ));
+                    }
+                    Ok(None) => {
+                        eprintln!(
+                            "glauncher : retour auto « {name} » : aucun jeu — identification manuelle conservée"
+                        );
+                        self.status = Some((
+                            "aucune correspondance automatique — identification manuelle et visuels conservés"
+                                .to_string(),
+                            false,
+                        ));
+                    }
+                    Ok(Some(game)) => {
+                        // transaction acceptée : on remplace seulement
+                        // maintenant l'identification manuelle et ses visuels
+                        let old_key = self.key_of(&slug);
+                        let assets = self.config.assets_dir();
+                        covers::unmark_manual(&covers::manuals_path(&assets), &slug);
+                        self.manuals.remove(&slug);
+                        let mut identities = self.identities.clone();
+                        identities.insert(
+                            slug.clone(),
+                            covers::Identity {
+                                id: game.id,
+                                name: game.name.clone(),
+                            },
+                        );
+                        covers::save_identities(&covers::identities_path(&assets), &identities);
+                        self.identities = identities;
+                        // le nom redevient celui du paquet (l'auto ne renomme pas)
+                        self.renommer_jeu(&slug, &name);
+                        let key = self.key_of(&slug);
+                        self.remember_year(&key, game.year);
+                        if old_key == key {
+                            // même jeu que l'auto : les visuels sont déjà les bons
+                            let _ = std::fs::remove_file(covers::alias_mark(
+                                &self.config.cache_dir().join("marks"),
+                                &slug,
+                            ));
+                            self.status = Some((
+                                format!(
+                                    "identification automatique : {} (visuels conservés)",
+                                    game.name
+                                ),
+                                false,
+                            ));
+                            self.resume_covers();
+                        } else {
+                            self.replace_art(&slug, &game, &old_key);
+                            self.status = Some((
+                                format!(
+                                    "identification automatique : {} (visuels remplacés)",
+                                    game.name
+                                ),
+                                false,
+                            ));
+                        }
+                    }
+                }
                 Task::none()
             }
             Message::AliasOpen => {
@@ -3255,6 +3475,7 @@ impl App {
                         .unwrap_or_default(),
                 );
                 self.art_menu = None;
+                covers::cancel_choices();
                 self.clavier_console();
                 Task::batch([
                     operation::focus(self.input_id.clone()),
@@ -3654,6 +3875,7 @@ impl App {
                 self.identify = None;
                 self.identify_menu = None;
                 if was_open {
+                    covers::cancel_choices();
                     self.resume_covers();
                 }
                 Task::none()
@@ -3728,6 +3950,9 @@ impl App {
                 let (slug, kind) = (picker.slug.clone(), picker.kind);
                 let (url, ext) = (choice.url.clone(), choice.ext.clone());
                 let key = self.key_of(&slug);
+                // le choix passe devant : le worker coupe la file de
+                // vignettes du menu avant de télécharger l'image choisie
+                covers::cancel_choices();
                 self.send_cover_query(covers::Query::Pick {
                     slug: slug.clone(),
                     key,
@@ -4225,6 +4450,28 @@ impl App {
                             return Task::none();
                         }
                         Task::done(Message::IdentifyOpen)
+                    }
+                    ArtMenuEntry::ResetAuto => {
+                        self.art_menu = None;
+                        let Some(game) = self.jeu_courant() else {
+                            return Task::none();
+                        };
+                        if !self.manuals.contains(&game.slug) {
+                            return Task::none();
+                        }
+                        // l'auto repart du nom du paquet, jamais du nom
+                        // SteamGridDB de l'identification manuelle
+                        let paquet = game
+                            .path
+                            .file_stem()
+                            .map(|stem| stem.to_string_lossy().to_string())
+                            .unwrap_or_else(|| game.name.clone());
+                        self.reset_auto = Some(ResetAuto {
+                            slug: game.slug.clone(),
+                            paquet,
+                            index: 0,
+                        });
+                        Task::none()
                     }
                     ArtMenuEntry::Alias => {
                         self.art_menu = None;
@@ -5784,6 +6031,8 @@ impl App {
         self.years.retain(|slug, _| garde.contains(slug));
         covers::oublier_slugs(&covers::identities_path(&assets), &garde);
         self.identities.retain(|slug, _| garde.contains(slug));
+        covers::retain_manuals(&covers::manuals_path(&assets), &garde);
+        self.manuals.retain(|slug| garde.contains(slug));
 
         pergame::oublier(&garde);
 
@@ -5980,6 +6229,7 @@ impl App {
             &mut self.artwork,
             &refresh.changed,
             &self.identities,
+            &self.manuals,
         );
         self.games = self.all_games.clone();
         self.apply_filter();
@@ -6838,6 +7088,24 @@ impl App {
             };
         }
 
+        // « revenir à l'identification automatique ? » : « Annuler » par défaut
+        if self.reset_auto.is_some() {
+            let keyboard::Event::KeyPressed { key, .. } = event else {
+                return Task::none();
+            };
+            return match key {
+                keyboard::Key::Named(Named::Escape) => Task::done(Message::ResetAutoChoose(0)),
+                keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                    Task::done(Message::ResetAutoPick)
+                }
+                keyboard::Key::Named(Named::ArrowLeft) | keyboard::Key::Named(Named::Tab) => {
+                    Task::done(Message::ResetAutoNav(-1))
+                }
+                keyboard::Key::Named(Named::ArrowRight) => Task::done(Message::ResetAutoNav(1)),
+                _ => Task::none(),
+            };
+        }
+
         // « remplacer les visuels ? » : « Non » est sélectionné, donc Entrée
         // garde tout ; Échap fait la même chose
         if self.replace.is_some() {
@@ -7359,6 +7627,17 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                // « revenir à l'identification automatique ? » : A valide le
+                // choix courant (« Annuler » à l'ouverture), B annule
+                if self.reset_auto.is_some() {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::ResetAutoPick),
+                        PadButton::Back => Task::done(Message::ResetAutoChoose(0)),
+                        PadButton::Left => Task::done(Message::ResetAutoNav(-1)),
+                        PadButton::Right => Task::done(Message::ResetAutoNav(1)),
+                        _ => Task::none(),
+                    };
+                }
                 if self.art_menu.is_some() {
                     return match button {
                         PadButton::Confirm => Task::done(Message::ArtMenuPick),
@@ -7577,6 +7856,9 @@ impl App {
         }
         if self.oublier.is_some() {
             menus = stack![menus, self.oublier_view()].into();
+        }
+        if self.reset_auto.is_some() {
+            menus = stack![menus, self.reset_auto_view()].into();
         }
         if self.copy_menu.is_some() {
             menus = stack![menus, self.copy_menu_view()].into();
@@ -8315,7 +8597,10 @@ impl App {
     fn art_entries(&self) -> Vec<ArtMenuEntry> {
         let kind = self.art_kind();
         let copier = self.jeu_courant().is_some_and(|game| self.copiable(game));
-        art_menu_entries(kind, self.art_options().gamescope, copier)
+        let manuel = self
+            .page_game()
+            .is_some_and(|game| self.manuals.contains(&game.slug));
+        art_menu_entries(kind, self.art_options().gamescope, copier, manuel)
     }
 
     /// Le paquet est-il hors de tout dossier de jeux choisi ? Seul ce cas a une
@@ -8535,6 +8820,91 @@ impl App {
             .into()
     }
 
+    /// Confirmation « Revenir à l'identification automatique ? » : « Annuler »
+    /// par défaut ; les visuels et l'identification manuelle ne sont remplacés
+    /// que si la recherche auto trouve un jeu.
+    fn reset_auto_view(&self) -> Element<'_, Message> {
+        let Some(dialog) = &self.reset_auto else {
+            return Row::new().into();
+        };
+        let ancien = self
+            .identities
+            .get(&dialog.slug)
+            .map(|identity| identity.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| dialog.slug.clone());
+
+        let mut actions = Row::new().spacing(12).align_y(Alignment::Center);
+        for (index, label) in ["Annuler", "Remettre en auto"].into_iter().enumerate() {
+            let selected = index == dialog.index;
+            let bouton = container(
+                text(label)
+                    .size(16)
+                    .color(if selected { Color::BLACK } else { TEXT }),
+            )
+            .padding([9.0, 18.0])
+            .style(move |_| action_style(selected));
+            actions = actions.push(mouse_area(bouton).on_press(Message::ResetAutoChoose(index)));
+        }
+
+        let help: Element<'_, Message> = if self.pad_hints() {
+            row![
+                hint(self.glyphs.confirm.clone(), "Valider"),
+                hint(self.glyphs.back.clone(), "Annuler"),
+            ]
+            .spacing(18)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                key_hint(&["←", "→"], "choisir"),
+                key_hint(&["Entrée"], "valider"),
+                key_hint(&["Échap"], "annuler"),
+            ]
+            .spacing(18)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let panel = container(
+            column![
+                text("Revenir à l'identification automatique ?")
+                    .size(18)
+                    .color(TEXT),
+                text(format!(
+                    "Retire l'identification manuelle de « {ancien} » et relance la recherche \
+                     automatique sur le nom du paquet « {} ». Les visuels actuels ne sont \
+                     supprimés que si un jeu est trouvé : sinon l'identification manuelle et \
+                     ses visuels sont conservés.",
+                    dialog.paquet
+                ))
+                .size(14)
+                .color(MUTED),
+                actions,
+                help,
+            ]
+            .spacing(14),
+        )
+        .padding(20)
+        .width(Length::Fixed(660.0))
+        .style(|_| picker_panel_style());
+
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .padding(24)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.72,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     /// Question posée après une identification : « ce paquet a déjà des
     /// visuels, on les remplace ? ». « Non » est sélectionné par défaut : un
     /// appui malheureux ne détruit pas des images choisies à la main.
@@ -8634,12 +9004,23 @@ impl App {
         } else if let Some(error) = &menu.error {
             text(error.clone()).size(14).color(DANGER).into()
         } else if menu.games.is_empty() {
-            text(
-                "aucun jeu trouvé — corrige le nom (R) : le jeu n'est peut-être \
-                 tout simplement pas dans SteamGridDB",
+            let corriger = mouse_area(
+                container(text("Corriger le nom").size(15).color(TEXT))
+                    .padding([7.0, 14.0])
+                    .style(|_| action_style(false)),
             )
-            .size(14)
-            .color(MUTED)
+            .on_press(Message::IdentifyOpen);
+            column![
+                text(
+                    "aucun jeu trouvé — corrige le nom (R ou Croix) : le jeu \
+                     n'est peut-être tout simplement pas dans SteamGridDB",
+                )
+                .size(14)
+                .color(MUTED),
+                corriger,
+            ]
+            .spacing(10)
+            .align_x(Alignment::Center)
             .into()
         } else {
             let mut rows = Column::new().spacing(6);
@@ -8675,9 +9056,13 @@ impl App {
                 .into()
         };
 
+        let vide = !menu.loading && menu.error.is_none() && menu.games.is_empty();
         let help: Element<'_, Message> = if self.pad_hints() {
             row![
-                hint(self.glyphs.confirm.clone(), "Identifier"),
+                hint(
+                    self.glyphs.confirm.clone(),
+                    if vide { "Corriger le nom" } else { "Identifier" },
+                ),
                 hint(self.glyphs.back.clone(), "Annuler"),
             ]
             .spacing(18)
@@ -10260,7 +10645,12 @@ impl App {
         let absent = self.absents.get(&game.slug).filter(|absent| covers::absent_frais(absent));
         let year = self.year_of(&game.slug);
         let options = self.art_options();
-        let entries = art_menu_entries(game.kind, options.gamescope, self.copiable(game));
+        let entries = art_menu_entries(
+            game.kind,
+            options.gamescope,
+            self.copiable(game),
+            self.manuals.contains(&game.slug),
+        );
 
         let mut rows = Column::new().spacing(6);
         for (index, entry) in entries.iter().enumerate() {
@@ -10348,6 +10738,20 @@ impl App {
                             Color::BLACK
                         } else if absent.is_some() {
                             DANGER
+                        } else {
+                            MUTED
+                        }),
+                    ]
+                    .align_y(Alignment::Center),
+                ),
+                ArtMenuEntry::ResetAuto => container(
+                    row![
+                        text("Revenir à l'identification auto")
+                            .size(18)
+                            .width(Fill)
+                            .color(couleur),
+                        text("↺").size(14).color(if selected {
+                            Color::BLACK
                         } else {
                             MUTED
                         }),
@@ -12368,9 +12772,24 @@ mod tests {
     /// après sa ligne (on vient de l'activer, c'est là qu'on la cherche) ;
     /// `.wgp` garde « manettes Xbox » en dernier.
     #[test]
+    fn retour_auto_seulement_si_identification_manuelle() {
+        let auto = art_menu_entries(Kind::Lgp, false, true, false);
+        let manuel = art_menu_entries(Kind::Lgp, false, true, true);
+        assert!(!auto.contains(&ArtMenuEntry::ResetAuto));
+        assert!(manuel.contains(&ArtMenuEntry::ResetAuto));
+        assert_eq!(manuel.len(), auto.len() + 1);
+        let rang = manuel
+            .iter()
+            .position(|e| *e == ArtMenuEntry::ResetAuto)
+            .unwrap();
+        assert_eq!(manuel.get(rang - 1), Some(&ArtMenuEntry::Identify));
+        assert_eq!(manuel.get(rang + 1), Some(&ArtMenuEntry::Alias));
+    }
+
+    #[test]
     fn resolution_seulement_dans_gamescope() {
-        let sans = art_menu_entries(Kind::Lgp, false, true);
-        let avec = art_menu_entries(Kind::Lgp, true, true);
+        let sans = art_menu_entries(Kind::Lgp, false, true, false);
+        let avec = art_menu_entries(Kind::Lgp, true, true, false);
         assert!(!sans.contains(&ArtMenuEntry::Resolution));
         assert!(avec.contains(&ArtMenuEntry::Resolution));
         let rang = avec
@@ -12383,7 +12802,7 @@ mod tests {
             sans.len() + 1,
             "une seule ligne ajoutée par gamescope"
         );
-        let wgp = art_menu_entries(Kind::Wgp, true, true);
+        let wgp = art_menu_entries(Kind::Wgp, true, true, false);
         assert_eq!(wgp.last(), Some(&ArtMenuEntry::Xbox));
     }
 
@@ -12407,9 +12826,9 @@ mod tests {
             Path::new("/home/gab/Games-du-midi/x.lgp"),
             &depots
         ));
-        let dedans = art_menu_entries(Kind::Lgp, false, false);
+        let dedans = art_menu_entries(Kind::Lgp, false, false, false);
         assert!(!dedans.contains(&ArtMenuEntry::Copier));
-        let dehors = art_menu_entries(Kind::Lgp, false, true);
+        let dehors = art_menu_entries(Kind::Lgp, false, true, false);
         assert!(dehors.contains(&ArtMenuEntry::Copier));
         assert_eq!(dehors.len(), dedans.len() + 1);
     }

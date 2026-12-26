@@ -24,9 +24,9 @@
 //! différents (ou deux amis par Syncthing) tombent donc sur les mêmes fichiers
 //! et ne téléchargent qu'une fois.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -34,8 +34,10 @@ use serde_json::{Value, json};
 
 const BASE: &str = "https://www.steamgriddb.com";
 const AGENT: &str = "glauncher/0.1 (Gablue)";
-/// Nombre d'images proposées dans le menu.
-const MAX_CHOICES: usize = 12;
+/// Taille d'une page de l'API publique (le serveur plafonne à 48 même si on
+/// demande davantage). Le menu lit toutes les pages : aucune image n'est
+/// écartée par un plafond arbitraire.
+const PAGE_LIMIT: usize = 48;
 /// Délai entre deux requêtes (le service est gratuit, on reste poli).
 const THROTTLE: Duration = Duration::from_millis(250);
 /// Un « pas trouvé » n'est réessayé qu'après ce délai.
@@ -153,6 +155,11 @@ pub enum Query {
         id: Option<u64>,
         key: Option<String>,
     },
+    /// « Revenir à l'identification automatique » : cherche le premier
+    /// résultat de l'autocomplete sur le nom du paquet, **sans rien modifier**
+    /// dans les fichiers ni le cache (l'appelant ne remplace l'identification
+    /// manuelle et ses visuels que si un jeu est trouvé).
+    ResetAuto { slug: String, name: String },
 }
 
 /// Jeu trouvé par l'autocomplete de SteamGridDB (menu d'identification).
@@ -268,6 +275,13 @@ pub enum CoverEvent {
     /// datée dans `assets/absents.txt` (partagé), pour ne pas la refaire à
     /// chaque démarrage et pour l'afficher dans les options (revérifiable).
     Absent { slug: String, requete: String },
+    /// Réponse à `Query::ResetAuto` : le premier jeu de l'autocomplete (ou
+    /// aucun), ou l'erreur réseau. Rien n'a encore été modifié.
+    ResetAuto {
+        slug: String,
+        name: String,
+        result: Result<Option<FoundGame>, String>,
+    },
 }
 
 /// Travail en attente du worker, réparti en deux voies.
@@ -517,6 +531,7 @@ where
                     } => {
                         // même résolution que `Auto` : l'identification apprise
                         // ici est celle sous laquelle le choix sera écrit
+                        let generation = CHOICES_GEN.load(Ordering::Relaxed);
                         let game = match id {
                             Some(id) => FoundGame {
                                 id,
@@ -549,11 +564,14 @@ where
                         };
                         match client.assets(game.id, kind) {
                         Ok(candidates) => {
-                            let premiers: Vec<Candidate> =
-                                candidates.into_iter().take(MAX_CHOICES).collect();
+                            // Le menu a pu être fermé ou remplacé pendant la
+                            // lecture des pages : inutile d'envoyer cette liste.
+                            if CHOICES_GEN.load(Ordering::Relaxed) != generation {
+                                continue;
+                            }
                             eprintln!(
                                 "glauncher : {} {} proposé(s) pour « {name} », vignettes en cours",
-                                premiers.len(),
+                                candidates.len(),
                                 kind.label().to_lowercase()
                             );
                             // Le menu s'ouvre TOUT DE SUITE, avec une case par
@@ -565,7 +583,7 @@ where
                             emit(CoverEvent::Choices {
                                 slug: slug.clone(),
                                 kind,
-                                choices: premiers
+                                choices: candidates
                                     .iter()
                                     .map(|candidate| Choice {
                                         url: candidate.url.clone(),
@@ -575,7 +593,13 @@ where
                                     .collect(),
                             });
                             let mut pretes = 0;
-                            for candidate in premiers {
+                            for candidate in candidates {
+                                // Menu fermé ou image choisie : on laisse les
+                                // vignettes restantes vides pour rendre la main
+                                // tout de suite (le choix part en urgent).
+                                if CHOICES_GEN.load(Ordering::Relaxed) != generation {
+                                    break;
+                                }
                                 if let Ok(thumb) = http_get(&candidate.thumb, &[]) {
                                     pretes += 1;
                                     emit(CoverEvent::Choice {
@@ -715,6 +739,39 @@ where
                         }
                     },
 
+                    // --- retour à l'identification automatique (sans écrire) ---
+                    Query::ResetAuto { slug, name } => {
+                        match client.find(&name, None) {
+                            Ok(Some(game)) => {
+                                eprintln!(
+                                    "glauncher : retour auto « {name} » → {} (id {})",
+                                    game.name, game.id
+                                );
+                                emit(CoverEvent::ResetAuto {
+                                    slug,
+                                    name,
+                                    result: Ok(Some(game)),
+                                });
+                            }
+                            Ok(None) => {
+                                eprintln!("glauncher : retour auto « {name} » : aucun jeu");
+                                emit(CoverEvent::ResetAuto {
+                                    slug,
+                                    name,
+                                    result: Ok(None),
+                                });
+                            }
+                            Err(error) => {
+                                eprintln!("glauncher : retour auto « {name} » : {error}");
+                                emit(CoverEvent::ResetAuto {
+                                    slug,
+                                    name,
+                                    result: Err(error),
+                                });
+                            }
+                        }
+                    }
+
                     // --- année de sortie (page d'un jeu) ---
                     Query::Year {
                         slug,
@@ -801,6 +858,71 @@ pub struct UpdateReport {
 /// lisible dans le fichier partagé et sert à la mise à jour de la date.
 pub fn identities_path(assets: &Path) -> PathBuf {
     assets.join("identities.txt")
+}
+
+/// Fichier partagé des identifications **choisies à la main** (`assets/`) :
+/// un slug par ligne. Seuls ces jeux affichent le nom SteamGridDB à la place
+/// du nom de leur `.wgp`/`.lgp` — une identification automatique peut être
+/// fausse (premier résultat de l'autocomplete) et ne renomme donc jamais le
+/// titre visible.
+pub fn manuals_path(assets: &Path) -> PathBuf {
+    assets.join("manuals.txt")
+}
+
+pub fn load_manuals(path: &Path) -> BTreeSet<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn write_manuals(path: &Path, all: &BTreeSet<String>) {
+    if all.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let mut text = String::from("# identifications choisies à la main : slug\n");
+    for slug in all {
+        text.push_str(slug);
+        text.push('\n');
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    write_atomic(path, text.as_bytes());
+}
+
+/// Retient que `slug` a été identifié à la main (fusion, écriture atomique).
+pub fn mark_manual(path: &Path, slug: &str) {
+    let mut all = load_manuals(path);
+    if all.insert(slug.to_string()) {
+        write_manuals(path, &all);
+    }
+}
+
+/// Retire `slug` des identifications manuelles (retour à l'auto accepté).
+pub fn unmark_manual(path: &Path, slug: &str) {
+    let mut all = load_manuals(path);
+    if all.remove(slug) {
+        write_manuals(path, &all);
+    }
+}
+
+/// Retire de `manuals.txt` les jeux qui ne sont plus présents.
+pub fn retain_manuals(path: &Path, garde: &std::collections::HashSet<String>) {
+    if !path.is_file() {
+        return;
+    }
+    let mut all: BTreeSet<String> = load_manuals(path);
+    let avant = all.len();
+    all.retain(|slug| garde.contains(slug));
+    if all.len() == avant {
+        return;
+    }
+    write_manuals(path, &all);
 }
 
 /// Lit `identities.txt` (fichier absent ou lignes illisibles ignorées).
@@ -2212,33 +2334,65 @@ impl Client {
             ("Referer", BASE),
         ];
 
-        let payload = json!({
-            "game_id": [game_id],
-            "asset_type": kind.api(),
-            "limit": 24,
-            "page": 0,
-        })
-        .to_string();
-        let mut post_headers = headers.to_vec();
-        post_headers.push(("Content-Type", "application/json"));
-        let body = http_post(
-            &format!("{BASE}/api/public/search/assets"),
-            &post_headers,
-            &payload,
-        )?;
-        let json = parse_json(&body)?;
-        let assets = &json["data"]["assets"];
+        // Toutes les pages : le site en affiche 48 par page et pagine sur
+        // l'ensemble (428 grilles pour Doom) ; s'arrêter à la première page
+        // faisait passer des centaines d'images pour inexistantes. L'ordre
+        // `score_desc` est celui par défaut de la page du site, donc la
+        // première image de la liste est bien celle que le site met en tête
+        // (vérifié sur /game/5247686/grids : 658845).
+        let mut tous: Vec<Value> = Vec::new();
+        let mut page = 0u64;
+        loop {
+            let payload = json!({
+                "game_id": [game_id],
+                "asset_type": kind.api(),
+                "limit": PAGE_LIMIT,
+                "page": page,
+                "order": "score_desc",
+            })
+            .to_string();
+            let mut post_headers = headers.to_vec();
+            post_headers.push(("Content-Type", "application/json"));
+            let body = http_post(
+                &format!("{BASE}/api/public/search/assets"),
+                &post_headers,
+                &payload,
+            )?;
+            let json = parse_json(&body)?;
+            let data = &json["data"];
+            let assets = &data["assets"];
 
-        // Session visiteur périmée (Cloudflare) : la réponse est vide ou d'une
-        // autre forme, `assets` n'est pas un tableau. C'est une ERREUR, pas un
-        // « ce jeu n'a aucune image » — sinon on posait un `.miss` de 30 jours
-        // sur des jeux qui ont bien une cover (constaté 18/11). Un tableau
-        // vide, lui, veut bien dire « aucune image de ce type ».
-        if !assets.is_array() {
-            return Err("réponse vide (session périmée ?)".to_string());
+            // Session visiteur périmée (Cloudflare) : la réponse est vide ou
+            // d'une autre forme, `assets` n'est pas un tableau. C'est une
+            // ERREUR, pas un « ce jeu n'a aucune image » — sinon on posait un
+            // `.miss` de 30 jours sur des jeux qui ont bien une cover
+            // (constaté 18/11). Un tableau vide, lui, veut bien dire « aucune
+            // image de ce type ».
+            let Some(batch) = assets.as_array() else {
+                return Err("réponse vide (session périmée ?)".to_string());
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let recus = batch.len();
+            tous.extend(batch.iter().cloned());
+            page += 1;
+            let total = data["total"].as_u64().unwrap_or(0);
+            if total > 0 {
+                if tous.len() as u64 >= total {
+                    break;
+                }
+            } else {
+                // pas de total : on s'arrête sur une page incomplète (bornée
+                // par la limite réellement annoncée par le serveur)
+                let limite = data["limit"].as_u64().unwrap_or(PAGE_LIMIT as u64) as usize;
+                if recus < limite.max(1) {
+                    break;
+                }
+            }
         }
 
-        Ok(candidates(assets, kind))
+        Ok(candidates(&Value::Array(tous), kind))
     }
 
     fn visitor_cookie(&mut self) -> Result<&str, String> {
@@ -2298,7 +2452,7 @@ impl Client {
         let headers = [("Authorization", auth.as_str())];
 
         let url = format!(
-            "{BASE}/api/v2/{}/{id}?types=static&nsfw=false&humor=false",
+            "{BASE}/api/v2/{}/{id}?types=static&nsfw=false&humor=false&sort_by=score_desc",
             match kind {
                 ArtKind::Grid => "grids/game",
                 ArtKind::Hero => "heroes/game",
@@ -2482,6 +2636,16 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// la roue que lorsque le téléchargement est déjà terminé (constaté 20/11).
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// Génération du menu d'image : incrémentée quand le menu se ferme ou qu'une
+/// image est choisie, pour que le worker arrête de télécharger les vignettes
+/// restantes (un menu peut en proposer des centaines) et traite tout de suite
+/// le choix urgent.
+static CHOICES_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Demande au worker d'abandonner les vignettes du menu d'image en cours.
+pub fn cancel_choices() {
+    CHOICES_GEN.fetch_add(1, Ordering::Relaxed);
+}
 /// Durée pendant laquelle la roue reste affichée après la dernière activité :
 /// plus longue que le délai entre deux requêtes du worker (250 ms), sinon elle
 /// clignoterait à chaque téléchargement.
@@ -3066,6 +3230,28 @@ mod tests {
         }
     }
 
+    /// Sonde réseau (ignorée) : la première grille est celle du haut de la
+    /// page du site (`/game/5247686/grids` → grille 658845), et la liste lit
+    /// toutes les pages (87 grilles, dont plus de 48 retenues).
+    #[test]
+    #[ignore]
+    fn premiere_grille_du_site_et_toutes_les_pages() {
+        let mut client = Client::new(None);
+        let choices = client
+            .assets(5247686, ArtKind::Grid)
+            .expect("grilles de X-Men Origins: Wolverine");
+        assert!(
+            choices.len() > 48,
+            "la pagination doit dépasser la première page : {}",
+            choices.len()
+        );
+        assert_eq!(
+            choices[0].url,
+            "https://cdn2.steamgriddb.com/grid/3826c6d3a5755d7fffc727657a525ade.png",
+            "la 1re proposition doit être la grille 658845 du site"
+        );
+    }
+
     /// Sonde réseau (ignorée) : le top doit être proposé pour chaque type.
     #[test]
     #[ignore]
@@ -3087,6 +3273,38 @@ mod tests {
             );
             assert!(!choices.is_empty(), "{kind:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_manuals {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn manuals_aller_retour_fusion_et_nettoyage() {
+        let dir = std::env::temp_dir().join(format!("glauncher-manuals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = manuals_path(&dir);
+        assert!(load_manuals(&path).is_empty());
+        mark_manual(&path, "dkb-recomp");
+        mark_manual(&path, "rayman-origins-enhanced-edition");
+        // re-marquer ne casse rien et ne duplique pas
+        mark_manual(&path, "dkb-recomp");
+        let relu = load_manuals(&path);
+        assert_eq!(relu.len(), 2);
+        assert!(relu.contains("dkb-recomp"));
+        unmark_manual(&path, "rayman-origins-enhanced-edition");
+        assert_eq!(load_manuals(&path).len(), 1);
+        let garde: HashSet<String> = ["dkb-recomp".to_string()].into();
+        retain_manuals(&path, &garde);
+        let relu = load_manuals(&path);
+        assert_eq!(relu.len(), 1);
+        assert!(relu.contains("dkb-recomp"));
+        retain_manuals(&path, &HashSet::new());
+        assert!(!path.exists(), "plus aucune identification manuelle = fichier retiré");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

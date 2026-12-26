@@ -632,7 +632,12 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `/usr/libexec/gablue-gaming-session`, qui en dépend.
 
 - **Nom affiché** : le nom du fichier sans extension, jamais `.wgp`/`.lgp`, et
-  aucun badge de format sur la vignette.
+  aucun badge de format sur la vignette — **sauf identification choisie à la
+  main** (`assets/manuals.txt`), où le nom SteamGridDB du jeu choisi remplace
+  celui du paquet (`library::nom_affiche`, appliqué à chaud par
+  `App::renommer_jeu` avec réordonnancement et page conservée). Une
+  identification **automatique** (premier résultat de l'autocomplete) ne
+  renomme jamais la carte : elle peut être fausse.
 - **Affichage** : `view = "grid"` (vignettes + nom), `"list"` (lignes, icône à
   gauche, grand aperçu à droite) ou `"mosaic"` (covers collées, sans nom, façon
   Switch Online) ; bascule V/Tab ou `BTN_NORTH` (Y/Triangle) sans relancer,
@@ -710,12 +715,15 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   reçoit plus rien. Un inode différent = watch reposée et dossier réindexé
   (constaté 20/11 : « si je branche le disque, rien ne se recharge »).
 - **Assets** : `~/.local/share/glauncher/assets/` contient les visuels
-  SteamGridDB (`grids/`, `heroes/`, `logos/`, `icons/`) **et trois fichiers
+  SteamGridDB (`grids/`, `heroes/`, `logos/`, `icons/`) **et quatre fichiers
   texte volontairement partagés** : `years.txt` (années de sortie),
-  `identities.txt` (jeu SteamGridDB de chaque paquet) et `absents.txt`
+  `identities.txt` (jeu SteamGridDB de chaque paquet), `manuals.txt` (slugs
+  des identifications **choisies à la main**, seules à afficher le nom du jeu
+  à la place du nom du paquet) et `absents.txt`
   (recherches négatives **datées**, voir *Identification d'un jeu*) : c'est le
   dossier **partageable** (Syncthing entre machines et entre amis), donc les
-  visuels, les dates, l'identification et les « introuvables » suivent.
+  visuels, les dates, l'identification, les noms choisis et les
+  « introuvables » suivent.
 - **Nom des visuels = le JEU, pas le paquet** (`covers::key`) :
   `<id SteamGridDB>-<nom slugifié>` (`8103-doom.jpg`), ou `<id>` seul si le nom
   manque ; jeu jamais identifié → slug du paquet (visuels locaux). Pourquoi :
@@ -1151,7 +1159,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `--reindex` reconstruit l'index sans ouvrir de fenêtre.
 - **Covers** : seuls les jeux **affichés** sont demandés à SteamGridDB (worker
   throttlé 250 ms) ; les visuels déjà en cache ne sont jamais redemandés et un
-  échec réseau n'est pas réessayé dans la session (`cover_failed`). La vue
+  échec réseau n'est pas réessayé dans la session (`cover_failed`). **Toutes
+  les pages** de l'API publique sont lues (48 assets par page, le serveur
+  plafonne à 48 même si on demande plus) et dans l'ordre **`score_desc`**,
+  celui par défaut de la page du site : la première image par défaut est donc
+  celle du haut de `/game/<id>/<type>` (vérifié sur `/game/5247686/grids`,
+  grille 658845) ; auparavant une seule page de 24 était lue dans l'ordre
+  `age_desc`, et le menu n'en gardait que 12 (`MAX_CHOICES` supprimé). La vue
   courante ne demande que **cover et icône** (`DEUX_TYPES`) : héros et logo ne
   servent qu'à la page, et les demander partout saturait le worker throttlé.
   La **page** d'un jeu demande les quatre types en **urgent** et ignore la file
@@ -1305,7 +1319,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   couche de profondeur **constante** (voir « Couche d'affichage »).
 - **Options réunies** : `Options ▸` ouvre un menu de **huit lignes** — Grid,
   Héros, Logo, Icône (`✓` = déjà là), `Identifier le jeu…` (ou `Revérifier sur
-  SteamGridDB` quand la marque « introuvable » est fraîche), `Reprendre les
+  SteamGridDB` quand la marque « introuvable » est fraîche, suivi de
+  `Revenir à l'identification auto` **seulement** si le jeu est identifié à la
+  main), `Reprendre les
   visuels d'un jeu…`, `Date de sortie…` (année connue en bout de ligne) et
   `Copier le jeu…` pour un jeu hors des dossiers choisis seulement (voir
   *Copier un paquet*), donc **sept lignes** pour un jeu déjà rangé dans un
@@ -1315,18 +1331,23 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   page (retiré le 20/11 : `C` sur la liste, puis `I`/`G`/`H`/`L`/`C`/`R`/`D` et
   les boutons manette Y/X sur la page) : le bouton de la page est le seul
   chemin. Le menu d'image
-  propose les candidats SGDB **dans l'ordre du top**, vignettes aux proportions
+  propose **tous** les candidats SGDB **dans l'ordre du site** (`score_desc`,
+  toutes pages confondues, sans plafond — la 1re proposition est la 1re image
+  de la page steamgriddb.com du jeu), vignettes aux proportions
   du type (grid 148×222, héros/logo 208×117, icône 120×120) ; Entrée/A
   enregistre **et referme le menu tout de suite** (le téléchargement continue en
   fond, pied de page « application de l'image… » ; `picked` garde la trace du
-  choix pour le remplacement d'icône). Un **clic** sur une vignette vaut ce
+  choix pour le remplacement d'icône). Les vignettes se téléchargent une à une
+  sur le fil de fond ; fermer le menu ou choisir une image incrémente
+  `covers::cancel_choices` pour couper la file restante (des centaines
+  d'assets ne doivent pas retarder le choix urgent). Un **clic** sur une vignette vaut ce
   choix immédiatement (`Message::PickerChoose` → `PickerPick`) : avant, il ne
   faisait que mettre la case en évidence et le menu restait ouvert, alors que le
   reste de l'interface valide au premier clic (signalé 19/11). Le menu s'ouvre **tout de suite** : la
   liste des propositions arrive vide de vignettes (`CoverEvent::Choices`) et une
   case de la bonne taille est dessinée pour chacune ; chaque vignette
   téléchargée la remplit aussitôt (`CoverEvent::Choice`, identifiée par son
-  `url`). Avant, le worker téléchargeait les douze vignettes **avant** d'émettre
+  `url`). Avant, le worker téléchargeait toutes les vignettes **avant** d'émettre
   quoi que ce soit : plusieurs secondes devant un menu vide (signalé 19/11).
   Les vignettes sont décodées **une seule fois** (`Picker::thumbs`, un
   `Option<Handle>` par proposition) : un `Handle::from_bytes` construit dans la
@@ -1369,7 +1390,25 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   temporaire + renommage) : c'est le dossier **partagé par Syncthing**, donc
   les copains et les autres postes téléchargent les visuels du MÊME jeu — et
   c'est cette identification qui **nomme** les fichiers (`<id>-<nom>`, voir
-  *Nom des visuels*). Les
+  *Nom des visuels*). Le slug est aussi noté dans **`assets/manuals.txt`**
+  (`covers::mark_manual`, un slug par ligne, fusion + écriture atomique) :
+  c'est ce marqueur qui fait remplacer le nom du paquet par le nom SteamGridDB
+  à l'écran, y compris au démarrage et via Syncthing, sans renommer les
+  identifications automatiques. `oublier_disparus` le nettoie comme
+  `identities.txt`.
+  **Retour à l'auto (transactionnel)** : la ligne conditionnelle
+  `Revenir à l'identification auto` ouvre une confirmation « Annuler » par
+  défaut ; « Remettre en auto » envoie `Query::ResetAuto` (recherche du
+  premier résultat de l'autocomplete sur le **nom du paquet**, sans toucher
+  aux fichiers). Si aucun jeu n'est trouvé ou erreur réseau : rien n'est
+  modifié (identification manuelle, nom SteamGridDB et visuels conservés,
+  message dans le pied de page). Si un jeu est trouvé : retrait de
+  `manuals.txt`, remplacement de l'identité dans `identities.txt` par ce jeu,
+  nom d'affichage restauré au nom du paquet (`renommer_jeu`), puis
+  `replace_art` efface les visuels de l'ancienne clé et redemande les quatre
+  types automatiques (si l'auto retombe sur le même id, les visuels sont
+  conservés). `reset_auto_attente` ignore une réponse arrivée après un autre
+  choix manuel entre-temps. Les
   requêtes `Auto`/`Choices`/`Year` portent alors l'`id` et court-circuitent la
   recherche par nom (y compris `--update`, `--date` et `--art`). Choisir une
   identification **oublie les visuels de l'ancien jeu** (`covers::forget` :
@@ -1381,9 +1420,15 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   visuels ? », « Non, garder » sélectionné par défaut) : les écraser d'office
   jetait des images choisies à la main (demandé le 20/11). « Oui » appelle
   `replace_art` (l'oubli + la redemande ci-dessus) ; « Non » garde tout et
-  l'identification est quand même retenue. Clavier seulement pour
-  l'instant : à la manette, il faudra un clavier virtuel (la manette ne peut
-  qu'annuler le prompt).
+  l'identification est quand même retenue. Le prompt est un champ de saisie :
+  en session console `clavier_console` ouvre le clavier virtuel de l'overlay
+  (`gpad-clavier`) ; au bureau, la manette ne peut qu'annuler.
+  **Liste vide** : quand la recherche ne rend aucun jeu, A/Croix (ou un clic
+  sur « Corriger le nom ») rouvre le prompt au lieu de ne rien faire — `R`
+  reste le raccourci clavier, mais n'existe pas à la manette. Ouvrir le prompt
+  depuis le menu d'images referme ce menu et annule ses vignettes
+  (`covers::cancel_choices`) : la recherche d'identification est urgente et ne
+  doit pas attendre des centaines de vignettes.
   **Jeu absent de SteamGridDB** : une recherche qui ne rend aucun jeu écrit une
   marque **datée** dans `assets/absents.txt`
   (`slug<TAB>verifie=AAAA-MM-JJ<TAB>requete=nom`). Ce n'est pas une affirmation
