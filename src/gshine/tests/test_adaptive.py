@@ -118,6 +118,9 @@ class TestFrontAdaptatif(unittest.TestCase):
             "ws_ping",
             "ws_pong",
             "buildWsAdaptiveSample",
+            "loopLagMs",
+            "wsAdaptiveLastPollAt",
+            "wsDecoderGraceUntil",
             "ADAPTIVE_SAMPLE_INTERVAL_MS = 250",
             "setInterval(pollAdaptiveStats, ADAPTIVE_SAMPLE_INTERVAL_MS)",
             "qualityEffective",
@@ -136,6 +139,10 @@ class TestFrontAdaptatif(unittest.TestCase):
             "floorBitrate",
             "maxBitrate",
             "createController",
+            "decodeCeilingRelaxMs",
+            "deviceCeiling",
+            "deviceLoopLagMs",
+            "loopLagMs",
         ):
             self.assertIn(needle, adaptive)
         for needle in (

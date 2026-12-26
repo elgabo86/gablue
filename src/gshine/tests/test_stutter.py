@@ -64,7 +64,16 @@ class TestEncodeurEtTransport(unittest.TestCase):
             self.assertIn(needle, APP)
         # Le contrôleur adaptatif mémorise un plafond décodeur
         adaptive = (ROOT / "web" / "adaptive.js").read_text(encoding="utf-8")
-        for needle in ("decodeCeiling", "decodeQueueSize", "framesDropped", "decodeCongestionPersistMs"):
+        for needle in (
+            "decodeCeiling",
+            "decodeQueueSize",
+            "framesDropped",
+            "decodeCongestionPersistMs",
+            "decodeCeilingRelaxMs",
+            "deviceCeiling",
+            "deviceLoopLagMs",
+            "loopLagMs",
+        ):
             self.assertIn(needle, adaptive)
 
     def test_stats_serveur_desactivees_sans_overlay(self) -> None:
@@ -87,6 +96,13 @@ class TestEncodeurEtTransport(unittest.TestCase):
             "startWsLoopLagMonitor",
             "stopWsLoopLagMonitor",
             "streamStatsHistory",
+            "WS_STUTTER_BASELINE_SAMPLES = 16",
+            "WS_STUTTER_EVENT_RATIO = 1.8",
+            "WS_STUTTER_LOG_RATIO = 1.5",
+            "wsRecentSentGaps",
+            "wsLastPresentSentMs",
+            "wsStutterThresholds",
+            "stutterBaselineMs",
         ):
             self.assertIn(needle, APP)
         # Par défaut décoché et persisté dans le cache local + profil serveur.

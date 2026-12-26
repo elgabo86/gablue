@@ -936,41 +936,87 @@
       }
     }
     .touchPad {
+      --tp-face: 52px;
+      --tp-face-gap: 4px;
+      --tp-dpad: 42px;
+      --tp-dpad-gap: 4px;
+      --tp-stick-left: 116px;
+      --tp-stick-right: 104px;
+      --tp-knob-left: 46px;
+      --tp-knob-right: 42px;
+      --tp-trigger-w: 58px;
+      --tp-trigger-h: 38px;
+      --tp-trigger-gap: 8px;
+      --tp-small-w: 54px;
+      --tp-small-h: 34px;
+      --tp-small-gap: 8px;
       position: absolute;
       inset: 0;
       z-index: 2;
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 10px;
-      padding: 14px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      align-items: stretch;
+      padding: 14px 14px calc(14px + env(safe-area-inset-bottom, 0px));
       pointer-events: none;
-      background: linear-gradient(to top, rgba(4, 7, 12, .55) 0%, rgba(4, 7, 12, .12) 34%, transparent 58%);
+      background: linear-gradient(to top, rgba(3, 6, 12, .56) 0%, rgba(3, 6, 12, .16) 34%, transparent 56%);
+      --slot-color: #9db7e0;
     }
     .touchPad[hidden] { display: none; }
     .touchPad[data-slot-color="1"] { --slot-color: var(--slot-1); }
     .touchPad[data-slot-color="2"] { --slot-color: var(--slot-2); }
     .touchPad[data-slot-color="3"] { --slot-color: var(--slot-3); }
     .touchPad[data-slot-color="4"] { --slot-color: var(--slot-4); }
-    .touchPad[data-slot-color] .tpBtn,
-    .touchPad[data-slot-color] .tpStick {
-      border-color: color-mix(in srgb, var(--slot-color, #9db7e0) 45%, rgba(170, 195, 235, .25));
+    .tpSide {
+      position: relative;
+      z-index: 2;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      min-width: 0;
+      min-height: 0;
+      pointer-events: auto;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
     }
-    .tpCluster {
+    .tpSideLeft { justify-items: start; }
+    .tpSideRight { justify-items: end; }
+    .tpSide > .tpTriggers { align-self: start; }
+    .tpSideLeft > .tpDpad,
+    .tpSideRight > .tpStick[data-tp-stick="right"] { align-self: center; }
+    .tpSideLeft > .tpStick[data-tp-stick="left"],
+    .tpSideRight > .tpFace { align-self: end; }
+    .tpSideLeft .tpDpad {
+      margin-left: max(0px, calc((var(--tp-stick-left) - (var(--tp-dpad) * 3 + var(--tp-dpad-gap) * 2)) / 2));
+    }
+    .tpSideRight .tpStick[data-tp-stick="right"] {
+      margin-right: max(0px, calc(((var(--tp-face) * 3 + var(--tp-face-gap) * 2) - var(--tp-stick-right)) / 2));
+    }
+    .tpCenter {
+      position: absolute;
+      z-index: 4;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
       display: flex;
-      flex-direction: column;
-      gap: 8px;
+      justify-content: center;
       pointer-events: none;
-      max-width: 49%;
     }
-    .tpRow {
+    .tpTriggers {
       display: flex;
       align-items: center;
-      gap: 8px;
-      pointer-events: none;
+      gap: var(--tp-trigger-gap);
+      pointer-events: auto;
+      touch-action: none;
     }
-    .tpRow > *, .tpTriggers > * { pointer-events: auto; }
-    .tpTriggers { display: flex; gap: 6px; pointer-events: none; }
+    .tpSmall {
+      display: flex;
+      align-items: center;
+      gap: var(--tp-small-gap);
+      pointer-events: auto;
+      touch-action: none;
+    }
     .tpBtn {
       touch-action: none;
       user-select: none;
@@ -979,10 +1025,10 @@
       -webkit-tap-highlight-color: transparent;
       -webkit-appearance: none;
       appearance: none;
-      background: linear-gradient(180deg, rgba(34, 48, 74, .82), rgba(12, 18, 30, .86));
-      border: 1.5px solid rgba(180, 205, 245, .42);
+      background: linear-gradient(180deg, rgba(36, 50, 78, .9), rgba(10, 16, 28, .94));
+      border: 1.5px solid color-mix(in srgb, var(--slot-color) 45%, rgba(170, 195, 235, .3));
       color: #eef3ff;
-      border-radius: 10px;
+      border-radius: 12px;
       font: inherit;
       font-size: 12px;
       font-weight: 800;
@@ -991,39 +1037,41 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      box-shadow: 0 3px 8px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .14);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, .36), inset 0 1px 0 rgba(255, 255, 255, .14);
       text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
-      transition: background .08s ease, transform .06s ease, border-color .08s ease, filter .08s ease;
+      transition: background .06s ease, transform .05s ease, border-color .06s ease, box-shadow .06s ease;
     }
     .tpBtn.pressed {
-      background: linear-gradient(180deg, #76abff, #3f72d8);
-      border-color: rgba(220, 235, 255, .95);
-      transform: scale(.93);
-      box-shadow: 0 0 12px rgba(91, 141, 239, .65), inset 0 1px 0 rgba(255, 255, 255, .3);
+      background: linear-gradient(180deg, #79adff, #3f73db);
+      border-color: rgba(226, 238, 255, .96);
+      transform: scale(.94);
+      box-shadow: 0 0 0 2px rgba(120, 170, 255, .22), 0 0 14px rgba(80, 140, 255, .55), inset 0 1px 0 rgba(255, 255, 255, .32);
     }
     .tpTriggers .tpBtn {
-      min-width: 54px;
-      height: 34px;
-      border-radius: 16px 16px 8px 8px;
-      background: linear-gradient(180deg, rgba(70, 92, 130, .82), rgba(20, 28, 44, .86));
+      width: var(--tp-trigger-w);
+      height: var(--tp-trigger-h);
+      border-radius: 12px 12px 9px 9px;
+      font-size: 11px;
+      letter-spacing: .05em;
+      background: linear-gradient(180deg, rgba(60, 80, 118, .9), rgba(13, 21, 36, .94));
     }
     .tpSmall .tpBtn {
-      min-width: 54px;
-      height: 30px;
+      width: var(--tp-small-w);
+      height: var(--tp-small-h);
       border-radius: 999px;
-      font-size: 10px;
-      letter-spacing: .04em;
+      font-size: 9px;
+      letter-spacing: .05em;
       text-transform: uppercase;
-      background: linear-gradient(180deg, rgba(48, 62, 90, .82), rgba(16, 22, 36, .86));
+      color: rgba(238, 243, 255, .92);
+      background: linear-gradient(180deg, rgba(46, 60, 88, .9), rgba(11, 18, 30, .94));
     }
-    .tpModeBtn { display: none; }
     .tpStick {
-      width: 96px;
-      height: 96px;
+      width: var(--tp-stick-left);
+      height: var(--tp-stick-left);
       border-radius: 50%;
-      background: radial-gradient(circle at 35% 30%, rgba(78, 104, 150, .5), rgba(9, 14, 24, .72) 72%);
-      border: 2px solid rgba(160, 195, 250, .45);
-      box-shadow: inset 0 4px 12px rgba(0, 0, 0, .5), 0 4px 12px rgba(0, 0, 0, .35);
+      background: radial-gradient(circle at 35% 30%, rgba(78, 104, 150, .46), rgba(8, 13, 22, .72) 72%);
+      border: 1.5px solid color-mix(in srgb, var(--slot-color) 42%, rgba(160, 195, 250, .26));
+      box-shadow: inset 0 4px 14px rgba(0, 0, 0, .5), 0 4px 14px rgba(0, 0, 0, .32);
       position: relative;
       touch-action: none;
       user-select: none;
@@ -1033,52 +1081,55 @@
       -webkit-appearance: none;
       appearance: none;
       flex: 0 0 auto;
-      pointer-events: auto;
-    }
-    .tpStick::before {
-      content: "L";
-      position: absolute;
-      top: 5px;
-      left: 50%;
-      transform: translateX(-50%);
-      font-size: 10px;
-      font-weight: 800;
-      color: rgba(205, 224, 255, .48);
       pointer-events: none;
-      z-index: 0;
+      transition: border-color .08s ease, box-shadow .08s ease;
     }
-    .tpStick[data-tp-stick="right"]::before { content: "R"; }
+    .tpStick[data-tp-stick="right"] {
+      width: var(--tp-stick-right);
+      height: var(--tp-stick-right);
+    }
+    .tpStick.active {
+      border-color: color-mix(in srgb, var(--slot-color) 68%, rgba(226, 238, 255, .72));
+      box-shadow: inset 0 4px 14px rgba(0, 0, 0, .5), 0 0 18px rgba(80, 140, 255, .24), 0 4px 14px rgba(0, 0, 0, .32);
+    }
     .tpKnob {
       position: absolute;
       left: 50%;
       top: 50%;
-      width: 40px;
-      height: 40px;
-      margin: -20px 0 0 -20px;
+      width: var(--tp-knob-left);
+      height: var(--tp-knob-left);
+      margin: calc(var(--tp-knob-left) / -2) 0 0 calc(var(--tp-knob-left) / -2);
       border-radius: 50%;
-      background: radial-gradient(circle at 35% 30%, #b7d2ff, #5b8def 55%, #2f56a8);
-      border: 2px solid rgba(232, 241, 255, .88);
-      box-shadow: 0 3px 8px rgba(0, 0, 0, .45), inset 0 1px 2px rgba(255, 255, 255, .6);
+      background: radial-gradient(circle at 35% 30%, #cfe0ff, #6f9df0 50%, #3259aa);
+      border: 1.5px solid rgba(238, 245, 255, .88);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, .45), inset 0 1px 2px rgba(255, 255, 255, .62);
       pointer-events: none;
       z-index: 1;
       transition: transform .05s linear;
     }
+    .tpStick[data-tp-stick="right"] .tpKnob {
+      width: var(--tp-knob-right);
+      height: var(--tp-knob-right);
+      margin: calc(var(--tp-knob-right) / -2) 0 0 calc(var(--tp-knob-right) / -2);
+    }
     .tpStick.active .tpKnob { transition: none; }
     .tpDpad {
       display: grid;
-      grid-template-columns: repeat(3, 30px);
-      grid-template-rows: repeat(3, 30px);
-      gap: 2px;
+      grid-template-columns: repeat(3, var(--tp-dpad));
+      grid-template-rows: repeat(3, var(--tp-dpad));
+      gap: var(--tp-dpad-gap);
       touch-action: none;
+      pointer-events: auto;
       flex: 0 0 auto;
     }
     .tpDpad .tpBtn {
-      width: 30px;
-      height: 30px;
-      border-radius: 10px;
-      font-size: 11px;
+      width: var(--tp-dpad);
+      height: var(--tp-dpad);
+      border-radius: 12px;
+      font-size: 12px;
       color: #cfe0ff;
-      background: linear-gradient(180deg, rgba(40, 54, 80, .86), rgba(12, 18, 30, .88));
+      pointer-events: none;
+      background: linear-gradient(180deg, rgba(40, 54, 80, .86), rgba(12, 18, 30, .9));
     }
     .tpDpad [data-tp-btn="12"] { grid-area: 1 / 2; }
     .tpDpad [data-tp-btn="14"] { grid-area: 2 / 1; }
@@ -1086,25 +1137,32 @@
     .tpDpad [data-tp-btn="13"] { grid-area: 3 / 2; }
     .tpFace {
       display: grid;
-      grid-template-columns: repeat(3, 34px);
-      grid-template-rows: repeat(3, 34px);
-      gap: 2px;
+      grid-template-columns: repeat(3, var(--tp-face));
+      grid-template-rows: repeat(3, var(--tp-face));
+      gap: var(--tp-face-gap);
       touch-action: none;
+      pointer-events: auto;
       flex: 0 0 auto;
     }
     .tpFace .tpBtn {
-      width: 34px;
-      height: 34px;
+      width: var(--tp-face);
+      height: var(--tp-face);
       border-radius: 50%;
-      color: #e8f1ff;
-      font-size: 14px;
+      color: #eef3ff;
+      font-size: clamp(15px, 4.4vw, 19px);
       font-weight: 900;
       text-shadow: 0 1px 2px rgba(0, 0, 0, .55);
-      background: radial-gradient(circle at 35% 30%, rgba(74, 100, 148, .86), rgba(16, 24, 40, .88));
-      border: 2px solid rgba(170, 200, 248, .6);
+      background: radial-gradient(circle at 35% 30%, rgba(74, 100, 148, .86), rgba(16, 24, 40, .9));
+      border: 1.5px solid color-mix(in srgb, var(--slot-color) 48%, rgba(170, 200, 248, .4));
       box-shadow: 0 3px 8px rgba(0, 0, 0, .4), inset 0 2px 2px rgba(255, 255, 255, .22);
     }
-    .tpFace .tpBtn.pressed { border-radius: 50%; transform: scale(.9); background: radial-gradient(circle at 35% 30%, #76abff, #3f72d8); border-color: rgba(220, 235, 255, .95); box-shadow: 0 0 12px rgba(91, 141, 239, .65), inset 0 2px 2px rgba(255, 255, 255, .4); }
+    .tpFace .tpBtn.pressed {
+      border-radius: 50%;
+      transform: scale(.92);
+      background: radial-gradient(circle at 35% 30%, #79adff, #3f73db);
+      border-color: rgba(226, 238, 255, .96);
+      box-shadow: 0 0 0 2px rgba(120, 170, 255, .22), 0 0 14px rgba(80, 140, 255, .55), inset 0 2px 2px rgba(255, 255, 255, .38);
+    }
     .tpBtn:focus, .tpBtn:focus-visible,
     .tpStick:focus, .tpStick:focus-visible,
     .kbKey:focus, .kbKey:focus-visible {
@@ -1114,20 +1172,6 @@
     .tpFace [data-tp-btn="2"] { grid-area: 2 / 1; }
     .tpFace [data-tp-btn="1"] { grid-area: 2 / 3; }
     .tpFace [data-tp-btn="0"] { grid-area: 3 / 2; }
-    @media (max-width: 720px) {
-      .touchPad { padding: 8px; gap: 4px; }
-      .tpCluster { gap: 5px; }
-      .tpRow { gap: 4px; }
-      .tpTriggers { gap: 4px; }
-      .tpTriggers .tpBtn { min-width: 44px; height: 28px; }
-      .tpSmall .tpBtn { min-width: 42px; height: 26px; }
-      .tpStick { width: 72px; height: 72px; }
-      .tpKnob { width: 30px; height: 30px; margin: -15px 0 0 -15px; }
-      .tpDpad { grid-template-columns: repeat(3, 24px); grid-template-rows: repeat(3, 24px); }
-      .tpDpad .tpBtn { width: 24px; height: 24px; }
-      .tpFace { grid-template-columns: repeat(3, 28px); grid-template-rows: repeat(3, 28px); }
-      .tpFace .tpBtn { width: 28px; height: 28px; }
-    }
     #chatBtn .badge { margin-left: 5px; }
     /* TK-75 : ouverture des sous-menus en glissant du haut vers le bas. */
     @keyframes submenuDropIn {
@@ -1539,21 +1583,6 @@
       #chatForm { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)); }
       #chatForm button { min-height: 40px; }
       #emojiBtn, .emojiPalette { display: none !important; }
-      .touchPad {
-        padding: 6px max(5px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(5px, env(safe-area-inset-left, 0px));
-        gap: 4px;
-      }
-      .tpCluster { gap: 5px; }
-      .tpRow { gap: 4px; }
-      .tpTriggers { gap: 4px; }
-      .tpTriggers .tpBtn { min-width: 46px; height: 34px; font-size: 12px; }
-      .tpSmall .tpBtn { min-width: 44px; height: 30px; font-size: 11px; }
-      .tpStick { width: 70px; height: 70px; }
-      .tpKnob { width: 30px; height: 30px; margin: -15px 0 0 -15px; }
-      .tpDpad { grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 34px); gap: 2px; }
-      .tpDpad .tpBtn { width: 34px; height: 34px; font-size: 12px; }
-      .tpFace { grid-template-columns: repeat(3, 38px); grid-template-rows: repeat(3, 38px); gap: 2px; }
-      .tpFace .tpBtn { width: 38px; height: 38px; font-size: 13px; }
       .toasts {
         top: calc(var(--mobile-header-h) + 8px);
         right: max(8px, env(safe-area-inset-right, 0px));
@@ -1701,138 +1730,89 @@
     @media (max-width: 380px) {
       header h1 { display: none; }
       .headerGroup.headerPrimary { gap: 4px; }
-      .tpStick { width: 62px; height: 62px; }
-      .tpKnob { width: 26px; height: 26px; margin: -13px 0 0 -13px; }
-      .tpDpad { grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 30px); }
-      .tpDpad .tpBtn { width: 30px; height: 30px; }
-      .tpFace { grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 34px); }
-      .tpFace .tpBtn { width: 34px; height: 34px; }
-      .tpTriggers .tpBtn { min-width: 42px; }
-      .tpSmall .tpBtn { min-width: 40px; }
     }
     @media (max-width: 950px) and (max-height: 520px) and (min-width: 721px) {
       :root { --mobile-header-h: calc(44px + env(safe-area-inset-top, 0px)); }
       header button { min-width: 38px; min-height: 36px; }
       #connectBtn, #stopBtn, #audioBtn, #mobileMenuBtn, #mobileHeaderTools button { width: 36px; min-width: 36px; }
-      .touchPad { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px)); }
-      .tpStick { width: 86px; height: 86px; }
-      .tpKnob { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
-      .tpDpad { grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(3, 40px); }
-      .tpDpad .tpBtn { width: 40px; height: 40px; font-size: 13px; }
-      .tpFace { grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); }
-      .tpFace .tpBtn { width: 44px; height: 44px; font-size: 14px; }
-      .tpTriggers .tpBtn { min-width: 54px; height: 38px; }
-      .tpSmall .tpBtn { min-width: 48px; height: 32px; }
     }
-    /* Mobile portrait : image du jeu en haut (16:9 pleine largeur, petite
-       marge sous l'en-tête) et manette tactile compacte dans la zone de
-       préhension des pouces : grands stick gauche et boutons A/B/X/Y dans
-       les coins bas, stick droit juste au-dessus des boutons, gâchettes
-       au-dessus de chaque groupe, Select/Start/＋ au centre bas ; croix
-       directionnelle masquée par défaut (bouton ＋ pour l'afficher). */
+    /* Mobile portrait : écran de jeu encadré en haut (16:9 centré, largeur
+       plafonnée à 42vh pour ne pas manger la zone de pouces) et deck manette
+       dessous façon GameBoy/PS Remote Play : gâchettes alignées en haut,
+       Select/Start au centre, croix 8 directions à gauche et stick droit à
+       droite, grands stick gauche et A/B/X/Y dans les coins bas. */
     @media (max-width: 720px) and (orientation: portrait) {
       .videoWrap {
-        --video-top-gap: 10px;
+        --video-top-gap: 8px;
+        --mobile-video-w: min(100%, max(300px, 40vh));
         display: flex;
         flex-direction: column;
         align-items: stretch;
         justify-content: flex-start;
         padding-top: var(--video-top-gap);
+        background: linear-gradient(180deg, #05080d 0%, #0a1019 48%, #070b12 100%);
       }
       /* En-tête masqué : le ⌄ de réouverture (28 px) reste seul en haut,
          la vidéo commence juste en dessous au lieu d'être recouverte. */
       body.mobile-header-hidden .videoWrap { --video-top-gap: 32px; }
       video, #wsCanvas {
-        width: 100%;
+        width: var(--mobile-video-w);
         height: auto;
         aspect-ratio: 16 / 9;
+        align-self: center;
         flex: 0 0 auto;
+        border-radius: 12px;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, .42);
+        background: #000;
       }
       .videoOverlay {
-        inset: var(--video-top-gap, 10px) 0 auto 0;
-        height: calc(100vw * 9 / 16);
+        inset: var(--video-top-gap, 8px) auto auto 50%;
+        transform: translateX(-50%);
+        width: var(--mobile-video-w);
+        height: calc(var(--mobile-video-w) * 9 / 16);
+        border-radius: 12px;
       }
       .audioBlockedHint {
-        top: calc(var(--video-top-gap, 10px) + 100vw * 9 / 16 - 52px);
+        top: calc(var(--video-top-gap, 8px) + var(--mobile-video-w) * 9 / 16 - 52px);
         bottom: auto;
       }
       /* Stats du flux : sous l'en-tête ou sous le ⌄ quand il est masqué, pas
          derrière le bouton de réouverture. */
       .streamStatsOverlay {
-        top: calc(var(--video-top-gap, 10px) + max(6px, env(safe-area-inset-top, 0px)));
+        top: calc(var(--video-top-gap, 8px) + max(6px, env(safe-area-inset-top, 0px)));
+        right: max(10px, calc((100% - var(--mobile-video-w)) / 2 + 6px));
       }
       .touchPad {
+        --tp-face: clamp(48px, 14.2vw, 56px);
+        --tp-face-gap: 4px;
+        --tp-dpad: clamp(38px, 11vw, 44px);
+        --tp-dpad-gap: 4px;
+        --tp-stick-left: clamp(118px, 36vw, 144px);
+        --tp-stick-right: clamp(96px, 29vw, 116px);
+        --tp-knob-left: clamp(48px, 15vw, 60px);
+        --tp-knob-right: clamp(40px, 12vw, 48px);
+        --tp-trigger-w: clamp(44px, 12.6vw, 50px);
+        --tp-trigger-h: clamp(34px, 10vw, 40px);
+        --tp-trigger-gap: clamp(6px, 1.8vw, 8px);
+        --tp-small-w: clamp(40px, 11.8vw, 46px);
+        --tp-small-h: 36px;
+        --tp-small-gap: clamp(18px, 6.5vw, 28px);
         position: relative;
         inset: auto;
         flex: 1 1 auto;
         min-height: 0;
         width: 100%;
-        display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-        gap: 0;
-        padding: 10px 8px calc(12px + env(safe-area-inset-bottom, 0px)) 8px;
-        background: linear-gradient(to top, rgba(4, 7, 12, .38) 0%, transparent 55%);
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        align-items: stretch;
+        padding: 12px max(10px, env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+        background:
+          radial-gradient(ellipse at 50% 0%, rgba(91, 141, 239, .09), transparent 55%),
+          linear-gradient(180deg, #0a1019 0%, #070b12 100%);
+        border-top: 1px solid rgba(255, 255, 255, .06);
       }
-      .tpCluster {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-width: none;
-        flex: 0 0 auto;
-      }
-      .tpCluster:first-child { align-items: flex-start; }
-      .tpCluster:last-child { align-items: flex-end; }
-      .tpCluster .tpRow { gap: 8px; align-items: flex-end; }
-      .tpCluster:last-child .tpRow {
-        flex-direction: column-reverse;
-        align-items: center;
-        gap: 8px;
-      }
-      .tpTriggers { gap: 6px; }
-      .tpTriggers .tpBtn { min-width: 50px; height: 36px; font-size: 12px; border-radius: 14px 14px 8px 8px; }
-      .tpCluster:first-child .tpSmall {
-        position: absolute;
-        left: 50%;
-        bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-        transform: translateX(-50%);
-        display: flex;
-        gap: 4px;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-      }
-      .tpSmall .tpBtn { min-width: 36px; width: 36px; height: 34px; padding: 0; font-size: 8px; letter-spacing: 0; }
-      .tpSmall .tpModeBtn { display: flex; font-size: 16px; letter-spacing: 0; }
-      .touchPad .tpRow > .tpStick[data-tp-stick="left"] { width: 120px; height: 120px; }
-      .touchPad .tpRow > .tpStick[data-tp-stick="left"] .tpKnob {
-        width: 52px;
-        height: 52px;
-        margin: -26px 0 0 -26px;
-      }
-      .touchPad .tpRow > .tpStick[data-tp-stick="right"] { width: 92px; height: 92px; }
-      .touchPad .tpRow > .tpStick[data-tp-stick="right"] .tpKnob {
-        width: 40px;
-        height: 40px;
-        margin: -20px 0 0 -20px;
-      }
-      .tpFace { grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); gap: 2px; }
-      .tpFace .tpBtn { width: 44px; height: 44px; font-size: 16px; border-width: 2px; }
-      .touchPad .tpDpad {
-        position: absolute;
-        visibility: hidden;
-        pointer-events: none;
-        left: 12px;
-        bottom: calc(12px + env(safe-area-inset-bottom, 0px) + 120px + 8px + 36px + 10px);
-        grid-template-columns: repeat(3, 38px);
-        grid-template-rows: repeat(3, 38px);
-        gap: 3px;
-      }
-      .touchPad .tpDpad .tpBtn { width: 38px; height: 38px; font-size: 13px; }
-      #touchPad.tp-full .tpDpad {
-        visibility: visible;
-        pointer-events: auto;
-      }
+      .tpCenter { top: 12px; }
+      .tpTriggers .tpBtn { border-radius: 13px 13px 10px 10px; }
       /* Clavier tactile en portrait : dans la bande noire sous la vidéo (hors
          image), manette masquée tant qu'il est ouvert. */
       .mobileKeyboard {
@@ -1851,6 +1831,24 @@
        continuer à voir le jeu derrière. */
     @media (max-width: 720px) and (orientation: landscape),
            (max-width: 950px) and (max-height: 520px) and (orientation: landscape) {
+      .touchPad {
+        --tp-face: 50px;
+        --tp-face-gap: 4px;
+        --tp-dpad: 38px;
+        --tp-dpad-gap: 4px;
+        --tp-stick-left: 112px;
+        --tp-stick-right: 100px;
+        --tp-knob-left: 44px;
+        --tp-knob-right: 40px;
+        --tp-trigger-w: 50px;
+        --tp-trigger-h: 36px;
+        --tp-trigger-gap: 8px;
+        --tp-small-w: 46px;
+        --tp-small-h: 36px;
+        --tp-small-gap: 24px;
+        padding: 8px max(10px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+      }
+      .tpCenter { top: 8px; }
       .mobileKeyboard {
         top: auto;
         bottom: max(4px, env(safe-area-inset-bottom, 0px));
@@ -1905,6 +1903,26 @@
         font-weight: 600;
         box-shadow: none;
       }
+    }
+    @media (orientation: landscape) and (max-height: 380px) {
+      .touchPad {
+        --tp-face: 46px;
+        --tp-face-gap: 3px;
+        --tp-dpad: 34px;
+        --tp-dpad-gap: 3px;
+        --tp-stick-left: 100px;
+        --tp-stick-right: 90px;
+        --tp-knob-left: 40px;
+        --tp-knob-right: 36px;
+        --tp-trigger-w: 48px;
+        --tp-trigger-h: 32px;
+        --tp-trigger-gap: 6px;
+        --tp-small-w: 44px;
+        --tp-small-h: 32px;
+        --tp-small-gap: 20px;
+        padding: 6px max(8px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+      }
+      .tpCenter { top: 6px; }
     }
     /* PC (TK-44) : pas de barre d'en-tête horizontale ; tout le menu est dans
        la colonne gauche au-dessus de la liste des jeux, la vidéo prend le
@@ -2396,43 +2414,40 @@
         </div>
         <button id="mobileHeaderRevealBtn" class="mobileHeaderRevealBtn" type="button" aria-label="Afficher la barre du haut" title="Afficher la barre du haut">⌄</button>
         <div id="touchPad" class="touchPad" aria-label="Manette tactile" hidden>
-          <div class="tpCluster">
+          <div class="tpSide tpSideLeft" data-tp-zone="left">
             <div class="tpTriggers">
               <button type="button" class="tpBtn tpTrigger" data-tp-btn="6" aria-label="LT">LT</button>
               <button type="button" class="tpBtn" data-tp-btn="4" aria-label="LB">LB</button>
             </div>
-            <div class="tpRow">
-              <div class="tpStick" data-tp-stick="left" role="slider" aria-label="Stick gauche">
-                <div class="tpKnob"></div>
-              </div>
-              <div class="tpDpad" aria-label="Croix directionnelle">
-                <button type="button" class="tpBtn" data-tp-btn="12" aria-label="Haut">▲</button>
-                <button type="button" class="tpBtn" data-tp-btn="14" aria-label="Gauche">◀</button>
-                <button type="button" class="tpBtn" data-tp-btn="15" aria-label="Droite">▶</button>
-                <button type="button" class="tpBtn" data-tp-btn="13" aria-label="Bas">▼</button>
-              </div>
+            <div class="tpDpad" aria-label="Croix directionnelle">
+              <button type="button" class="tpBtn" data-tp-btn="12" aria-label="Haut">▲</button>
+              <button type="button" class="tpBtn" data-tp-btn="14" aria-label="Gauche">◀</button>
+              <button type="button" class="tpBtn" data-tp-btn="15" aria-label="Droite">▶</button>
+              <button type="button" class="tpBtn" data-tp-btn="13" aria-label="Bas">▼</button>
             </div>
-            <div class="tpRow tpSmall">
-              <button type="button" class="tpBtn" data-tp-btn="8" aria-label="Select">Select</button>
-              <button type="button" class="tpBtn" data-tp-btn="9" aria-label="Start">Start</button>
-              <button type="button" id="tpModeBtn" class="tpBtn tpModeBtn" aria-expanded="false" aria-label="Afficher plus de boutons" title="Afficher plus de boutons">＋</button>
+            <div class="tpStick" data-tp-stick="left" role="slider" aria-label="Stick gauche">
+              <div class="tpKnob"></div>
             </div>
           </div>
-          <div class="tpCluster">
+          <div class="tpCenter">
+            <div class="tpSmall">
+              <button type="button" class="tpBtn" data-tp-btn="8" aria-label="Select">Select</button>
+              <button type="button" class="tpBtn" data-tp-btn="9" aria-label="Start">Start</button>
+            </div>
+          </div>
+          <div class="tpSide tpSideRight" data-tp-zone="right">
             <div class="tpTriggers">
               <button type="button" class="tpBtn tpTrigger" data-tp-btn="7" aria-label="RT">RT</button>
               <button type="button" class="tpBtn" data-tp-btn="5" aria-label="RB">RB</button>
             </div>
-            <div class="tpRow">
-              <div class="tpFace" aria-label="Boutons A B X Y">
-                <button type="button" class="tpBtn" data-tp-btn="3" aria-label="Y">Y</button>
-                <button type="button" class="tpBtn" data-tp-btn="2" aria-label="X">X</button>
-                <button type="button" class="tpBtn" data-tp-btn="1" aria-label="B">B</button>
-                <button type="button" class="tpBtn" data-tp-btn="0" aria-label="A">A</button>
-              </div>
-              <div class="tpStick" data-tp-stick="right" role="slider" aria-label="Stick droit">
-                <div class="tpKnob"></div>
-              </div>
+            <div class="tpStick" data-tp-stick="right" role="slider" aria-label="Stick droit">
+              <div class="tpKnob"></div>
+            </div>
+            <div class="tpFace" aria-label="Boutons A B X Y">
+              <button type="button" class="tpBtn" data-tp-btn="3" aria-label="Y">Y</button>
+              <button type="button" class="tpBtn" data-tp-btn="2" aria-label="X">X</button>
+              <button type="button" class="tpBtn" data-tp-btn="1" aria-label="B">B</button>
+              <button type="button" class="tpBtn" data-tp-btn="0" aria-label="A">A</button>
             </div>
           </div>
         </div>

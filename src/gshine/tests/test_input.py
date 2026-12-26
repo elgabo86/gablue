@@ -203,6 +203,7 @@ class TestFrontClavierSouris(unittest.TestCase):
             "requestPointerLock",
             "pointerlockchange",
             "pointerLockActive",
+            "pointerLockIgnoreErrorUntil",
             "movementX",
             "pointerLockMovementIsSpike",
             "pointerLockSpikesDropped",

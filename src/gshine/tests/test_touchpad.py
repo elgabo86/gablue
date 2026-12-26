@@ -23,12 +23,19 @@ class TestTouchPadStatic(unittest.TestCase):
             'class="padsStatus"',
             'data-tp-stick="left"',
             'data-tp-stick="right"',
+            'data-tp-zone="left"',
+            'data-tp-zone="right"',
+            'class="tpSide tpSideLeft"',
+            'class="tpSide tpSideRight"',
+            'class="tpCenter"',
             ".touchPad[hidden]",
             "touch-action: none",
             "pointer-events: none",
+            "--mobile-video-w:",
             "@media (max-width: 720px)",
         ):
             self.assertIn(needle, html)
+        self.assertNotIn('id="tpModeBtn"', html)
         buttons = set(re.findall(r'data-tp-btn="(\d+)"', html))
         for idx in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "12", "13", "14", "15"):
             self.assertIn(idx, buttons, f"bouton tactile {idx} absent")
@@ -53,6 +60,11 @@ class TestTouchPadStatic(unittest.TestCase):
             "lostpointercapture",
             "setPointerCapture",
             "TOUCHPAD_DEADZONE",
+            "applyDpad",
+            "slideFace",
+            "data-tp-zone",
+            "data-tp-stick",
+            "tpSide",
             "syncTouchPadAuto",
             "updatePadIndicator",
             "gshine.touchPad",

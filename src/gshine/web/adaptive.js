@@ -51,6 +51,24 @@
     // entre deux resyncs espacés.
     decodeDropWindowMs: 4000,
     decodeDecreaseFactor: 0.5,
+    // Re-sondage du plafond décodeur par paliers (1 min par cran) : un
+    // incident ponctuel (resync au chargement) ne doit pas bloquer Auto sous
+    // Medium pour toute la session (vécu 26/12 : decodeCeiling = 1 399 999
+    // posé 2 s après la connexion, seuil Medium à 1 400 000, plus jamais
+    // remonté). Une simple croissance +3 %/min mettait ~48 min à repasser
+    // Medium et ne retentait jamais High.
+    decodeCeilingRelaxMs: 60000,
+    // Plafond « appareil » : retard moyen du timer adaptatif (thread principal
+    // saturé, mesuré par la page sur les 250 ms) en Très haute pendant
+    // plusieurs secondes → Auto plafonne à High (11 999 999, max du cran
+    // High [6 M, 12 M[). Les PC, dont le
+    // thread principal ne dérive pas, ne sont jamais concernés. Re-sondage
+    // très lent (5 min) pour retenter Très haute si l'appareil se libère.
+    deviceLoopLagMs: 30,
+    deviceLagWindowSamples: 12,
+    deviceLagPersistMs: 2000,
+    deviceCeilingRelaxMs: 300000,
+    deviceCeilingRelaxStep: 0.03,
     // Indices de congestion franche (ralentissement réseau, gel vidéo, pertes
     // ou ralentissement signalés par le serveur) : baisse rapide et franche
     // (×0,5 après 0,4 s) puis prudence avant de remonter, au lieu d'attendre
@@ -98,6 +116,20 @@
 
   function scaleForBitrate(bitrate) {
     return QUALITY_SCALES[autoQualityForBitrate(bitrate)];
+  }
+
+  // Relève le plafond décodeur d'un cran pour re-sonder : depuis Low
+  // (plafond sous Medium) → max Medium (5 999 999), depuis Medium (sous
+  // High) → max High (11 999 999), puis maxBitrate (Très haute). Borné par
+  // le plafond de la session (12 Mbit/s en accès distant).
+  function retryDecodeCeiling(ceiling, maxBitrate) {
+    if (ceiling < MEDIUM_THRESHOLD) {
+      return Math.min(maxBitrate, HIGH_THRESHOLD - 1);
+    }
+    if (ceiling < HIGH_THRESHOLD) {
+      return Math.min(maxBitrate, VERYHIGH_THRESHOLD - 1);
+    }
+    return maxBitrate;
   }
 
   function formatBitrate(bitrate) {
@@ -203,8 +235,13 @@
       lastDirection: null,
       changes: [],
       decodeCeiling: cfg.maxBitrate,
+      decodeCeilingRelaxAt: 0,
       rateCeiling: cfg.maxBitrate,
       rateCeilingRelaxAt: 0,
+      deviceCeiling: cfg.maxBitrate,
+      deviceCeilingRelaxAt: 0,
+      deviceLagSince: null,
+      loopLagSamples: [],
       lastDecodeDropAt: null,
       severeSince: null,
       lastSevereSpikeAt: null,
@@ -227,8 +264,16 @@
         floorBitrate: cfg.floorBitrate,
         maxBitrate: cfg.maxBitrate,
         decodeCeiling: state.decodeCeiling,
+        decodeCeilingRelaxAt: state.decodeCeilingRelaxAt,
         rateCeiling: state.rateCeiling,
         rateCeilingRelaxAt: state.rateCeilingRelaxAt,
+        deviceCeiling: state.deviceCeiling,
+        deviceCeilingRelaxAt: state.deviceCeilingRelaxAt,
+        deviceLagSince: state.deviceLagSince,
+        loopLagAvg: state.loopLagSamples.length
+          ? state.loopLagSamples.reduce((a, b) => a + b, 0) /
+            state.loopLagSamples.length
+          : null,
         lastDecodeDropAt: state.lastDecodeDropAt,
         severeSince: state.severeSince,
         lastSevereSpikeAt: state.lastSevereSpikeAt,
@@ -266,7 +311,12 @@
       // persistance decodeCongestionPersistMs le détecte déjà.
       const droppedNow =
         Number(metrics && metrics.framesDropped) > cfg.framesDroppedThreshold;
-      if (droppedNow) {
+      // Pendant le démarrage/chargement, un resync isolé (nouvelles SPS,
+      // première image clé) n'est pas une incapacité du décodeur : ne pas le
+      // mémoriser, sinon un seul abandon tombait Auto en Basse pour toute la
+      // session. Une file haute soutenue reste détectée par
+      // decodeCongestionPersistMs.
+      if (droppedNow && !inStartupGrace) {
         state.lastDecodeDropAt = now;
       } else if (
         state.lastDecodeDropAt != null &&
@@ -307,18 +357,70 @@
       if (spikeRecent && reasons.length === 0) reasons.push("pic");
       if (inStartupGrace) {
         // Retire les raisons de cadence (gel/jitter/pic) du chargement du
-        // jeu ; garde rtt, pertes, serveur et decodeur.
+        // jeu ; garde rtt, pertes, serveur et la file décodeur soutenue.
+        // Un abandon isolé (`framesDropped`) pendant le chargement vaut
+        // `decodeur` dans congestionReasons : on le retire aussi, seule une
+        // file réellement haute reste traitée.
+        const dqGrace = Number(m.decodeQueueSize);
+        const queueHighGrace =
+          Number.isFinite(dqGrace) && dqGrace > cfg.decodeQueueThreshold;
         for (let i = reasons.length - 1; i >= 0; i--) {
           const r = reasons[i];
           if (
             r === "gel" ||
             r === "jitter" ||
             r === "jitter_buffer" ||
-            r === "pic"
+            r === "pic" ||
+            (r === "decodeur" && !queueHighGrace)
           ) {
             reasons.splice(i, 1);
           }
         }
+        state.loopLagSamples.length = 0;
+        state.deviceLagSince = null;
+      }
+      // Charge de l'appareil : retard du timer adaptatif (250 ms) = thread
+      // principal saturé (décodage/rendu JS). On n'agit qu'au-dessus de High
+      // (Very high) et après une moyenne soutenue, pour ne jamais toucher un
+      // PC fluide ; le plafond est local au client (aucun effet sur les
+      // autres spectateurs).
+      const loopLag = Number(m.loopLagMs);
+      if (
+        !inStartupGrace &&
+        Number.isFinite(loopLag) &&
+        loopLag >= 0 &&
+        loopLag < 1000
+      ) {
+        state.loopLagSamples.push(loopLag);
+        if (state.loopLagSamples.length > cfg.deviceLagWindowSamples) {
+          state.loopLagSamples.shift();
+        }
+      }
+      let loopLagAvg = 0;
+      if (state.loopLagSamples.length >= cfg.deviceLagWindowSamples) {
+        loopLagAvg =
+          state.loopLagSamples.reduce((a, b) => a + b, 0) /
+          state.loopLagSamples.length;
+      }
+      // Au-dessus de High = Très haute (>= 12 Mbit/s) ; le plafond High
+      // couvre [6 M, 12 M[, donc 11 999 999 (VERYHIGH_THRESHOLD - 1).
+      const deviceHighLoad =
+        !inStartupGrace &&
+        loopLagAvg >= cfg.deviceLoopLagMs &&
+        state.bitrate >= VERYHIGH_THRESHOLD;
+      if (deviceHighLoad) {
+        if (state.deviceLagSince == null) state.deviceLagSince = now;
+        if (
+          state.deviceCeiling >= VERYHIGH_THRESHOLD &&
+          now - state.deviceLagSince >= cfg.deviceLagPersistMs
+        ) {
+          state.deviceCeiling = VERYHIGH_THRESHOLD - 1;
+          state.deviceCeilingRelaxAt = now + cfg.deviceCeilingRelaxMs;
+          state.deviceLagSince = null;
+          state.loopLagSamples.length = 0;
+        }
+      } else {
+        state.deviceLagSince = null;
       }
       const severeNow = severeSpike || spikeRecent || reasons.indexOf("serveur") >= 0;
       if (severeNow) {
@@ -366,6 +468,7 @@
             const ceiling = ceilingBelowEffective(state.effective);
             if (ceiling != null && ceiling < state.decodeCeiling) {
               state.decodeCeiling = ceiling;
+              state.decodeCeilingRelaxAt = now + cfg.decodeCeilingRelaxMs;
             }
           }
           if (severe) {
@@ -451,14 +554,67 @@
         );
         state.rateCeilingRelaxAt = now + cfg.serverCeilingRelaxMs;
       }
+      // Re-sondage des plafonds : le plafond décodeur retente le cran
+      // supérieur après 1 min (palier par cran) ; le plafond appareil se
+      // relâche lentement (+3 % toutes les 5 min). Si ça re-sature, baisse.
+      if (
+        state.decodeCeiling < cfg.maxBitrate &&
+        now >= state.decodeCeilingRelaxAt
+      ) {
+        state.decodeCeiling = retryDecodeCeiling(
+          state.decodeCeiling,
+          cfg.maxBitrate
+        );
+        state.decodeCeilingRelaxAt = now + cfg.decodeCeilingRelaxMs;
+      }
+      if (
+        state.deviceCeiling < cfg.maxBitrate &&
+        now >= state.deviceCeilingRelaxAt
+      ) {
+        state.deviceCeiling = Math.min(
+          cfg.maxBitrate,
+          Math.ceil(state.deviceCeiling * (1 + cfg.deviceCeilingRelaxStep))
+        );
+        state.deviceCeilingRelaxAt = now + cfg.deviceCeilingRelaxMs;
+      }
       const stable =
         state.goodSince != null && now - state.goodSince >= cfg.stableRecoverMs;
       const canChange = now - state.lastChangeAt >= cfg.minChangeIntervalMs;
       const recoveryCap = Math.min(
         cfg.maxBitrate,
         state.decodeCeiling,
-        state.rateCeiling
+        state.rateCeiling,
+        state.deviceCeiling
       );
+      // Plafond appareil posé (ou serveur au-dessus d'un plafond local) :
+      // redescendre immédiatement la cible, sans attendre une congestion.
+      if (state.bitrate > recoveryCap && canChange) {
+        const reason =
+          state.deviceCeiling === recoveryCap ? "appareil" : "plafond";
+        state.bitrate = recoveryCap;
+        state.effective = autoQualityForBitrate(recoveryCap);
+        state.lastChangeAt = now;
+        state.lastDecreaseAt = now;
+        state.lastDirection = "down";
+        state.changes.push({
+          at: now,
+          direction: "down",
+          bitrate: recoveryCap,
+          effective: state.effective,
+          reason: reason,
+          severe: false,
+        });
+        if (typeof onChange === "function") {
+          onChange(state.bitrate, state.effective, "down", [reason]);
+        }
+        return {
+          changed: true,
+          direction: "down",
+          bitrate: state.bitrate,
+          effective: state.effective,
+          reasons: [reason],
+        };
+      }
       if (
         stable &&
         canChange &&
@@ -520,9 +676,19 @@
     function syncBitrate(raw) {
       const value = Number(raw);
       if (!Number.isFinite(value) || value <= 0) return snapshot();
-      const bitrate = Math.min(
+      const requested = Math.round(value);
+      // Les plafonds locaux (décodeur, appareil, pertes serveur) priment
+      // sur la cible renvoyée par le serveur : sans cela, un réglage serveur
+      // ou un retour en Auto remettait 12 Mbit/s sur un appareil plafonné.
+      const cap = Math.min(
         cfg.maxBitrate,
-        Math.max(cfg.floorBitrate, Math.round(value))
+        state.decodeCeiling,
+        state.rateCeiling,
+        state.deviceCeiling
+      );
+      const bitrate = Math.min(
+        cap,
+        Math.max(cfg.floorBitrate, requested)
       );
       if (bitrate !== state.bitrate) {
         state.bitrate = bitrate;
@@ -530,6 +696,11 @@
         state.lastChangeAt = -Infinity;
         state.congestionSince = null;
         state.goodSince = null;
+      }
+      // Le serveur est au-dessus de notre plafond local : lui rendre la
+      // cible bornée pour qu'il ne ré-encode pas plus haut.
+      if (bitrate < requested && typeof onChange === "function") {
+        onChange(bitrate, state.effective, "down", ["plafond"]);
       }
       return snapshot();
     }
@@ -548,8 +719,13 @@
       state.lastDirection = null;
       state.changes = [];
       state.decodeCeiling = cfg.maxBitrate;
+      state.decodeCeilingRelaxAt = 0;
       state.rateCeiling = cfg.maxBitrate;
       state.rateCeilingRelaxAt = 0;
+      state.deviceCeiling = cfg.maxBitrate;
+      state.deviceCeilingRelaxAt = 0;
+      state.deviceLagSince = null;
+      state.loopLagSamples = [];
       state.lastDecodeDropAt = null;
       state.severeSince = null;
       state.lastSevereSpikeAt = null;

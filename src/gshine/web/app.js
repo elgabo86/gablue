@@ -78,7 +78,6 @@
   const touchPadBtnEl = document.getElementById("touchPadBtn");
   const mouseGrabBtnEl = document.getElementById("mouseGrabBtn");
   const touchPadFloatBtnEl = document.getElementById("touchPadFloatBtn");
-  const tpModeBtnEl = document.getElementById("tpModeBtn");
   const rotateBtnEl = document.getElementById("rotateBtn");
   const mobileHeaderToolsEl = document.getElementById("mobileHeaderTools");
   const mobileGameBtnEl = document.getElementById("mobileGameBtn");
@@ -248,8 +247,31 @@
   const WS_STUTTER_EVENT_MS = 80;
   const WS_STUTTER_EVENT_AGE_MS = 60;
   const WS_STUTTER_EVENT_WINDOW_MS = 4000;
+  // Seuils relatifs à la cadence réelle du jeu : un jeu à 13 fps produit des
+  // intervalles de ~77 ms, normaux pour lui, qui ne doivent pas être comptés
+  // comme des saccades (ni rouges dans le graphique, ni envoyés en STUTTER).
+  // La cadence source est estimée par la médiane des écarts entre `sent_ms`
+  // serveur des images présentées (indépendante de la gigue réseau).
+  const WS_STUTTER_BASELINE_SAMPLES = 16;
+  const WS_STUTTER_EVENT_RATIO = 1.8;
+  const WS_STUTTER_LOG_RATIO = 1.5;
+  let wsRecentSentGaps = [];
+  let wsLastPresentSentMs = 0;
   const WS_PRESSURE_RECENT_MS = 800;
   let wsRecentStutterEvents = [];
+  function wsStutterBaselineMs() {
+    if (!wsRecentSentGaps.length) return 0;
+    const sorted = wsRecentSentGaps.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+  function wsStutterThresholds() {
+    const baseline = wsStutterBaselineMs();
+    return {
+      baselineMs: baseline,
+      eventMs: Math.max(WS_STUTTER_EVENT_MS, baseline * WS_STUTTER_EVENT_RATIO),
+      logMs: Math.max(WS_STUTTER_LOG_MS, baseline * WS_STUTTER_LOG_RATIO),
+    };
+  }
   // Diagnostic Zen/Firefox : retard du thread principal (dérive du timer
   // 50 ms) et retard de dispatch des événements WS (`performance.now() -
   // ev.timeStamp`, créé à la réception réseau). Un trou de présentation avec
@@ -311,6 +333,7 @@
   let wsResyncs = 0;
   let wsSkippedFrames = 0;
   let wsQueuePeak = 0;
+  let wsDecoderGraceUntil = 0;
   let wsLastResyncAt = 0;
   let wsQueueGuardEnabled = true;
   let wsQueueHighSince = 0;
@@ -368,6 +391,7 @@
   let adaptivePaused = false;
   let adaptiveTimer = null;
   let adaptivePrevStats = null;
+  let wsAdaptiveLastPollAt = 0;
   // Déclaré tôt : applySettings() (réglages sauvegardés au chargement) appelle
   // updateQualityEffectiveUi() avant la création du contrôleur adaptatif.
   let adaptiveController = null;
@@ -884,6 +908,7 @@
   let pointerLockActive = false;
   let lastRawPointerAt = 0;
   let pointerLockError = null;
+  let pointerLockIgnoreErrorUntil = 0;
   let pointerLockButtons = 0;
   let pointerLockSpikesDropped = 0;
   // Sous Pointer Lock, un clic sur un bouton supplémentaire (clic droit
@@ -947,20 +972,30 @@
       updateMouseGrabUi();
     };
     // Souris brute sans accélération système si le navigateur le permet ;
-    // sinon repli silencieux sur la capture standard.
+    // sinon repli silencieux sur la capture standard. L'échec transitoire de
+    // la première demande déclenche un `pointerlockerror` même quand le repli
+    // réussit : on n'affiche pas de toast pour cette erreur intermédiaire.
+    pointerLockIgnoreErrorUntil = performance.now() + 800;
     const attempt = (options, allowFallback) => {
       let res;
       try {
         res = options ? surface.requestPointerLock(options) : surface.requestPointerLock();
       } catch (err) {
-        if (allowFallback) return attempt(null, false);
+        if (allowFallback) {
+          pointerLockIgnoreErrorUntil = performance.now() + 800;
+          return attempt(null, false);
+        }
         fail(err);
         return false;
       }
       if (res && typeof res.then === "function") {
         res.catch((err) => {
-          if (allowFallback) attempt(null, false);
-          else fail(err);
+          if (allowFallback) {
+            pointerLockIgnoreErrorUntil = performance.now() + 800;
+            attempt(null, false);
+          } else {
+            fail(err);
+          }
         });
       }
       return true;
@@ -975,6 +1010,7 @@
     pointerLockActive = !!el && (el === video || el === wsCanvas);
     lastRawPointerAt = 0;
     pointerLockButtons = 0;
+    if (pointerLockActive) pointerLockIgnoreErrorUntil = 0;
     armGameCursorHideTimer();
     if (!pointerLockActive) {
       heldButtons.forEach((b) => sendMouseButton(b, false));
@@ -988,6 +1024,7 @@
     pointerLockActive = false;
     lastRawPointerAt = 0;
     updateMouseGrabUi();
+    if (performance.now() < pointerLockIgnoreErrorUntil) return;
     notifyToast("Impossible de capturer la souris.", { title: "Mode souris réel", kind: "error" });
   });
   window.addEventListener("blur", () => { if (pointerLockActive) releasePointerLock(); });
@@ -2139,6 +2176,7 @@
     // doivent pas être relus comme des pertes au retour en Auto après un cran
     // fixe (sinon baisse sévère « serveur » immédiate vers Basse/Moyenne).
     wsAdaptivePrev = null;
+    wsAdaptiveLastPollAt = 0;
     if (adaptiveController) adaptiveController.reset();
     updateQualityEffectiveUi();
   }
@@ -2146,7 +2184,22 @@
   async function pollAdaptiveStats() {
     if (!adaptiveController || adaptivePaused || activeQualityMode !== "auto") return;
     const nowMs = performance.now();
-    adaptiveController.sample(buildWsAdaptiveSample(nowMs), nowMs);
+    // Retard du timer 250 ms = thread principal saturé (décodage/rendu JS).
+    // Ignoré quand l'onglet est masqué (throttling navigateur) ou si le saut
+    // dépasse 1 s (mise en veille/timer gelé) pour ne pas fausser le plafond.
+    let loopLagMs = null;
+    if (wsAdaptiveLastPollAt > 0) {
+      const lag = nowMs - wsAdaptiveLastPollAt - ADAPTIVE_SAMPLE_INTERVAL_MS;
+      if (
+        document.visibilityState !== "hidden" &&
+        lag >= 0 &&
+        lag < 1000
+      ) {
+        loopLagMs = lag;
+      }
+    }
+    wsAdaptiveLastPollAt = nowMs;
+    adaptiveController.sample(buildWsAdaptiveSample(nowMs, loopLagMs), nowMs);
   }
 
   function startAdaptiveLoop() {
@@ -2730,6 +2783,8 @@
     wsLastPresentAt = 0;
     wsStutterReportAt = 0;
     wsRecentStutterEvents = [];
+    wsRecentSentGaps = [];
+    wsLastPresentSentMs = 0;
     wsLoopLagMax = 0;
     wsLoopLastTick = 0;
     wsRttMs = null;
@@ -2768,6 +2823,7 @@
     wsMinRenderTs = 0;
     wsResyncs = 0;
     wsSkippedFrames = 0;
+    wsDecoderGraceUntil = 0;
     wsQueuePeak = 0;
     wsQueueHighSince = 0;
     wsLastKeyRequestAt = 0;
@@ -2885,6 +2941,19 @@
       if (streamStatsEnabled) {
         const presentNow = performance.now();
         const presentSeq = Math.round(frame.timestamp / 1000);
+        const frameSentMs = wsFrameSentMs.get(presentSeq);
+        if (Number.isFinite(frameSentMs) && frameSentMs > 0) {
+          if (wsLastPresentSentMs > 0) {
+            const sentGap = frameSentMs - wsLastPresentSentMs;
+            if (sentGap > 0 && sentGap < 2000) {
+              wsRecentSentGaps.push(sentGap);
+              if (wsRecentSentGaps.length > WS_STUTTER_BASELINE_SAMPLES) {
+                wsRecentSentGaps.shift();
+              }
+            }
+          }
+          wsLastPresentSentMs = frameSentMs;
+        }
         const arrived = wsVideoArrivedAt.get(presentSeq);
         if (arrived != null) wsVideoArrivedAt.delete(presentSeq);
         const transportMs = arrived != null ? Math.max(0, Math.round(presentNow - arrived.t)) : 0;
@@ -2903,7 +2972,8 @@
           !replaceSurfaceCleared
         ) {
           const gap = presentNow - wsLastPresentAt;
-          if (gap >= WS_STUTTER_EVENT_MS) {
+          const stutterThresholds = wsStutterThresholds();
+          if (gap >= stutterThresholds.eventMs) {
             wsRecentStutterEvents.push({
               at: presentNow,
               gap: Math.round(gap),
@@ -2916,7 +2986,7 @@
               wsRecentStutterEvents.shift();
             }
           }
-          if (gap >= WS_STUTTER_LOG_MS && presentNow - wsStutterReportAt >= 1000) {
+          if (gap >= stutterThresholds.logMs && presentNow - wsStutterReportAt >= 1000) {
             wsStutterReportAt = presentNow;
             const loopLag = wsLoopLagMax;
             wsLoopLagMax = 0;
@@ -3124,12 +3194,31 @@
       wsSuppressRender = false;
       wsDecodedFrames = 0;
       wsPlaybackStartedAt = 0;
+      wsLastPresentAt = 0;
+      wsRecentStutterEvents = [];
+      wsRecentSentGaps = [];
+      wsLastPresentSentMs = 0;
       forceNewDecoder = true;
       blackenWsCanvas();
     }
+    const nextW = Number(msg.width) || 0;
+    const nextH = Number(msg.height) || 0;
+    // Changement d'échelle/résolution en cours de flux (Auto qui monte ou
+    // descend) : le nouveau décodeur/IDR provoque un resync transitoire qui
+    // ne doit pas être compté comme une incapacité de l'appareil (sinon
+    // Auto baisse à chaque changement de cran et oscille Basse/Medium).
+    if (
+      wsInits > 0 &&
+      !forceNewDecoder &&
+      wsVideoWidth > 0 &&
+      wsVideoHeight > 0 &&
+      (nextW !== wsVideoWidth || nextH !== wsVideoHeight)
+    ) {
+      wsDecoderGraceUntil = performance.now() + 3000;
+    }
     wsVideoCodec = msg.codec || null;
-    wsVideoWidth = Number(msg.width) || 0;
-    wsVideoHeight = Number(msg.height) || 0;
+    wsVideoWidth = nextW;
+    wsVideoHeight = nextH;
     wsInits++;
     wsMinRenderTs = 0;
     wsQueuePeak = 0;
@@ -3342,7 +3431,7 @@
     }
   }
 
-  function buildWsAdaptiveSample(nowMs) {
+  function buildWsAdaptiveSample(nowMs, loopLagMs = null) {
     let fps = null;
     let throughputBps = null;
     let framesDropped = null;
@@ -3438,12 +3527,18 @@
       stutterAgeMs,
       stallMs,
       audioQueueSize: wsAudioDecoder ? wsAudioDecoder.decodeQueueSize : null,
+      // Retard du timer adaptatif (thread principal saturé) : sert au
+      // plafond « appareil » (Auto plafonné à High sur mobile chargé).
+      loopLagMs,
       // Tant qu'aucune image du flux courant n'est affichée (lancement,
-      // remplacement de jeu) ou pendant les 7 s qui suivent la première
-      // image, la pression serveur est ignorée : les acquittements et le
-      // débit reçu ne reflètent pas encore le lien (sinon un lancement de jeu
-      // faisait chuter Auto et le bloquait en Moyenne).
-      startup: wsPlaybackStartedAt === 0 || nowMs - wsPlaybackStartedAt < 7000,
+      // remplacement de jeu), pendant les 7 s qui suivent la première image
+      // et pendant 3 s après un changement de résolution/échelle, la pression
+      // serveur et les abandons transitoires du décodeur sont ignorés (sinon
+      // un lancement ou une montée de cran faisait chuter Auto).
+      startup:
+        wsPlaybackStartedAt === 0 ||
+        nowMs - wsPlaybackStartedAt < 7000 ||
+        nowMs < wsDecoderGraceUntil,
     };
   }
 
@@ -3730,6 +3825,10 @@
     stopWsLoopLagMonitor();
     streamStatsPrev = null;
     resetStreamStatsGraph();
+    wsRecentSentGaps = [];
+    wsLastPresentSentMs = 0;
+    wsLastPresentAt = 0;
+    wsRecentStutterEvents = [];
   }
 
   function setStreamStatsEnabled(enabled, opts = {}) {
@@ -3894,6 +3993,10 @@
     wsVideoHeight = 0;
     wsAdaptivePrev = null;
     wsPlaybackStartedAt = 0;
+    wsLastPresentAt = 0;
+    wsRecentStutterEvents = [];
+    wsRecentSentGaps = [];
+    wsLastPresentSentMs = 0;
     blackenWsCanvas();
   }
 
@@ -5686,8 +5789,9 @@
     touchPadNeutral();
     if (touchPadEl) {
       touchPadEl.querySelectorAll(".tpBtn.pressed").forEach((b) => b.classList.remove("pressed"));
-      touchPadEl.querySelectorAll(".tpStick.active").forEach((s) => {
+      touchPadEl.querySelectorAll(".tpStick").forEach((s) => {
         s.classList.remove("active");
+        s.style.transform = "";
         const knob = s.querySelector(".tpKnob");
         if (knob) knob.style.transform = "translate(0px, 0px)";
       });
@@ -5723,37 +5827,77 @@
     if (!touchPadEl) return;
     touchPadEl.addEventListener("contextmenu", (ev) => ev.preventDefault());
     // Android : annuler le touchstart (non passif) des contrôles tactiles
-    // empêche le appui long d'ouvrir le menu contextuel / de déclencher sa
+    // empêche l'appui long d'ouvrir le menu contextuel / de déclencher sa
     // vibration haptique pendant qu'on maintient un bouton.
     touchPadEl.addEventListener(
       "touchstart",
       (ev) => {
-        if (ev.target && ev.target.closest && ev.target.closest("[data-tp-btn], [data-tp-stick]")) {
+        if (
+          ev.target &&
+          ev.target.closest &&
+          ev.target.closest("[data-tp-btn], .tpSide, .tpCenter, .tpStick, .tpDpad, .tpFace")
+        ) {
           ev.preventDefault();
         }
       },
       { passive: false }
     );
+
+    // --- Boutons : pression immédiate, glissement possible entre A/B/X/Y ---
     touchPadEl.querySelectorAll("[data-tp-btn]").forEach((btn) => {
+      if (btn.closest(".tpDpad")) return; // croix gérée en 8 directions ci-dessous
       const idx = parseInt(btn.dataset.tpBtn, 10);
       if (!Number.isFinite(idx)) return;
       btn.addEventListener("pointerdown", (ev) => {
         if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === "mouse") return;
         ev.preventDefault();
+        ev.stopPropagation();
         try { btn.setPointerCapture(ev.pointerId); } catch (_) {}
-        touchPadPointers.set(ev.pointerId, { kind: "button", index: idx, el: btn });
+        const rec = {
+          kind: "button",
+          index: idx,
+          el: btn,
+          originEl: btn,
+          slideFace: !!btn.closest(".tpFace"),
+        };
+        touchPadPointers.set(ev.pointerId, rec);
         setTouchButton(idx, true);
         btn.classList.add("pressed");
         sendTouchPad();
       });
+      btn.addEventListener("pointermove", (ev) => {
+        const rec = touchPadPointers.get(ev.pointerId);
+        if (!rec || rec.kind !== "button" || rec.originEl !== btn || !rec.slideFace) return;
+        ev.preventDefault();
+        let under = null;
+        try { under = document.elementFromPoint(ev.clientX, ev.clientY); } catch (_) {}
+        const next = under && under.closest ? under.closest("[data-tp-btn]") : null;
+        if (!next || next === rec.el) return;
+        if (next.closest(".tpFace") !== rec.originEl.closest(".tpFace")) return;
+        const nextIdx = parseInt(next.dataset.tpBtn, 10);
+        if (!Number.isFinite(nextIdx) || nextIdx === rec.index) return;
+        const oldIdx = rec.index;
+        const oldEl = rec.el;
+        rec.index = nextIdx;
+        rec.el = next;
+        if (!hasButtonPointer(oldIdx)) {
+          setTouchButton(oldIdx, false);
+          oldEl.classList.remove("pressed");
+        }
+        setTouchButton(nextIdx, true);
+        next.classList.add("pressed");
+        sendTouchPad();
+      });
       const end = (ev) => {
         const rec = touchPadPointers.get(ev.pointerId);
-        if (!rec || rec.kind !== "button" || rec.index !== idx) return;
+        if (!rec || rec.kind !== "button" || rec.originEl !== btn) return;
         ev.preventDefault();
         touchPadPointers.delete(ev.pointerId);
-        if (!hasButtonPointer(idx)) {
-          setTouchButton(idx, false);
-          btn.classList.remove("pressed");
+        const curIdx = rec.index;
+        const curEl = rec.el;
+        if (!hasButtonPointer(curIdx)) {
+          setTouchButton(curIdx, false);
+          if (curEl) curEl.classList.remove("pressed");
         }
         sendTouchPad();
       };
@@ -5761,48 +5905,177 @@
       btn.addEventListener("pointercancel", end);
       btn.addEventListener("lostpointercapture", end);
     });
-    touchPadEl.querySelectorAll("[data-tp-stick]").forEach((stick) => {
-      const side = stick.dataset.tpStick === "right" ? "right" : "left";
-      const knob = stick.querySelector(".tpKnob");
-      const update = (ev) => {
-        const rect = stick.getBoundingClientRect();
-        if (!rect.width || !rect.height) return;
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        let x = (ev.clientX - cx) / (rect.width / 2);
-        let y = (ev.clientY - cy) / (rect.height / 2);
-        const mag = Math.hypot(x, y);
-        if (mag > 1) {
-          x /= mag;
-          y /= mag;
+
+    // --- Croix directionnelle : zone unique 8 directions (glissement fluide,
+    // diagonales quand le doigt est proche d'un coin, sans viser un petit bouton).
+    const dpadEl = touchPadEl.querySelector(".tpDpad");
+    if (dpadEl) {
+      const dpadButtons = new Map();
+      dpadEl.querySelectorAll("[data-tp-btn]").forEach((b) => {
+        const idx = parseInt(b.dataset.tpBtn, 10);
+        if (Number.isFinite(idx)) dpadButtons.set(idx, b);
+      });
+      const applyDpad = (rec, ev) => {
+        const nx = (ev.clientX - rec.cx) / (rec.halfW || 1);
+        const ny = (ev.clientY - rec.cy) / (rec.halfH || 1);
+        let dx = 0;
+        let dy = 0;
+        const mag = Math.hypot(nx, ny);
+        if (mag >= 0.2) {
+          dx = Math.abs(nx) >= 0.16 ? Math.sign(nx) : 0;
+          dy = Math.abs(ny) >= 0.16 ? Math.sign(ny) : 0;
+          if (dx && dy) {
+            const ax = Math.abs(nx);
+            const ay = Math.abs(ny);
+            if (Math.min(ax, ay) / Math.max(ax, ay) < 0.45) {
+              if (ax > ay) dy = 0;
+              else dx = 0;
+            }
+          }
         }
-        if (Math.hypot(x, y) < TOUCHPAD_DEADZONE) {
-          x = 0;
-          y = 0;
+        const want = new Set();
+        if (dx < 0) want.add(14);
+        if (dx > 0) want.add(15);
+        if (dy < 0) want.add(12);
+        if (dy > 0) want.add(13);
+        let changed = false;
+        for (const idx of [12, 13, 14, 15]) {
+          const on = want.has(idx);
+          const was = rec.pressed.has(idx);
+          if (on === was) continue;
+          changed = true;
+          if (on) rec.pressed.add(idx);
+          else rec.pressed.delete(idx);
+          setTouchButton(idx, on);
+          const b = dpadButtons.get(idx);
+          if (b) b.classList.toggle("pressed", on);
         }
-        const a0 = side === "left" ? 0 : 2;
-        touchPadAxes[a0] = x;
-        touchPadAxes[a0 + 1] = y;
-        if (knob) {
-          const knobSize = knob.offsetWidth || 40;
-          const max = Math.max(0, (Math.min(rect.width, rect.height) - knobSize) / 2);
-          knob.style.transform = `translate(${(x * max).toFixed(1)}px, ${(y * max).toFixed(1)}px)`;
-        }
+        return changed;
       };
-      stick.addEventListener("pointerdown", (ev) => {
+      const releaseDpad = (rec) => {
+        for (const idx of rec.pressed) {
+          setTouchButton(idx, false);
+          const b = dpadButtons.get(idx);
+          if (b) b.classList.remove("pressed");
+        }
+        rec.pressed.clear();
+      };
+      dpadEl.addEventListener("pointerdown", (ev) => {
         if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === "mouse") return;
         ev.preventDefault();
-        try { stick.setPointerCapture(ev.pointerId); } catch (_) {}
-        touchPadPointers.set(ev.pointerId, { kind: "stick", side, el: stick });
-        stick.classList.add("active");
-        update(ev);
+        ev.stopPropagation();
+        const busy = Array.from(touchPadPointers.values()).some((r) => r.kind === "dpad");
+        if (busy) return;
+        try { dpadEl.setPointerCapture(ev.pointerId); } catch (_) {}
+        const rect = dpadEl.getBoundingClientRect();
+        const rec = {
+          kind: "dpad",
+          el: dpadEl,
+          pressed: new Set(),
+          cx: rect.left + rect.width / 2,
+          cy: rect.top + rect.height / 2,
+          halfW: rect.width / 2,
+          halfH: rect.height / 2,
+        };
+        touchPadPointers.set(ev.pointerId, rec);
+        applyDpad(rec, ev);
         sendTouchPad();
       });
-      stick.addEventListener("pointermove", (ev) => {
+      dpadEl.addEventListener("pointermove", (ev) => {
+        const rec = touchPadPointers.get(ev.pointerId);
+        if (!rec || rec.kind !== "dpad" || rec.el !== dpadEl) return;
+        ev.preventDefault();
+        if (applyDpad(rec, ev)) sendTouchPad();
+      });
+      const end = (ev) => {
+        const rec = touchPadPointers.get(ev.pointerId);
+        if (!rec || rec.kind !== "dpad" || rec.el !== dpadEl) return;
+        ev.preventDefault();
+        releaseDpad(rec);
+        touchPadPointers.delete(ev.pointerId);
+        sendTouchPad();
+      };
+      dpadEl.addEventListener("pointerup", end);
+      dpadEl.addEventListener("pointercancel", end);
+      dpadEl.addEventListener("lostpointercapture", end);
+    }
+
+    // --- Joysticks : grande zone tactile par moitié d'écran. Un appui sur la
+    // base garde le centre fixe ; un appui ailleurs dans la moitié fait
+    // apparaître la base sous le pouce (origine relative au premier contact),
+    // puis le pouce pilote immédiatement sans devoir viser un petit cercle.
+    touchPadEl.querySelectorAll("[data-tp-zone]").forEach((sideEl) => {
+      const side = sideEl.dataset.tpZone === "right" ? "right" : "left";
+      const stick = sideEl.querySelector(`[data-tp-stick="${side}"]`);
+      if (!stick) return;
+      const knob = stick.querySelector(".tpKnob");
+      const updateStick = (rec, ev) => {
+        const dx = ev.clientX - rec.originX;
+        const dy = ev.clientY - rec.originY;
+        const rawMag = Math.hypot(dx, dy);
+        const ux = rawMag > 0 ? dx / rawMag : 0;
+        const uy = rawMag > 0 ? dy / rawMag : 0;
+        const norm = Math.min(1, rawMag / rec.radius);
+        if (knob) {
+          knob.style.transform = `translate(${(ux * norm * rec.radius).toFixed(1)}px, ${(uy * norm * rec.radius).toFixed(1)}px)`;
+        }
+        let out = 0;
+        if (norm > TOUCHPAD_DEADZONE) {
+          out = (norm - TOUCHPAD_DEADZONE) / (1 - TOUCHPAD_DEADZONE);
+        }
+        const a0 = side === "left" ? 0 : 2;
+        const x = Math.round(ux * out * 1000) / 1000;
+        const y = Math.round(uy * out * 1000) / 1000;
+        const changed = touchPadAxes[a0] !== x || touchPadAxes[a0 + 1] !== y;
+        touchPadAxes[a0] = x;
+        touchPadAxes[a0 + 1] = y;
+        return changed;
+      };
+      sideEl.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== undefined && ev.button !== 0 && ev.pointerType === "mouse") return;
+        if (
+          ev.target &&
+          ev.target.closest &&
+          ev.target.closest("[data-tp-btn], .tpTriggers, .tpDpad, .tpFace, .tpSmall")
+        ) {
+          return;
+        }
+        if (Array.from(touchPadPointers.values()).some((r) => r.kind === "stick" && r.side === side)) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        try { sideEl.setPointerCapture(ev.pointerId); } catch (_) {}
+        const rect = stick.getBoundingClientRect();
+        const baseR = Math.min(rect.width, rect.height) / 2 || 48;
+        const homeCx = rect.left + rect.width / 2;
+        const homeCy = rect.top + rect.height / 2;
+        let originX = ev.clientX;
+        let originY = ev.clientY;
+        if (Math.hypot(ev.clientX - homeCx, ev.clientY - homeCy) <= baseR * 1.05) {
+          originX = homeCx;
+          originY = homeCy;
+        }
+        const knobSize = knob ? knob.offsetWidth || baseR * 0.4 : 0;
+        const radius = Math.max(24, baseR - knobSize / 2 - 2);
+        const rec = {
+          kind: "stick",
+          side,
+          el: sideEl,
+          stick,
+          originX,
+          originY,
+          radius,
+        };
+        touchPadPointers.set(ev.pointerId, rec);
+        stick.style.transform = `translate(${(originX - homeCx).toFixed(1)}px, ${(originY - homeCy).toFixed(1)}px)`;
+        stick.classList.add("active");
+        updateStick(rec, ev);
+        sendTouchPad();
+      });
+      sideEl.addEventListener("pointermove", (ev) => {
         const rec = touchPadPointers.get(ev.pointerId);
         if (!rec || rec.kind !== "stick" || rec.side !== side) return;
         ev.preventDefault();
-        update(ev);
+        updateStick(rec, ev);
         sendTouchPad();
       });
       const end = (ev) => {
@@ -5811,20 +6084,16 @@
         ev.preventDefault();
         touchPadPointers.delete(ev.pointerId);
         stick.classList.remove("active");
-        const stillSame = Array.from(touchPadPointers.values()).some(
-          (p) => p.kind === "stick" && p.side === side
-        );
-        if (!stillSame) {
-          const a0 = side === "left" ? 0 : 2;
-          touchPadAxes[a0] = 0;
-          touchPadAxes[a0 + 1] = 0;
-          if (knob) knob.style.transform = "translate(0px, 0px)";
-        }
+        stick.style.transform = "";
+        if (knob) knob.style.transform = "translate(0px, 0px)";
+        const a0 = side === "left" ? 0 : 2;
+        touchPadAxes[a0] = 0;
+        touchPadAxes[a0 + 1] = 0;
         sendTouchPad();
       };
-      stick.addEventListener("pointerup", end);
-      stick.addEventListener("pointercancel", end);
-      stick.addEventListener("lostpointercapture", end);
+      sideEl.addEventListener("pointerup", end);
+      sideEl.addEventListener("pointercancel", end);
+      sideEl.addEventListener("lostpointercapture", end);
     });
   }
 
@@ -6530,18 +6799,6 @@
     if (touchPadBtnEl) {
       touchPadBtnEl.addEventListener("click", () => {
         setTouchPadVisible(!touchPadEffectiveVisible(), true, true);
-      });
-    }
-    if (tpModeBtnEl && touchPadEl) {
-      tpModeBtnEl.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const full = touchPadEl.classList.toggle("tp-full");
-        tpModeBtnEl.textContent = full ? "－" : "＋";
-        const label = full ? "Masquer la croix directionnelle" : "Afficher la croix directionnelle";
-        tpModeBtnEl.setAttribute("aria-expanded", full ? "true" : "false");
-        tpModeBtnEl.setAttribute("aria-label", label);
-        tpModeBtnEl.title = label;
       });
     }
     bindTouchPadControls();
@@ -7975,6 +8232,9 @@
     inputLatencyMs: streamStatsSampleMedian(wsInputLatencySamples),
     historyPoints: streamStatsHistory.length,
     graphStutterPoints: streamStatsHistory.filter((p) => p.stutters || p.maxGap).length,
+    stutterBaselineMs: wsStutterBaselineMs(),
+    stutterEventThresholdMs: wsStutterThresholds().eventMs,
+    stutterLogThresholdMs: wsStutterThresholds().logMs,
     queue: ssQueueEl ? ssQueueEl.textContent : "",
     skipped: ssSkippedEl ? ssSkippedEl.textContent : "",
   });

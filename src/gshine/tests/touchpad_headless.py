@@ -223,6 +223,24 @@ def main() -> int:
         check(all(v == 0 for v in mu["state"]["buttons"]), "boutons tous relâchés", errors)
         check(msg is not None and all(v == 0 for v in msg["b"]) and msg["tr"] == [0, 0], f"message neutre final : {msg}", errors)
 
+        dp = steps.get("dpad") or {}
+        check(dp.get("diag") == [1, 0, 0, 1], f"croix 8 directions : diagonale haut+droite : {dp.get('diag')}", errors)
+        check(dp.get("down") == [0, 1, 0, 0], f"croix : glissement vers le bas : {dp.get('down')}", errors)
+        check(dp.get("up") == [0, 0, 0, 0], f"croix : relâchement à zéro : {dp.get('up')}", errors)
+
+        fs = steps.get("floatingStick") or {}
+        fdown = fs.get("down") or {}
+        fmoved = fs.get("moved") or {}
+        fup = fs.get("up") or {}
+        check(fdown.get("active") is True and bool(fdown.get("transform")), f"stick flottant : base déplacée sous le doigt : {fdown}", errors)
+        check(fdown.get("axes") == [0, 0], f"stick flottant : axe neutre au premier contact : {fdown.get('axes')}", errors)
+        check(
+            (fmoved.get("axes") or [0, 0])[0] > 0.4 and (fmoved.get("axes") or [0, 0])[1] < -0.4,
+            f"stick flottant : glissement réactif : {fmoved.get('axes')}",
+            errors,
+        )
+        check(fup.get("active") is False and fup.get("axes") == [0, 0] and not fup.get("transform"), f"stick flottant : remise à zéro : {fup}", errors)
+
         auto = steps.get("afterReloadAuto") or {}
         check(auto.get("visible") is False and auto.get("manual") is None,
               f"PC : tactile masquée par défaut en mode auto : {auto.get('visible')} {auto.get('manual')}", errors)

@@ -191,6 +191,84 @@ try {
     return { state: window.__gshineTouchPadState(), log: window.__padSendLog.slice(-4) };
   });
 
+  // Croix directionnelle : zone unique 8 directions (coin haut-droit ->
+  // up+right, glissement vers le bas -> down seul, relâchement -> zéro).
+  out.steps.dpad = await page.evaluate(() => {
+    const dpad = document.querySelector('#touchPad .tpDpad');
+    const r = dpad.getBoundingClientRect();
+    const fire = (type, x, y) =>
+      dpad.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 41,
+          pointerType: 'touch',
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: x,
+          clientY: y,
+        })
+      );
+    fire('pointerdown', r.right - r.width * 0.12, r.top + r.height * 0.12);
+    const diag = window.__gshineTouchPadState().buttons.slice(12, 16);
+    fire('pointermove', r.left + r.width / 2, r.bottom - r.height * 0.06);
+    const down = window.__gshineTouchPadState().buttons.slice(12, 16);
+    fire('pointerup', r.left + r.width / 2, r.bottom - r.height * 0.06);
+    const up = window.__gshineTouchPadState().buttons.slice(12, 16);
+    return { diag, down, up };
+  });
+
+  // Joystick flottant : un appui hors de la base dans la moitié gauche fait
+  // apparaître la base sous le doigt (origine relative) et pilote les axes.
+  out.steps.floatingStick = await page.evaluate(() => {
+    const side = document.querySelector('#touchPad [data-tp-zone="left"]');
+    const stick = side.querySelector('[data-tp-stick="left"]');
+    const r = side.getBoundingClientRect();
+    let x = r.right - 30;
+    let y = r.top + r.height * 0.45;
+    for (const [fx, fy] of [[0.86, 0.45], [0.7, 0.55], [0.8, 0.3], [0.6, 0.4]]) {
+      const tx = r.left + r.width * fx;
+      const ty = r.top + r.height * fy;
+      const el = document.elementFromPoint(tx, ty);
+      if (el === side || (el && el.closest && el.closest('[data-tp-zone]') === side)) {
+        x = tx;
+        y = ty;
+        break;
+      }
+    }
+    const fire = (type, px, py) =>
+      side.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 42,
+          pointerType: 'touch',
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: px,
+          clientY: py,
+        })
+      );
+    fire('pointerdown', x, y);
+    const down = {
+      active: stick.classList.contains('active'),
+      transform: stick.style.transform,
+      axes: window.__gshineTouchPadState().axes.slice(0, 2),
+    };
+    fire('pointermove', x + 38, y - 18);
+    const moved = {
+      axes: window.__gshineTouchPadState().axes.slice(0, 2),
+      knob: (stick.querySelector('.tpKnob') || { style: {} }).style.transform || '',
+    };
+    fire('pointerup', x + 38, y - 18);
+    const up = {
+      active: stick.classList.contains('active'),
+      transform: stick.style.transform,
+      axes: window.__gshineTouchPadState().axes.slice(0, 2),
+    };
+    return { point: { x, y }, down, moved, up };
+  });
+
   // Retour en mode auto (sans choix manuel) après rechargement : sur PC la
   // tactile reste masquée par défaut, même sans manette physique.
   await page.click('#touchPadBtn');

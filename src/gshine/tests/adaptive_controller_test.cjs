@@ -213,9 +213,96 @@ function testDecodeurFileEtPlafond() {
   );
   assert.strictEqual(c.state().bitrate, 1399999);
   assert.strictEqual(c.state().effective, "low");
+  // Re-sondage par paliers (1 min par cran) : le plafond ne reste pas bloqué
+  // à vie sous Medium (seuil 1 400 000) après un incident ponctuel ; au bout
+  // d'une minute le plafond passe au max Medium et Auto retente Medium.
+  const relaxed = [];
+  for (let t = 61000; t <= 70000; t += 500) {
+    const r = c.sample(stable, t);
+    if (r.changed) relaxed.push({ t, bitrate: r.bitrate, effective: r.effective });
+  }
+  assert.ok(c.state().decodeCeiling > 1400000, "plafond décodeur relâché");
+  assert.ok(
+    relaxed.some((u) => u.effective === "medium"),
+    "Auto retente Medium après re-sondage : " + JSON.stringify(relaxed)
+  );
   // Un reset libère le plafond.
   c.reset();
   assert.strictEqual(c.state().decodeCeiling, 16000000);
+}
+
+function testAbandonIsoleDemarrageIgnore() {
+  // Un resync isolé pendant le chargement du jeu (startup) ne doit pas
+  // tomber l'Auto en Basse pour toute la session ; une file décodeur
+  // réellement haute pendant startup reste traitée.
+  const c = A.createController();
+  const loadDrop = { ...stable, framesDropped: 7, startup: true };
+  const downs = feedMany(c, loadDrop, 0, 5000, 250).filter((x) => x.direction === "down");
+  assert.deepStrictEqual(downs, [], "abandon isolé de démarrage ignoré");
+  assert.strictEqual(c.state().decodeCeiling, 16000000);
+  const c2 = A.createController({ decodeCongestionPersistMs: 1200 });
+  const loadQueue = { ...stable, decodeQueueSize: 7, startup: true };
+  c2.sample(loadQueue, 0);
+  c2.sample(loadQueue, 500);
+  c2.sample(loadQueue, 1000);
+  const down = c2.sample(loadQueue, 1500);
+  assert.strictEqual(down.changed, true, "file haute soutenue toujours traitée");
+  assert.strictEqual(down.direction, "down");
+}
+
+function testPlafondAppareilLoopLag() {
+  // PC fluide (loop lag ~0) : Auto atteint 16 Mbit/s sans plafond appareil.
+  const c = A.createController();
+  const clean = feedMany(c, { ...stable, loopLagMs: 4 }, 0, 15000, 250);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  assert.strictEqual(c.state().deviceCeiling, 16000000);
+  assert.ok(clean.length > 0);
+  // Appareil chargé (thread principal en retard ~60 ms) au-dessus de High :
+  // Auto plafonne à High (11 999 999) après la fenêtre soutenue.
+  const loaded = { ...stable, loopLagMs: 60 };
+  const changes = [];
+  for (let t = 15250; t <= 30000; t += 250) {
+    const r = c.sample(loaded, t);
+    if (r.changed) changes.push({ t, bitrate: r.bitrate, effective: r.effective, reasons: r.reasons });
+  }
+  const cap = changes.find((x) => x.reasons.includes("appareil"));
+  assert.ok(cap, "baisse appareil déclenchée : " + JSON.stringify(changes));
+  assert.ok(cap.bitrate <= 11999999);
+  assert.strictEqual(c.state().deviceCeiling, 11999999);
+  assert.strictEqual(c.state().effective, "high");
+  assert.ok(
+    c.state().bitrate <= 11999999,
+    "Auto reste plafonné à High : " + c.state().bitrate
+  );
+  // Aucune hausse au-dessus de High avant le re-sondage (5 min).
+  const ups = [];
+  for (let t = 31000; t <= 200000; t += 1000) {
+    const r = c.sample(loaded, t);
+    if (r.changed) ups.push({ t, bitrate: r.bitrate, effective: r.effective });
+  }
+  assert.ok(
+    ups.every((u) => u.bitrate <= 11999999),
+    "pas de retour en Très haute avant re-sondage : " + JSON.stringify(ups.slice(0, 5))
+  );
+  // Un petit retard (< seuil) ne pose pas de plafond.
+  const c2 = A.createController();
+  feedMany(c2, { ...stable, loopLagMs: 20 }, 0, 20000, 250);
+  assert.strictEqual(c2.state().deviceCeiling, 16000000);
+}
+
+function testSyncBitrateRespectePlafond() {
+  const sent = [];
+  const c = A.createController({}, (b, e, d, reasons) => sent.push({ b, e, d, reasons }));
+  // La montée atteint 16 Mbit/s puis le plafond appareil se pose.
+  feedMany(c, { ...stable, loopLagMs: 60 }, 0, 20000, 250);
+  assert.ok(c.state().deviceCeiling !== 16000000);
+  sent.length = 0;
+  c.syncBitrate(12000000);
+  assert.strictEqual(c.state().bitrate, 11999999, "syncBitrate borné par le plafond");
+  assert.ok(
+    sent.some((m) => m.reasons.includes("plafond")),
+    "la cible bornée est renvoyée au serveur"
+  );
 }
 
 function testDecodeurDropIsoleMemorise() {
@@ -529,4 +616,7 @@ function testPertesServeurReellesPlafonnentEtResondentLentement() {
 testPressionEtSaccadesTelemetrieIgnoree();
 testSyncBitrateRecaleSansCascade();
 testPertesServeurReellesPlafonnentEtResondentLentement();
+testAbandonIsoleDemarrageIgnore();
+testPlafondAppareilLoopLag();
+testSyncBitrateRespectePlafond();
 console.log("adaptive_controller_test: OK");

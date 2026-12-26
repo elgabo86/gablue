@@ -350,28 +350,45 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   (classe posée par `setMobileKeyboardOpen`). En paysage mobile il est collé en
   bas (`bottom: 4px + safe-area`) avec fond `rgba(12,18,30,.58)` et touches
   `rgba(40,54,80,.66)` pour laisser voir le jeu derrière.
-- **Manette tactile en portrait Android (23/12/2026, layout revu 25/12/2026)** :
-  l'image du jeu est en haut sur toute la largeur (canvas `aspect-ratio: 16/9`
-  sous l'en-tête avec `--video-top-gap: 10px`, overlay vidéo et invite son
-  alignés sur cette variable ; en-tête masqué, la variable passe à 32 px pour
-  que la vidéo commence juste sous le ⌄ `#mobileHeaderRevealBtn` de 28 px au
-  lieu d'être recouverte ; `#streamStatsOverlay` est décalé de la même
-  variable pour ne pas passer derrière le ⌄) et **toute la manette tactile
-  occupe la zone restante en dessous**
-  (`.touchPad` relative/flex dans `.videoWrap` colonne, plus d'overlay sur la
-  vidéo). Disposition compacte dans la zone des pouces (inspirée des guides
-  d'ergonomie tactile : commandes principales dans le tiers bas, coins bas) :
-  grand stick gauche 120 px dans le coin bas-gauche et boutons A/B/X/Y 44 px
-  dans le coin bas-droit, stick droit 92 px juste au-dessus des boutons,
-  gâchettes LT/LB au-dessus du stick gauche et RT/RB au-dessus du stick droit,
-  Select/Start/＋ (34×36) centrés en bas entre les deux groupes ; la croix
-  directionnelle reste masquée par défaut (`#touchPad.tp-full .tpDpad`
-  l'affiche au-dessus du stick gauche, bouton ＋). Vérifié headless 390×844
-  et 360×740 (canvas 390×219 à y=98 en-tête visible / y=32 en-tête masqué,
-  tactile y=317 h=527, tous les contrôles dans l'écran) ;
-  `tests/mobile_ui_headless.py` force désormais `GSHINE_WEB_DIR` sur `web/`
-  du dépôt (sinon `find_web_dir` testait la copie installée) et ignore les
-  contrôles `display:none` dans la mesure des cibles.
+- **Manette tactile et layout mobile portrait (refonte 26/12/2026, inspirée
+  Xbox TAK / Moonlight Duo-nxnative / Steam Link)** : en portrait la vidéo
+  n'est plus pleine largeur ni collée en haut : elle est encadrée et centrée
+  (`width: min(100%, max(300px, 40vh))`, `aspect-ratio: 16/9`, coins arrondis,
+  `--video-top-gap: 8px` / 32 px en-tête masqué ; `--mobile-video-w` sert à
+  l'overlay vidéo, à l'invite son et au décalage de `#streamStatsOverlay`),
+  et le deck manette occupe toute la zone restante en dessous, fond sombre
+  dégradé et séparateur, façon GameBoy/PS Remote Play. Structure HTML/CSS :
+  deux `#touchPad .tpSide[data-tp-zone=left|right]` en grille
+  `auto 1fr auto` (gâchettes en haut à gauche/droite, clavier central
+  `.tpCenter > .tpSmall` Select/Start, croix `.tpDpad` au centre-gauche et
+  stick droit au centre-droite, grands stick gauche 144 px / boutons A/B/X/Y
+  56 px en losange dans les coins bas) ; tailles en variables CSS
+  `--tp-*` avec `clamp()` en portrait et valeurs compactes en paysage
+  (`@media (orientation: landscape) and (max-height: 380px)` pour les petits
+  écrans). La croix directionnelle est **toujours visible** (plus de bouton
+  ＋ ni de `#touchPad.tp-full`). Interactions : **joysticks flottants**
+  relatifs sur toute la moitié d'écran (`data-tp-zone`) — un appui sur la
+  base garde le centre fixe, un appui ailleurs dans la moitié fait apparaître
+  la base sous le pouce (`stick.style.transform`) et l'origine est le premier
+  contact ; rayon de course = `baseR - knob/2 - 2`, deadzone radiale 0,08
+  remappée linéairement, retour à la base au relâchement ; **croix 8
+  directions** tactile sur toute la surface `.tpDpad` (seuils 0,2 / composante
+  0,16, diagonales si le ratio des axes ≥ 0,45, glissement fluide, boutons
+  visuels synchronisés) ; **glissement du doigt entre A/B/X/Y** (transfert du
+  pointeur vers le bouton sous le doigt dans la même `.tpFace`) ; boutons
+  tactiles ≥ 48 px en portrait, gâchettes ~50×39, Select/Start ~46×36
+  espacés de ~24 px (écart élargi le 26/12 pour éviter d'ouvrir le menu par
+  erreur et les éloigner des gâchettes) ; styles
+  verre sombre sobres (palette unie A/B/X/Y, pressions bleu accent, halo sur
+  le stick actif). Vérifié headless 390×844, 360×740 et paysage 844×390
+  (`tests/touchpad_headless.py` : souris, multi-touch, croix diagonale,
+  glissement bas, stick flottant testé avec base déplacée et axes > 0,4 ;
+  `tests/mobile_tools_headless.py`, `tests/mobile_ui_headless.py` : aucun
+  chevauchement, cibles 38×36 min paysage, canvas 32 px sous le ⌄ en en-tête
+  masqué, plein écran/rotation conservés). `tests/mobile_ui_headless.py`
+  force `GSHINE_WEB_DIR` sur `web/` du dépôt (sinon `find_web_dir` testait la
+  copie installée) et ignore les contrôles `display:none` dans la mesure des
+  cibles.
 - **En-tête mobile masqué par appui hors de l'en-tête (25/12/2026)** :
   `onMobileHeaderPointerUp` masque `mobile-header-hidden` immédiatement au
   `pointerup` quand l'appui est hors `header` (vidéo, zone noire, manette) et
@@ -471,10 +488,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   sélectionnée/jeu courant. `__gshineMobileUiState()` expose
   `mobileGameLabel`/`mobileGameExpanded`. Manette tactile `#touchPad` restylée :
   voile dégradé bas, boutons en verre sombre à coins arrondis, sticks avec
-  anneau radial et repères L/R, gâchettes en capsules, A/B/X/Y ronds avec
-  **palette unie sobre** (pas d'arc-en-ciel — précision utilisateur 22/12),
-  pressions bleu accent. Géométrie conservée (aucun débordement portrait/
-  paysage/petit écran, messages pad inchangés). Preuve sans jeu
+  anneau radial, gâchettes en capsules, A/B/X/Y ronds avec **palette unie
+  sobre** (pas d'arc-en-ciel — précision utilisateur 22/12), pressions bleu
+  accent (géométrie remplacée par la refonte du 26/12 ci-dessus ; aucun
+  débordement portrait/paysage/petit écran, messages pad inchangés). Preuve
+  sans jeu
   `tests/mobile_tools_headless.py` (17 OK : bouton jeu ouvre/ferme panneau,
   label Jeux sans partie, styles manette vérifiés) ; `mobile_ui_headless`
   vérifie le label = nom du jeu courant quand un jeu tourne.
@@ -507,7 +525,13 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `ev.buttons` (état suivi `pointerLockButtons`) et les sauts invraisemblables
   (> max(200 px, 1/4 de la fenêtre)), consomme l'événement pour ne pas laisser
   le mousemove apparié le renvoyer, et expose le compteur
-  `pointerLockSpikesDropped` dans `__gshineInputState()`. **Mode souris non
+  `pointerLockSpikesDropped` dans `__gshineInputState()`. **Toast d'erreur
+  transitoire supprimé (26/12/2026)** : quand `requestPointerLock({unadjustedMovement:true})`
+  échoue puis que le repli standard réussit, le navigateur émet quand même
+  `pointerlockerror` ; `pointerLockIgnoreErrorUntil` (800 ms, armé à chaque
+  tentative/repli) ignore ce toast intermédiaire « Impossible de capturer la
+  souris. » alors que la capture fonctionne, les vrais échecs restant
+  signalés par `fail()`/le toast. **Mode souris non
   réel restauré au comportement d'origine (26/12/2026)** : les évolutions
   24–25/12 qui envoyaient les mouvements absolus en deltas relatifs
   (`last_abs` + `XTestFakeRelativeMotionEvent`) puis recalage `XQueryPointer`
@@ -518,7 +542,8 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   anti-sauts. Hooks `__gshineInputState()` enrichi
   (`pointerLock`, `pointerLockElement`, `pointerLockError`,
   `pointerLockSpikesDropped`, `button`), `__gshineTogglePointerLock`,
-  `__gshineReleasePointerLock`.
+  `__gshineReleasePointerLock` ; `tests/test_input.py` couvre
+  `pointerLockIgnoreErrorUntil`.
 - **Manette tactile masquée par défaut sur PC (TK-84)** : `touchPadAutoVisible()`
   exige `isMobileLayout() || isMobileDevice()` en plus de l'absence de manette
   physique ; sur PC la manette tactile n'est plus affichée automatiquement et
@@ -1129,7 +1154,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `web/adaptive.js` reçoit `decodeQueueSize`/`framesDropped` ; côté page,
   surcharge : `jitterThreshold=0.12` (rafales Wi-Fi), `decodeQueueThreshold=6`,
   `decodeCongestionPersistMs=1200` ; baisse ×0,5 et plafond `decodeCeiling`
-  sous le cran saturé inchangés (seuils réseau ×0,7/2 s inchangés). Qualité
+  sous le cran saturé, désormais re-sondé par paliers (1 min par cran) et un
+  abandon isolé de démarrage n'est plus mémorisé ; un plafond « appareil »
+  basé sur le retard du timer adaptatif (`loopLagMs`) limite Auto à High
+  (11 999 999) sur mobile chargé, sans toucher les PC (détail 26/12/2026
+  ci-dessous ; seuils réseau ×0,7/2 s inchangés). Qualité
   fixe : l'utilisateur garde son cran, seule la file est bornée. Profil
   mobile : `isMobileDevice()` (UA Android/iOS/mobile, `userAgentData.mobile`
   ou pointeur grossier + largeur ≤ 950) ; `maybeApplyMobilePreset` ne touche
@@ -1844,9 +1873,20 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   milliseconde) ; **Images ignorées** en images. Un mini-graphique canvas
   196×48 (`#streamStatsGraph`) montre les 30 dernières secondes (60 points à
   0,5 s) : courbe bleue de l'image totale, bâtonnets rouges des saccades
-  (trous ≥ 80 ms, hauteur selon le trou) et traits oranges des
-  resynchronisations décodeur ; dessiné seulement à chaque poll quand
-  l'overlay est visible (aucun rAF/timer dédié). **Ressources** : stats
+  (trous anormaux ≥ 80 ms **et** ≥ 1,8× la cadence réelle du jeu, hauteur
+  selon le trou) et traits oranges des resynchronisations décodeur ; dessiné
+  seulement à chaque poll quand l'overlay est visible (aucun rAF/timer dédié).
+  **Détection adaptée aux jeux à faible cadence (26/12/2026)** : un écran
+  titre à 13 fps (~77 ms/image, normal pour le jeu) ne doit pas être rouge ni
+  journalisé `STUTTER`. La cadence source est estimée par la médiane des 16
+  derniers écarts entre `sent_ms` serveur des images présentées
+  (`wsRecentSentGaps`/`wsLastPresentSentMs`, indépendante de la gigue réseau,
+  réinitialisée à la fermeture/remplacement du flux) : seuil événement
+  `max(80 ms, base × 1,8)`, seuil log `max(60 ms, base × 1,5)`
+  (`wsStutterThresholds()`), donc inchangés à 60/30 fps (80/60 ms), ~139/116 ms
+  à 13 fps, ~180/150 ms à 10 fps ; la moyenne/le jitter réseau restent mesurés
+  séparément. `__gshineStreamStatsState()` expose `stutterBaselineMs`,
+  `stutterEventThresholdMs`, `stutterLogThresholdMs`. **Ressources** : stats
   désactivées par défaut (`streamStatsEnabled=false`, préférence
   `localStorage gshine.streamStats` + profil serveur `stream_stats`) ; hors
   overlay aucun échantillon de latence, aucune carte
@@ -1894,6 +1934,42 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `decodeCongestionPersistMs`) — pour qu'un resync isolé baisse quand même
   l'Auto au lieu de le laisser remonter à 10 Mbit/s, mais ce drop est
   consommé par une seule baisse (pas de cascade pour un même resync).
+  **Plafonds décodeur/appareil et faux blocage Basse (26/12/2026)** : sur
+  Android 4G, un unique resync 2 s après la connexion (chargement du jeu) a
+  déclenché `decodeur` pendant `startup`, posé `decodeCeiling = 1 399 999`
+  (seuil Medium - 1) et bloqué Auto en Basse pour toute la session ; puis un
+  passage manuel High/Medium/Auto réinitialisait le contrôleur et le laissait
+  monter à 12 Mbit/s (Très haute, livré 12 Mbit/s, `loop_lag` 20–100 ms en
+  continu côté Android). Correctifs (client uniquement, aucun effet sur les
+  autres spectateurs) :
+  - abandon isolé (`framesDropped`) pendant `startup` non mémorisé et retiré
+    des raisons ; une file décodeur haute soutenue reste traitée ;
+  - changement de résolution/échelle en cours de flux (`video_init` avec
+    dimensions différentes) : grâce de 3 s (`wsDecoderGraceUntil`, exposée
+    via `startup` à l'échantillon adaptatif) pour que le resync/IDR de la
+    transition ne déclenche ni baisse ni plafond ; sans cela Auto rebaissait
+    à chaque montée de cran (constaté 26/12 sur Android : Medium 540p →
+    High 720p → resync transitoire → Low 60 s → re-sondage → boucle) ;
+  - `decodeCeiling` re-sondé par paliers d'un cran par minute
+    (`retryDecodeCeiling` : Low → max Medium 5 999 999, puis max High
+    11 999 999, puis maxBitrate) au lieu d'être figé à vie (une croissance
+    +3 %/min mettait ~48 min à repasser Medium) ; `rateCeiling` (pertes
+    serveur) garde son +3 %/min ;
+  - plafond `deviceCeiling` : la page mesure le retard du timer adaptatif
+    250 ms (`loopLagMs`, dérive du thread principal = décodage/rendu JS
+    saturé, sans timer dédié), le contrôleur en fait une moyenne sur 12
+    échantillons (3 s) ; si elle reste ≥ 30 ms pendant 2 s alors que le débit
+    est en Très haute (≥ 12 Mbit/s), il plafonne à High (`VERYHIGH_THRESHOLD
+    - 1` = 11 999 999) et redescend la cible immédiatement (`reason=appareil`),
+    avec re-sondage très lent (5 min). Un PC (loop lag ~0–10 ms) n'est jamais
+    plafonné ; l'onglet masqué ou un saut > 1 s est ignoré ;
+  - `syncBitrate` (message `quality` serveur) est borné par les plafonds
+    locaux et renvoie la cible bornée au serveur ;
+  - `__gshineAdaptiveState().controller` expose `deviceCeiling`,
+    `deviceLagSince`, `loopLagAvg`, `decodeCeilingRelaxAt`. Tests Node
+    `testAbandonIsoleDemarrageIgnore`, `testPlafondAppareilLoopLag`,
+    `testSyncBitrateRespectePlafond` + re-sondage dans
+    `testDecodeurFileEtPlafond`.
   **Helper GStreamer persistant, plus aucune reconnexion PipeWire à chaud**
   (23/12/2026) : cause du crash en jeu constaté = gamescope 3.17.2 SIGSEGV
   dans `paint_pipewire`/`vulkan_screenshot`/`destroy_buffer` quand `pipewiresrc`
@@ -2356,7 +2432,10 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
     `configure("auto")` conserve le débit Auto courant si le mode était déjà
     `auto` (seul un vrai changement de mode réinitialise) et `adaptive.js`
     expose `syncBitrate()` ; le message serveur `quality` en auto recale le
-    contrôleur (`app.js`) pour ne plus jamais diverger de l'encodeur. Tests
+    contrôleur (`app.js`) pour ne plus jamais diverger de l'encodeur, sans
+    jamais dépasser les plafonds locaux (décodeur/appareil/pertes serveur) ;
+    si le serveur est plus haut, la cible bornée lui est renvoyée en
+    `adaptive`. Tests
     `session_fixe_et_adaptative` (Rust) et
     `testSyncBitrateRecaleSansCascade` (Node). Le log `STUTTER` porte aussi
     `event_lag`, `loop_lag` et `rtt` (diagnostic thread principal vs
@@ -2377,10 +2456,12 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
     décrochage du cran `high/veryhigh` ne changeait pas l'échelle (1,0) ; les
     vrais changements de résolution (`scale`) restent réservés aux seuils
     1,4/6 Mbit/s.
-  - **Télémétrie des micro-coupures (25/12/2026)** : le client mesure
-    l'intervalle entre images présentées et envoie `{t:"stutter", gap,
-    queue, pressure, pressure_ms, bitrate, resyncs}` (WS principale, au plus
-    une fois par seconde) quand un trou ≥ 100 ms survient hors démarrage/remplacement ;
+  - **Télémétrie des micro-coupures (25/12/2026, seuils adaptatifs 26/12)** :
+    le client mesure l'intervalle entre images présentées et envoie
+    `{t:"stutter", gap, queue, pressure, pressure_ms, bitrate, resyncs}`
+    (WS principale, au plus une fois par seconde) quand un trou dépasse le
+    seuil adaptatif `max(60 ms, cadence source × 1,5)` (et événement/rouge
+    graphique `max(80 ms, cadence source × 1,8)`) hors démarrage/remplacement ;
     le serveur le journalise `STUTTER: trou client … ms`, et journalise aussi
     `VIDEO: image clé seq=… … octets` et `QUALITE: encodeur débit=… kbit/s`
     pour corréler une saccade avec une image clé (GOP `key-int-max=1024`
