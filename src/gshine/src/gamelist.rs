@@ -339,8 +339,68 @@ pub fn list_games() -> Vec<Game> {
     collect_games(&load_config())
 }
 
+/// Application lançable depuis la page Gshine (en plus des jeux .lgp/.wgp).
+/// Commande fixe côté serveur : le client n'envoie qu'un identifiant `app:*`,
+/// jamais une ligne de commande.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppEntry {
+    pub name: &'static str,
+    pub path: &'static str,
+    pub kind: &'static str,
+    pub icon: &'static str,
+}
+
+pub fn list_apps() -> Vec<AppEntry> {
+    vec![
+        AppEntry {
+            name: "Jellyfin",
+            path: "app:jellyfin",
+            kind: "app",
+            icon: "/apps/jellyfin.svg",
+        },
+        AppEntry {
+            name: "Gablue TV",
+            path: "app:gablue-tv",
+            kind: "app",
+            icon: "/apps/gablue-tv.svg",
+        },
+        AppEntry {
+            name: "YouTube",
+            path: "app:youtube",
+            kind: "app",
+            icon: "/apps/youtube.svg",
+        },
+    ]
+}
+
+/// Commande de lancement d'une appli (sans GABLUE_ES_LAUNCH : killthemall,
+/// réservé à ES-DE, ne doit pas tuer une appli lancée par Gshine).
+pub fn app_command(path: &str) -> Option<Vec<String>> {
+    let args: &[&str] = match path {
+        "app:jellyfin" => &["flatpak", "run", "org.jellyfin.JellyfinDesktop", "--tv", "--fullscreen"],
+        "app:gablue-tv" => &["/usr/bin/tvqt", "--fullscreen"],
+        "app:youtube" => &["flatpak", "run", "rocks.shy.VacuumTube", "--fullscreen"],
+        _ => return None,
+    };
+    Some(args.iter().map(|s| s.to_string()).collect())
+}
+
+/// Motifs de ligne de commande identifiant une appli déjà lancée (hors Gshine
+/// ou instance orpheline d'un gamescope précédent). Avant de lancer une appli
+/// dans Gshine, tout processus qui correspond est tué : ce sont des applis
+/// mono-instance (tvqt/Qt, flatpaks) qui se contenteraient d'activer la
+/// fenêtre existante puis quitteraient aussitôt dans gamescope.
+pub fn app_process_patterns(path: &str) -> &'static [&'static str] {
+    match path {
+        "app:jellyfin" => &["org.jellyfin.JellyfinDesktop", "jellyfin-desktop"],
+        "app:gablue-tv" => &["/usr/bin/tvqt", "tvqt"],
+        "app:youtube" => &["rocks.shy.VacuumTube", "startvacuumtube", "vacuumtube"],
+        _ => &[],
+    }
+}
+
 pub fn list_games_value() -> Value {
-    serde_json::json!({"games": list_games()})
+    serde_json::json!({"games": list_games(), "apps": list_apps()})
 }
 
 pub fn slugify(name: &str) -> String {
@@ -501,6 +561,24 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn applis_listees_et_commandes() {
+        let apps = list_apps();
+        let names: Vec<&str> = apps.iter().map(|a| a.name).collect();
+        assert_eq!(names, vec!["Jellyfin", "Gablue TV", "YouTube"]);
+        assert!(apps.iter().all(|a| a.kind == "app" && a.path.starts_with("app:")));
+        assert!(list_games_value().get("apps").and_then(|v| v.as_array()).map(|a| a.len()) == Some(3));
+        let jelly = app_command("app:jellyfin").unwrap();
+        assert_eq!(jelly[0], "flatpak");
+        assert!(jelly.contains(&"org.jellyfin.JellyfinDesktop".to_string()));
+        let tv = app_command("app:gablue-tv").unwrap();
+        assert_eq!(tv, vec!["/usr/bin/tvqt".to_string(), "--fullscreen".to_string()]);
+        let yt = app_command("app:youtube").unwrap();
+        assert!(yt.contains(&"rocks.shy.VacuumTube".to_string()));
+        assert!(app_command("app:inconnue").is_none());
+        assert!(app_command("/usr/bin/rm").is_none());
     }
 
     #[test]

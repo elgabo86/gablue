@@ -1074,6 +1074,8 @@ fn serve_static(web_dir: &Path, path: &str) -> Response {
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
         _ => "application/octet-stream",
     };
     let mut headers = HeaderMap::new();
@@ -2728,6 +2730,15 @@ async fn handle_ws_text(
                 starting.insert("game".into(), json!({"name": name, "path": path}));
             }
             state.hub.broadcast_json(&Value::Object(starting));
+            // VacuumTube ne garde QUE le gamepad Steam Input (28de:11ff) s'il
+            // le voit : on expose la manette virtuelle Gshine avec cette
+            // identité pour cette appli et il ignore la manette physique du
+            // PC (sinon chaque appui arrive deux fois : physique + virtuelle).
+            state
+                .gamepad
+                .lock()
+                .unwrap()
+                .set_steam_profile(path == "app:youtube");
             let raw_settings = Settings::patch_keys(&msg);
             match mgr.launch(&path, raw_settings).await {
                 Ok(info) => {
@@ -2758,6 +2769,17 @@ async fn handle_ws_text(
                 }
                 Err(e) => {
                     log("GAME", &format!("lancement navigateur échoué: {}", e));
+                    let still_youtube = mgr
+                        .status()
+                        .get("game")
+                        .and_then(|g| g.get("path"))
+                        .and_then(|v| v.as_str())
+                        == Some("app:youtube");
+                    state
+                        .gamepad
+                        .lock()
+                        .unwrap()
+                        .set_steam_profile(still_youtube);
                     let mut err = json!({"t": "game", "state": "error", "error": e});
                     if was_running {
                         if !mgr.running() {

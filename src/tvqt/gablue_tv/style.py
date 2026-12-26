@@ -94,6 +94,15 @@ QFrame#topBar {
     background-color: #0c0c20;
     border-bottom: 1px solid #1c1c38;
 }
+/* Le scroll des pastilles de pays : viewport et widget interne transparents.
+   Sans règle explicite ils gardent la palette Fusion (fond clair) quand le
+   thème KDE n'est pas chargé (tvqt lancé dans gamescope/Gshine). */
+QScrollArea#pillsScroll,
+QWidget#pillsViewport,
+QWidget#pillsWidget {
+    background: transparent;
+    border: none;
+}
 QLabel#titleLabel {
     color: #e6b800;
     font-size: 21px;

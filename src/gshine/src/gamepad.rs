@@ -261,6 +261,18 @@ fn ioctl_int(fd: RawFd, req: libc::c_ulong, arg: i32) -> i32 {
 
 impl VirtualGamepad {
     pub fn new(slot: i32, on_rumble: RumbleCallback) -> Result<Self, String> {
+        Self::with_identity(slot, on_rumble, false)
+    }
+
+    /// `steam_identity` expose la manette en `28de:11ff` (Steam Input) au lieu
+    /// de `045e:028e` (Xbox 360). VacuumTube ne traite QUE ce gamepad quand il
+    /// le voit, ce qui évite qu'il cumule la manette physique du PC (visible
+    /// dans gamescope) et la manette virtuelle Gshine (double pression).
+    pub fn with_identity(
+        slot: i32,
+        on_rumble: RumbleCallback,
+        steam_identity: bool,
+    ) -> Result<Self, String> {
         let path = "/dev/uinput";
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).custom_flags(libc::O_NONBLOCK);
@@ -319,8 +331,8 @@ impl VirtualGamepad {
         let mut usetup = UinputSetup {
             id: InputId {
                 bustype: 0x0003,
-                vendor: 0x045e,
-                product: 0x028e,
+                vendor: if steam_identity { 0x28de } else { 0x045e },
+                product: if steam_identity { 0x11ff } else { 0x028e },
                 version: 0x0110,
             },
             name: [0u8; 80],
@@ -373,10 +385,20 @@ impl VirtualGamepad {
                 ff_loop(fd, slot, cb, ff_state, stop);
             }));
         }
-        log(
-            "PAD",
-            &format!("manette virtuelle Xbox 360 créée ({})", dev_path),
-        );
+        if steam_identity {
+            log(
+                "PAD",
+                &format!(
+                    "manette virtuelle créée ({}) (profil Steam Input 28de:11ff pour VacuumTube)",
+                    dev_path
+                ),
+            );
+        } else {
+            log(
+                "PAD",
+                &format!("manette virtuelle Xbox 360 créée ({})", dev_path),
+            );
+        }
         Ok(pad)
     }
 
@@ -771,6 +793,7 @@ pub struct GamepadSet {
     meta: std::collections::BTreeMap<u8, Value>,
     known_stations: HashSet<String>,
     factory: PadFactory,
+    steam_profile: Option<Arc<AtomicBool>>,
 }
 
 fn clean_text(raw: Option<&Value>, limit: usize) -> String {
@@ -783,10 +806,19 @@ fn clean_text(raw: Option<&Value>, limit: usize) -> String {
 
 impl GamepadSet {
     pub fn new(on_rumble: RumbleCallback) -> Self {
-        let factory: PadFactory = Arc::new(|slot, cb| {
-            VirtualGamepad::new(slot, cb).map(|p| Box::new(p) as Box<dyn PadDevice>)
+        let steam = Arc::new(AtomicBool::new(false));
+        let steam_factory = steam.clone();
+        let factory: PadFactory = Arc::new(move |slot, cb| {
+            VirtualGamepad::with_identity(
+                slot,
+                cb,
+                steam_factory.load(Ordering::SeqCst),
+            )
+            .map(|p| Box::new(p) as Box<dyn PadDevice>)
         });
-        Self::with_factory(on_rumble, factory)
+        let mut set = Self::with_factory(on_rumble, factory);
+        set.steam_profile = Some(steam);
+        set
     }
 
     pub fn with_factory(on_rumble: RumbleCallback, factory: PadFactory) -> Self {
@@ -797,6 +829,46 @@ impl GamepadSet {
             meta: std::collections::BTreeMap::new(),
             known_stations: HashSet::new(),
             factory,
+            steam_profile: None,
+        }
+    }
+
+    /// Bascule l'identité des manettes virtuelles vers le profil Steam Input
+    /// (`28de:11ff`) ou Xbox 360. Les manettes existantes sont recréées dans
+    /// leur slot pour que Chromium/VacuumTube voie la nouvelle identité.
+    pub fn set_steam_profile(&mut self, on: bool) {
+        let Some(flag) = self.steam_profile.clone() else {
+            return;
+        };
+        if flag.load(Ordering::SeqCst) == on {
+            return;
+        }
+        flag.store(on, Ordering::SeqCst);
+        let slots: Vec<u8> = self.pads.keys().copied().collect();
+        for slot in slots {
+            if let Some(mut old) = self.pads.remove(&slot) {
+                old.close();
+            }
+            match (self.factory)(slot as i32, self.on_rumble.clone()) {
+                Ok(pad) => {
+                    self.pads.insert(slot, pad);
+                }
+                Err(e) => {
+                    log(
+                        "PAD",
+                        &format!("recréation manette slot {} impossible: {}", slot, e),
+                    );
+                }
+            }
+        }
+        if !self.pads.is_empty() {
+            log(
+                "PAD",
+                &format!(
+                    "identité des manettes virtuelles : {}",
+                    if on { "Steam Input 28de:11ff" } else { "Xbox 360 045e:028e" }
+                ),
+            );
         }
     }
 

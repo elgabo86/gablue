@@ -129,6 +129,16 @@ signal `_epg_ready` (reçu en `QueuedConnection` depuis le thread de parsing).
   L1/R1 borné à la liste active). OSD contextuel grille/guide via `_show_view`
   centralisé (fix : OSD restauré au retour vidéo).
 
+## Pièges
+
+- **Palette Qt sous gamescope** : tvqt force le style Fusion mais, hors thème
+  KDE (lancé dans gamescope/Gshine), la palette par défaut est claire. Tout
+  widget sans fond QSS explicite apparaît alors blanc (vécu : viewport et
+  widget interne du `QScrollArea` des pastilles de pays, `#pillsScroll` /
+  `#pillsViewport` / `#pillsWidget` → règles `background: transparent` dans
+  `style.py`, sinon bande blanche derrière les boutons). Donner un
+  `objectName` et un fond transparent à tout conteneur de scroll ajouté.
+
 ## Tests
 
 Sonde hors écran dans un `HOME` de bac à sable (le cache `~/.cache/gablue-tv`

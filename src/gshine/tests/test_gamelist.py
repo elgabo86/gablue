@@ -89,7 +89,29 @@ class TestScanApi(unittest.TestCase):
             self.assertFalse(any("ignore" in g["path"] or "hidden" in g["path"] or "trop" in g["path"] for g in games))
         # scan_disks=false ne scanne pas les disques externes (couvert par Rust)
         with GshineServer(game_dirs=[], extra_env={"HOME": str(self.root)}) as srv:
-            self.assertEqual(srv.json("/api/games")[1], {"games": []})
+            status, data = srv.json("/api/games")
+            self.assertEqual(status, 200)
+            self.assertEqual(data["games"], [])
+            self.assertEqual(len(data["apps"]), 3)
+
+    def test_applis_dans_la_liste(self) -> None:
+        with GshineServer(game_dirs=[], extra_env={"HOME": str(self.root)}) as srv:
+            status, data = srv.json("/api/games")
+            self.assertEqual(status, 200)
+            apps = data["apps"]
+            self.assertEqual([a["name"] for a in apps], ["Jellyfin", "Gablue TV", "YouTube"])
+            self.assertEqual([a["kind"] for a in apps], ["app", "app", "app"])
+            self.assertEqual(
+                [a["path"] for a in apps],
+                ["app:jellyfin", "app:gablue-tv", "app:youtube"],
+            )
+            for a in apps:
+                self.assertTrue(a["icon"].startswith("/apps/"), a)
+                st, hdrs, body = srv.request(a["icon"])
+                self.assertEqual(st, 200, a["icon"])
+                ctype = hdrs.get("Content-Type") or hdrs.get("content-type") or ""
+                self.assertIn("image/svg+xml", ctype, hdrs)
+                self.assertIn(b"<svg", body)
 
     def test_serveur_et_page_exposent_la_liste(self) -> None:
         js = (ROOT / "web/app.js").read_text(encoding="utf-8")
@@ -106,6 +128,15 @@ class TestScanApi(unittest.TestCase):
         self.assertIn("/api/game-icon", js)
         self.assertIn("game-icon", html)
         self.assertIn("gamelist::game_icon", server)
+        # Applis (Jellyfin, Gablue TV, YouTube) : liste séparée avec icônes.
+        self.assertIn("list_apps", RUST)
+        self.assertIn("app_command", RUST)
+        self.assertIn("list_games_value", RUST)
+        for needle in ("allApps", "app-row", "data.apps", "gamesSectionTitle", "Applis"):
+            self.assertIn(needle, js)
+        self.assertIn(".app-row", html)
+        for name in ("jellyfin.svg", "gablue-tv.svg", "youtube.svg"):
+            self.assertTrue((ROOT / "web" / "apps" / name).is_file(), name)
 
 
 class TestIcones(unittest.TestCase):

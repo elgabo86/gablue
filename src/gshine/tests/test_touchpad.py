@@ -86,8 +86,15 @@ class TestTouchPadStatic(unittest.TestCase):
         self.assertIn('t: "pad"', js)
         self.assertIn("touchPadButtons.slice()", js)
         self.assertIn("touchPadTriggers.map", js)
-        # Pas de manette tactile par défaut si une manette physique est là.
-        self.assertIn("padsSnapshot.length === 0", js)
+        # Pas de manette tactile par défaut si une manette physique est là,
+        # ni avec une appli (Jellyfin/Gablue TV/YouTube) qui gère la manette
+        # nativement : le bouton 🎮 permet de l'afficher au besoin.
+        self.assertIn("padsSnapshot.length > 0", js)
+        self.assertIn('currentGame.kind === "app"', js)
+        # syncTouchPadAuto() est appelée par updateLaunchUi() avant
+        # initTouchPad() : sans garde, TDZ sur TOUCHPAD_MAX_SLOT et page vide.
+        self.assertIn("touchPadInitialized", js)
+        self.assertIn("if (!touchPadInitialized) return;", js)
 
 
 if __name__ == "__main__":

@@ -193,14 +193,16 @@ class TVWindow(
 
         # Conteneur scrollable des pastilles
         self._pills_scroll = QScrollArea()
+        self._pills_scroll.setObjectName("pillsScroll")
         self._pills_scroll.setFixedHeight(44)
         self._pills_scroll.setWidgetResizable(True)
         self._pills_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self._pills_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._pills_scroll.setFrameShape(QFrame.NoFrame)
-        self._pills_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._pills_scroll.viewport().setObjectName("pillsViewport")
 
         pills_widget = QWidget()
+        pills_widget.setObjectName("pillsWidget")
         self._pills_layout = QHBoxLayout(pills_widget)
         self._pills_layout.setContentsMargins(0, 0, 0, 0)
         self._pills_layout.setSpacing(8)

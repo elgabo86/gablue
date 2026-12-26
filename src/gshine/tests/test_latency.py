@@ -106,6 +106,8 @@ class TestLatenceVideo(unittest.TestCase):
         for needle in (
             "XSetIOErrorHandler",
             "x_io_error_handler",
+            "XSetErrorHandler",
+            "x_error_handler",
             "guarded_xcall",
             "longjmp",
         ):

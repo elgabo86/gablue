@@ -378,8 +378,17 @@
     header #currentGame { font-size: 11px; color: var(--muted); margin: -2px 0 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .game-launch-btn { flex: 0 0 auto; width: 30px; min-width: 30px; height: 28px; padding: 0; font-size: 14px; border-radius: 7px; background: var(--accent-soft); border: 1px solid rgba(91,141,239,.4); color: #dbe8ff; }
     .game-launch-btn:hover:not(:disabled) { background: rgba(91,141,239,.32); }
-    .game-row { display: flex; align-items: center; gap: 6px; }
-    .game-row .game-name { flex: 1; min-width: 0; }
+    .game-row, .app-row { display: flex; align-items: center; gap: 6px; }
+    .game-row .game-name, .app-row .game-name { flex: 1; min-width: 0; }
+    .gamesSectionTitle {
+      list-style: none;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--dim);
+      padding: 6px 9px 1px;
+    }
+    .gamesSectionTitle:first-child { padding-top: 1px; }
     .launchBarOld { display: flex; align-items: center; gap: 8px; }
     #selectedGame {
       flex: 1;
@@ -414,7 +423,7 @@
       background: #2a3549;
       border-radius: 8px;
     }
-    .game-row {
+    .game-row, .app-row {
       display: flex;
       align-items: center;
       gap: 8px;
@@ -425,13 +434,13 @@
       cursor: pointer;
       transition: background .12s ease, border-color .12s ease;
     }
-    .game-row:hover { background: #1a2232; }
-    .game-row.selected {
+    .game-row:hover, .app-row:hover { background: #1a2232; }
+    .game-row.selected, .app-row.selected {
       background: var(--accent-soft);
       border-color: rgba(91, 141, 239, .45);
       box-shadow: inset 3px 0 0 var(--accent);
     }
-    .game-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+    .game-row:focus-visible, .app-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
     .game-icon-wrap {
       position: relative;
       flex: 0 0 26px;
@@ -461,6 +470,7 @@
     }
     .game-kind.wgp { color: #a9cbff; background: rgba(91, 141, 239, .16); }
     .game-kind.lgp { color: #b3e6ac; background: rgba(137, 207, 127, .12); }
+    .game-kind.app { color: #ffd28a; background: rgba(255, 180, 80, .14); }
     .padsPanel { padding: 0; border: 0; font-size: 12px; }
     .padsTitle {
       font-size: 11px;
@@ -1575,7 +1585,7 @@
       #gamesFilter, #gamesSort, #chatInput { min-height: 40px; font-size: 14px; }
       .launchBar { min-height: 40px; }
       #launchBtn { min-height: 36px; padding: 6px 14px; font-size: 13px; }
-      .game-row { min-height: 44px; font-size: 14px; }
+      .game-row, .app-row { min-height: 44px; font-size: 14px; }
       .padsPanel { padding: 0; }
       .pad-btn { min-height: 32px; min-width: 32px; }
       .pad-remove-btn, .pad-readd-btn { min-height: 32px; padding: 0 9px; }

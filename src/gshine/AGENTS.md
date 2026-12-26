@@ -2523,6 +2523,93 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   (4 cas : slugify, repli glauncher, extraction simulée + `.miss`, endpoint
   200/404) et capture `tests/2026-12-22/tk78-game-icons.png` (655 jeux,
   icônes réelles affichées).
+- **Applis dans la liste (26/12/2026)** : `GET /api/games` renvoie aussi
+  `apps` (liste fixe serveur, `gamelist::list_apps`) : **Jellyfin**
+  (`app:jellyfin` → `flatpak run org.jellyfin.JellyfinDesktop --tv
+  --fullscreen`), **Gablue TV** (`app:gablue-tv` → `/usr/bin/tvqt
+  --fullscreen`), **YouTube** (`app:youtube` → `flatpak run
+  rocks.shy.VacuumTube --fullscreen`, VacuumTube). Le client n'envoie jamais
+  de commande : `{t:"launch", path:"app:…"}` est résolu par
+  `gamelist::app_command` (liste blanche, pas de `GABLUE_ES_LAUNCH` pour que
+  `killthemall` d'ES-DE ne tue pas une appli Gshine) puis lancé comme un jeu
+  (gamescope headless, sink nul, manette virtuelle). Icônes statiques
+  `web/apps/{jellyfin,gablue-tv,youtube}.svg` (Jellyfin et VacuumTube reprises
+  des exports flatpak installés, Gablue TV dessinée), servies par
+  `serve_static` avec MIME `image/svg+xml`. Page : section « Applis » en tête
+  de `#gamesList` (`.app-row`, badge `appli`, icône `img.game-icon`), puis
+  section « Jeux » (`.game-row`) ; la recherche, la sélection et la
+  navigation clavier (`selectRowAt`, flèches, Entrée, double-clic) couvrent
+  les deux types ; le compteur et `__gshineGames().total` restent les jeux
+  (les tests headless comptent `.game-row`, les applis sont `.app-row`).
+  Tests : `tests/test_gamelist.py` (`test_applis_dans_la_liste`, icônes SVG
+  servies) + test Rust `applis_listees_et_commandes`. Nécessite le binaire
+  Rust reconstruit et un redémarrage du serveur (le web seul sert les icônes
+  mais l'ancien serveur n'a ni `apps` ni `app_command`).
+  **Manette tactile avec les applis** : `touchPadAutoVisible()` renvoie faux
+  (sur mobile, hors manette physique) quand `currentGame.kind === "app"` —
+  Jellyfin/Gablue TV/YouTube gèrent la manette nativement, le pad tactile
+  reste masqué par défaut et s'active au besoin via le bouton 🎮
+  (`touchPadManual = "on"`). `updateLaunchUi()` appelle `syncTouchPadAuto()`
+  pour suivre les changements de jeu/appli.
+  **Crash serveur au lancement de Gablue TV (26/12/2026)** : tvqt crée/détruit
+  des fenêtres au démarrage ; `active_window_rect()` faisait `QueryTree` puis
+  `XGetWindowAttributes` sur une fenêtre disparue entre-temps, et le handler
+  d'erreur X par défaut de Xlib faisait `exit(1)` (BadWindow, tout le serveur
+  Gshine mourait). `src/input.rs` installe désormais aussi un `XSetErrorHandler`
+  silencieux (`x_error_handler` renvoie 0) en plus du `XSetIOErrorHandler` :
+  l'appel fautif renvoie 0 et la fenêtre est ignorée. Test statique dans
+  `tests/test_latency.py`.
+  **Son des applis flatpak (VacuumTube/Jellyfin)** : la redirection
+  automatique vers le sink nul (`route_game_audio`/`parse_game_audio_streams`)
+  lit `pipewire.sec.pid` puis `application.process.id` ; pour les clients
+  PulseAudio flatpak (Chromium/Jellyfin), `pipewire.sec.pid` est le démon
+  `pipewire-pulse` et `application.process.id` est le PID sandbox : ces flux
+  sont déjà liés au sink par `PULSE_SINK` (`target.object`), et on les
+  identifie par `window.x11.display` (affichage Xwayland de gamescope) pour le
+  démute. Test Rust `audio_flatpak_utilise_le_pid_hote_pipewire`.
+  **Démute auto des applis** : au lancement d'une appli, chaque flux audio
+  Stream/Output/Audio de son affichage X est examiné ; s'il démarre muet
+  (ex. VacuumTube qui persiste son bouton muet), `wpctl set-mute <node> 0`
+  l'active une seule fois (`unmute_app_streams_from_dump`, flux mémorisé dès
+  la première observation pour ne pas annuler un mute volontaire ensuite).
+  Test Rust `demute_flux_appli_une_seule_fois` ; log
+  `AUDIO: flux muet de … démute (nœud …)`.
+  **Pas de MangoHud pour les applis** : `kind == "app"` retire `MANGOHUD`,
+  `MANGOHUD_CONFIG` et `GSHINE_MANGOHUD` (l'overlay n'y sert pas ; la couche
+  Vulkan MangoHud faisait planter tvqt/libmpv en SEGV dans `vkCreateDevice`
+  au premier clic qui démarre le décodage vidéo). Les jeux le gardent.
+  **Instances d'appli déjà lancées** : avant d'ouvrir `app:*`,
+  `kill_existing_app_instances` tue l'appli hors Gshine (ou les restes
+  orphelins d'un gamescope précédent : tvqt/Jellyfin mono-instance
+  quitteraient aussitôt). Correspondance par **arguments exacts/basename**
+  (`gamelist::app_process_patterns`), jamais par sous-chaîne (un shell dont
+  l'argv mentionne le nom de l'appli était tué). Arrêt en deux temps :
+  SIGTERM au processus principal seul (pas aux wrappers flatpak/bwrap ni aux
+  enfants `--type=`), attente 1,5 s, puis reste/gamescope. Dans
+  `stop_locked()`, une appli est arrêtée de la même façon **avant**
+  gamescope : tuer Xwayland sous QtWebEngine/Jellyfin provoque un SIGTRAP
+  (rapport de crash KDE) ; les enfants QtWebEngine tués en même temps aussi.
+  Log `APP: processus arrêtés avant gamescope pour app:…`.
+  **Image statique des applis** : Qt/Electron ne redessinent que sur
+  événement ; gamescope n'émet alors plus de frame PipeWire, le nouvel
+  arrivant reste sur « Démarrage de l'affichage » et l'Auto voit un « gel »
+  (chute en Basse 400 kbit/s). Pour `kind == "app"`, `spawn_repaint_pump`
+  (`src/input.rs`) envoie un `XClearArea` 1×1 avec Expose toutes les 300 ms
+  aux fenêtres mappées ≥ 640×360 de l'affichage du jeu (invisible, force un
+  repaint) ; arrêté par `stop_locked` avant de couper gamescope.
+  **Handler IO X** : hors `guarded_xcall` (ex. `XCloseDisplay`), sortie du
+  thread par `SYS_exit` — `pthread_exit` déclenchait un unwind à travers les
+  frames Rust (« FATAL: exception not rethrown » + SIGABRT du serveur) quand
+  la pompe perdait sa connexion X à la fermeture naturelle d'une appli.
+  **Double manette VacuumTube** : dans gamescope, VacuumTube (Chromium) voit
+  la manette physique du PC et la manette virtuelle Gshine (le navigateur
+  local relaie la physique) et traite tous les gamepads — sauf s'il trouve un
+  gamepad Steam Input `28de:11ff`, qu'il utilise seul. À son lancement
+  (`launch` de `app:youtube`), `GamepadSet::set_steam_profile(true)` recrée
+  les manettes virtuelles dans leur slot avec cette identité (log
+  `PAD: identité des manettes virtuelles : Steam Input 28de:11ff`), puis
+  repasse en Xbox 360 `045e:028e` pour les autres jeux/applis (identité
+  obligatoire pour SDL/Wine et `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT`).
 
 ## Intégration Gablue (état 24/12/2026)
 

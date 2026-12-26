@@ -74,6 +74,15 @@ type XWarpPointerFn = unsafe extern "C" fn(
     c_int,
 ) -> c_int;
 type XFlushFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+type XClearAreaFn = unsafe extern "C" fn(
+    *mut c_void,
+    c_ulong,
+    c_int,
+    c_int,
+    c_uint,
+    c_uint,
+    c_int,
+) -> c_int;
 type XTestFakeKeyEventFn =
     unsafe extern "C" fn(*mut c_void, c_uint, c_int, c_ulong) -> c_int;
 type XTestFakeButtonEventFn =
@@ -82,6 +91,9 @@ type XTestFakeRelativeMotionFn = unsafe extern "C" fn(*mut c_void, c_int, c_int,
 type XIOErrorHandlerFn = unsafe extern "C" fn(*mut c_void) -> c_int;
 type XSetIOErrorHandlerFn =
     unsafe extern "C" fn(Option<XIOErrorHandlerFn>) -> Option<XIOErrorHandlerFn>;
+type XErrorHandlerFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
+type XSetErrorHandlerFn =
+    unsafe extern "C" fn(Option<XErrorHandlerFn>) -> Option<XErrorHandlerFn>;
 
 extern "C" {
     fn _setjmp(env: *mut c_void) -> c_int;
@@ -101,7 +113,21 @@ unsafe extern "C" fn x_io_error_handler(_display: *mut c_void) -> c_int {
     if !ptr.is_null() {
         longjmp(ptr, 1);
     }
-    libc::pthread_exit(std::ptr::null_mut());
+    // Hors guarded_xcall (ex. XCloseDisplay) : sortir du thread courant sans
+    // déroulement forcé. pthread_exit déclenchait un unwind à travers les
+    // frames Rust → « FATAL: exception not rethrown » + SIGABRT du serveur
+    // quand le thread pompe perdait sa connexion X à la fermeture d'une appli.
+    libc::syscall(libc::SYS_exit, 0);
+    std::process::abort();
+}
+
+/// Erreur X protocolaire (ex. BadWindow quand la fenêtre active change ou
+/// disparaît entre QueryTree et XGetWindowAttributes, typique au démarrage
+/// d'une appli Qt/Electron) : le handler par défaut de Xlib appelle exit(1)
+/// et tuait tout le serveur Gshine. On l'ignore ; l'appel fautif renvoie 0
+/// et le code passe simplement à la fenêtre suivante.
+unsafe extern "C" fn x_error_handler(_display: *mut c_void, _event: *mut c_void) -> c_int {
+    0
 }
 
 #[repr(C, align(16))]
@@ -136,6 +162,7 @@ struct X11 {
     translate: XTranslateCoordinatesFn,
     warp_pointer: XWarpPointerFn,
     flush: XFlushFn,
+    clear_area: XClearAreaFn,
     test_key: XTestFakeKeyEventFn,
     test_button: XTestFakeButtonEventFn,
     test_rel_motion: XTestFakeRelativeMotionFn,
@@ -163,6 +190,7 @@ impl X11 {
             let translate = sym!(libx11, "XTranslateCoordinates", XTranslateCoordinatesFn);
             let warp_pointer = sym!(libx11, "XWarpPointer", XWarpPointerFn);
             let flush = sym!(libx11, "XFlush", XFlushFn);
+            let clear_area = sym!(libx11, "XClearArea", XClearAreaFn);
             let test_key = sym!(libxtst, "XTestFakeKeyEvent", XTestFakeKeyEventFn);
             let test_button = sym!(libxtst, "XTestFakeButtonEvent", XTestFakeButtonEventFn);
             let test_rel_motion =
@@ -170,6 +198,8 @@ impl X11 {
             let set_io_error_handler =
                 sym!(libx11, "XSetIOErrorHandler", XSetIOErrorHandlerFn);
             set_io_error_handler(Some(x_io_error_handler));
+            let set_error_handler = sym!(libx11, "XSetErrorHandler", XSetErrorHandlerFn);
+            set_error_handler(Some(x_error_handler));
             Ok(X11 {
                 _libx11: libx11,
                 _libxtst: libxtst,
@@ -182,11 +212,121 @@ impl X11 {
                 translate,
                 warp_pointer,
                 flush,
+                clear_area,
                 test_key,
                 test_button,
                 test_rel_motion,
             })
         }
+    }
+}
+
+/// Pompe de rafraîchissement pour les applis (Qt/Electron) : sur une
+/// interface statique elles ne redessinent que sur événement, gamescope
+/// n'émet plus de frame PipeWire, l'encodeur reste muet (nouvel arrivant
+/// bloqué sur « Démarrage de l'affichage ») et l'Auto voit un « gel » qui le
+/// fait tomber en Basse. Un XClearArea 1×1 avec Expose force un repaint sans
+/// changement visible, donc gamescope recompose une image à chaque passage.
+pub struct RepaintPump {
+    stop: std::sync::Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RepaintPump {
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for RepaintPump {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn spawn_repaint_pump(display: &str, interval: std::time::Duration) -> Option<RepaintPump> {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    let disp = display.to_string();
+    let handle = std::thread::Builder::new()
+        .name("gshine-repaint".to_string())
+        .spawn(move || {
+            let Ok(x11) = X11::load() else {
+                return;
+            };
+            let Ok(cdisp) = CString::new(disp) else {
+                return;
+            };
+            let dead = AtomicBool::new(false);
+            let dpy = guarded_xcall(&dead, std::ptr::null_mut(), || unsafe {
+                (x11.open_display)(cdisp.as_ptr())
+            });
+            if dpy.is_null() {
+                return;
+            }
+            let mut targets: Vec<c_ulong> = Vec::new();
+            while !stop_thread.load(Ordering::SeqCst) {
+                targets.clear();
+                guarded_xcall(&dead, (), || unsafe {
+                    let root = (x11.default_root)(dpy);
+                    collect_repaint_windows(&x11, dpy, root, 0, &mut targets);
+                    for &w in &targets {
+                        (x11.clear_area)(dpy, w, 0, 0, 1, 1, 1);
+                    }
+                    if !targets.is_empty() {
+                        (x11.flush)(dpy);
+                    }
+                });
+                if dead.load(Ordering::SeqCst) {
+                    break;
+                }
+                let start = std::time::Instant::now();
+                while start.elapsed() < interval && !stop_thread.load(Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+            guarded_xcall(&dead, (), || unsafe {
+                (x11.close_display)(dpy);
+            });
+        })
+        .ok()?;
+    Some(RepaintPump {
+        stop,
+        handle: Some(handle),
+    })
+}
+
+unsafe fn collect_repaint_windows(
+    x11: &X11,
+    dpy: *mut c_void,
+    window: c_ulong,
+    depth: u32,
+    out: &mut Vec<c_ulong>,
+) {
+    let mut root: c_ulong = 0;
+    let mut parent: c_ulong = 0;
+    let mut children: *mut c_ulong = std::ptr::null_mut();
+    let mut count: c_uint = 0;
+    if (x11.query_tree)(dpy, window, &mut root, &mut parent, &mut children, &mut count) == 0 {
+        return;
+    }
+    if !children.is_null() {
+        for i in 0..count as usize {
+            let child = *children.add(i);
+            let mut attrs = std::mem::zeroed::<XWindowAttributes>();
+            if (x11.get_attrs)(dpy, child, &mut attrs) != 0 {
+                if attrs.map_state == 2 && attrs.width >= 640 && attrs.height >= 360 {
+                    out.push(child);
+                }
+                if depth < 2 {
+                    collect_repaint_windows(x11, dpy, child, depth + 1, out);
+                }
+            }
+        }
+        (x11.xfree)(children as *mut c_void);
     }
 }
 

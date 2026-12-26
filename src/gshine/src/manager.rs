@@ -32,6 +32,7 @@ pub struct ManagerInner {
     pub input: Option<XTestInput>,
     pub sockets_before: HashSet<String>,
     pub audio_abort: Option<tokio::task::AbortHandle>,
+    pub repaint_pump: Option<crate::input::RepaintPump>,
     pub started_at: Option<f64>,
     pub settings: Option<Settings>,
     pub pending_settings: Option<Settings>,
@@ -562,6 +563,193 @@ pub fn unload_module(module: Option<&str>) {
     }
 }
 
+/// Correspondance par argument exact (ou basename d'argument) — jamais par
+/// sous-chaîne : sinon un `bash -c '... jellyfin-desktop ...'` (outil, script,
+/// éditeur) serait tué parce que son argv contient le nom de l'appli.
+fn cmdline_matches_app(path: &str, cmdline: &str) -> bool {
+    let patterns = gamelist::app_process_patterns(path);
+    if patterns.is_empty() {
+        return false;
+    }
+    cmdline
+        .split('\0')
+        .filter(|arg| !arg.is_empty())
+        .any(|arg| {
+            let base = arg.rsplit('/').next().unwrap_or(arg);
+            patterns.iter().any(|pat| {
+                let pbase = pat.rsplit('/').next().unwrap_or(pat);
+                arg == *pat || base == pbase
+            })
+        })
+}
+
+/// Vrai pour le processus principal de l'appli (pas ses wrappers flatpak/
+/// bwrap/bash, ni les sous-processus Chromium/QtWebEngine `--type=...`).
+/// On l'arrête seul d'abord pour un arrêt propre : SIGTERM simultané aux
+/// enfants QtWebEngine déclenchait un SIGTRAP (rapport de crash KDE).
+fn app_is_main_process(path: &str, cmdline: &str) -> bool {
+    let args: Vec<&str> = cmdline.split('\0').filter(|a| !a.is_empty()).collect();
+    let Some(argv0) = args.first() else {
+        return false;
+    };
+    let base0 = argv0.rsplit('/').next().unwrap_or(argv0);
+    if base0.starts_with("gamescope")
+        || matches!(base0, "bwrap" | "flatpak" | "bash" | "sh")
+    {
+        return false;
+    }
+    if args.iter().any(|a| a.starts_with("--type=")) {
+        return false;
+    }
+    // Le lanceur tvqt est un script Python (/usr/bin/python3 /usr/bin/tvqt) :
+    // l'argument script porte le motif.
+    let patterns = gamelist::app_process_patterns(path);
+    let script_is_app = args.iter().skip(1).any(|a| {
+        let base = a.rsplit('/').next().unwrap_or(a);
+        patterns.iter().any(|pat| {
+            let pbase = pat.rsplit('/').next().unwrap_or(pat);
+            *a == *pat || base == pbase
+        })
+    });
+    script_is_app || base0 == "jellyfin-desktop" || base0 == "vacuumtube"
+}
+
+fn signal_pids(pids: &[i32], sig: i32, wait: Duration) {
+    for &pid in pids {
+        if pid_alive_non_zombie(pid) {
+            unsafe {
+                libc::kill(pid, sig);
+            }
+        }
+    }
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline && pids.iter().any(|&pid| pid_alive_non_zombie(pid)) {
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn pid_alive_non_zombie(pid: i32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", pid)) else {
+        return false;
+    };
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.trim_start().chars().next());
+    !matches!(state, None | Some('Z') | Some('X'))
+}
+
+fn is_gamescope_cmdline(cmdline: &str) -> bool {
+    cmdline
+        .split('\0')
+        .next()
+        .map(|prog| {
+            let base = prog.rsplit('/').next().unwrap_or(prog);
+            base.starts_with("gamescope")
+        })
+        .unwrap_or(false)
+}
+
+/// Tue les instances d'une appli déjà lancées hors Gshine (ou les restes
+/// orphelins d'un gamescope précédent) avant de l'ouvrir dans gamescope.
+/// Avec `skip_gamescope`, ne tue que l'appli (arrêt propre avant de couper
+/// gamescope/Xwayland : sinon Qt/Jellyfin reçoit une erreur X et plante
+/// avec un rapport de crash). SIGTERM d'abord, puis SIGKILL après 1,5 s si
+/// des processus résistent.
+fn kill_existing_app_instances(path: &str, skip_gamescope: bool) -> Vec<i32> {
+    if gamelist::app_process_patterns(path).is_empty() {
+        return Vec::new();
+    }
+    let me = std::process::id() as i32;
+    let mut all_pids = Vec::new();
+    let mut main_pids = Vec::new();
+    if let Ok(entries) = fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+                continue;
+            };
+            if pid == me {
+                continue;
+            }
+            let Ok(raw) = fs::read(format!("/proc/{}/cmdline", pid)) else {
+                continue;
+            };
+            if raw.is_empty() {
+                continue;
+            }
+            let cmdline = String::from_utf8_lossy(&raw).into_owned();
+            if skip_gamescope && is_gamescope_cmdline(&cmdline) {
+                continue;
+            }
+            if cmdline_matches_app(path, &cmdline) && pid_alive_non_zombie(pid) {
+                all_pids.push(pid);
+                if app_is_main_process(path, &cmdline) {
+                    main_pids.push(pid);
+                }
+            }
+        }
+    }
+    if all_pids.is_empty() {
+        return all_pids;
+    }
+    // 1) Arrêt propre du processus principal (et lui seul d'abord) :
+    //    SIGTERM puis SIGKILL après 1,5 s s'il résiste.
+    let first = if main_pids.is_empty() {
+        all_pids.clone()
+    } else {
+        main_pids.clone()
+    };
+    signal_pids(&first, libc::SIGTERM, Duration::from_millis(1500));
+    let left: Vec<i32> = first
+        .iter()
+        .copied()
+        .filter(|&pid| pid_alive_non_zombie(pid))
+        .collect();
+    if !left.is_empty() {
+        signal_pids(&left, libc::SIGKILL, Duration::from_millis(400));
+    }
+    // 2) Au lancement (ou pour un orphelin), nettoie ensuite wrappers/gamescope
+    //    restants ; à l'arrêt, stop_game_run() s'occupe du gamescope après le
+    //    processus principal (ses enfants sont déjà partis avec lui).
+    if !skip_gamescope {
+        let rest: Vec<i32> = all_pids
+            .iter()
+            .copied()
+            .filter(|pid| !first.contains(pid) && pid_alive_non_zombie(*pid))
+            .collect();
+        if !rest.is_empty() {
+            signal_pids(&rest, libc::SIGTERM, Duration::from_millis(800));
+            let left: Vec<i32> = rest
+                .into_iter()
+                .filter(|&pid| pid_alive_non_zombie(pid))
+                .collect();
+            if !left.is_empty() {
+                signal_pids(&left, libc::SIGKILL, Duration::from_millis(400));
+            }
+        }
+    }
+    let killed: Vec<i32> = all_pids
+        .iter()
+        .copied()
+        .filter(|&pid| !pid_alive_non_zombie(pid))
+        .collect();
+    let mut logged = killed;
+    logged.sort_unstable();
+    log(
+        "APP",
+        &format!(
+            "{} {} : {:?}",
+            if skip_gamescope {
+                "processus arrêtés avant gamescope pour"
+            } else {
+                "instances existantes tuées avant lancement de"
+            },
+            path,
+            logged
+        ),
+    );
+    logged
+}
+
 fn parse_game_audio_streams(
     dump: &[Value],
     pids: &HashSet<i32>,
@@ -577,9 +765,19 @@ fn parse_game_audio_streams(
             .and_then(|i| i.get("props"))
             .unwrap_or(&Value::Null);
         if typ == "PipeWire:Interface:Client" {
+            // `pipewire.sec.pid` est le PID du peer vu par PipeWire côté hôte
+            // (SO_PEERCRED) : fiable pour les flatpaks, dont
+            // `application.process.id` est évalué dans le namespace PID du
+            // sandbox et ne correspond à aucun descendant de gamescope.
+            fn pid_prop(v: &Value) -> Option<i32> {
+                v.as_str()
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .or_else(|| v.as_i64().map(|n| n as i32))
+            }
             let pid = props
-                .get("application.process.id")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<i32>().ok()).or_else(|| v.as_i64().map(|n| n as i32)));
+                .get("pipewire.sec.pid")
+                .and_then(pid_prop)
+                .or_else(|| props.get("application.process.id").and_then(pid_prop));
             if let Some(pid) = pid {
                 if pids.contains(&pid) {
                     let id = obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -672,7 +870,83 @@ pub fn route_game_audio_from_dump(
     moved
 }
 
-pub fn route_game_audio(root_pid: i32, sink_name: &str, seen: &mut HashSet<String>) -> Vec<String> {
+/// Démute une seule fois chaque flux audio d'appli identifié par son
+/// affichage X (`window.x11.display`) : pour les flatpaks (VacuumTube,
+/// Jellyfin), le PID PipeWire est le PID sandbox et ne matche aucun
+/// descendant de gamescope. Le flux VacuumTube démarre muet si son état
+/// persistant l'est ; on le réactive au lancement sans annuler un mute
+/// volontaire ensuite (flux mémorisé dès sa première observation).
+fn unmute_app_streams_from_dump(
+    dump: &[Value],
+    display: &str,
+    seen: &mut HashSet<String>,
+    mut unmuter: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for obj in dump {
+        if obj.get("type").and_then(|v| v.as_str()) != Some("PipeWire:Interface:Node") {
+            continue;
+        }
+        let info = obj.get("info").unwrap_or(&Value::Null);
+        let props = info.get("props").unwrap_or(&Value::Null);
+        if props.get("media.class").and_then(|v| v.as_str()) != Some("Stream/Output/Audio") {
+            continue;
+        }
+        if props.get("window.x11.display").and_then(|v| v.as_str()) != Some(display) {
+            continue;
+        }
+        let node_id = obj.get("id").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if node_id < 0 {
+            continue;
+        }
+        let key = props
+            .get("object.serial")
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .unwrap_or_else(|| node_id.to_string());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.insert(key.clone());
+        let mute = info
+            .get("params")
+            .and_then(|p| p.get("Props"))
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|p| p.get("mute"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !mute {
+            continue;
+        }
+        let id = node_id.to_string();
+        if unmuter(&id) {
+            let app = props
+                .get("application.name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("appli");
+            log(
+                "AUDIO",
+                &format!("flux muet de {} démute (nœud {})", app, node_id),
+            );
+            out.push(format!("{} (flux {})", app, key));
+        }
+    }
+    out
+}
+
+/// Redirige les flux du jeu vers le sink nul et, pour une appli
+/// (`app_display` fourni), démute ses flux muets au lancement.
+pub fn route_game_audio(
+    root_pid: i32,
+    sink_name: &str,
+    seen: &mut HashSet<String>,
+    app_display: Option<&str>,
+    unmuted_seen: &mut HashSet<String>,
+) -> Vec<String> {
     if sink_name.is_empty() {
         return Vec::new();
     }
@@ -684,6 +958,15 @@ pub fn route_game_audio(root_pid: i32, sink_name: &str, seen: &mut HashSet<Strin
         Ok(v) => v,
         Err(_) => return Vec::new(),
     };
+    if let Some(display) = app_display {
+        unmute_app_streams_from_dump(&dump, display, unmuted_seen, |id| {
+            Command::new("wpctl")
+                .args(["set-mute", id, "0"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        });
+    }
     let mut pids: HashSet<i32> = HashSet::new();
     pids.insert(root_pid);
     for pid in descendants(root_pid) {
@@ -721,6 +1004,7 @@ impl Manager {
             input: None,
             sockets_before: HashSet::new(),
             audio_abort: None,
+            repaint_pump: None,
             started_at: None,
             settings: None,
             pending_settings: None,
@@ -1048,6 +1332,15 @@ impl Manager {
     }
 
     pub async fn launch(self: &Arc<Self>, path_str: &str, raw_settings: Value) -> Result<Value, String> {
+        if let Some(cmd) = gamelist::app_command(path_str) {
+            let name = gamelist::list_apps()
+                .into_iter()
+                .find(|a| a.path == path_str)
+                .map(|a| a.name.to_string())
+                .unwrap_or_else(|| path_str.to_string());
+            let info = json!({"name": name, "path": path_str, "kind": "app"});
+            return self.start(cmd, None, info, Some(raw_settings)).await;
+        }
         let games = gamelist::list_games();
         let Some(match_game) = games.into_iter().find(|g| g.path == path_str) else {
             return Err("jeu absent de la liste".to_string());
@@ -1152,6 +1445,11 @@ impl Manager {
             .and_then(|v| v.as_str())
             .unwrap_or(if path.is_none() { "cmd" } else { "" })
             .to_string();
+        if kind == "app" {
+            if let Some(app_path) = info.get("path").and_then(|v| v.as_str()) {
+                kill_existing_app_instances(app_path, false);
+            }
+        }
 
         let pulse_module = match create_null_sink(&sink_name) {
             Ok(m) => {
@@ -1199,30 +1497,39 @@ impl Manager {
         command.env("GSHINE_NO_DS2XBOX", "1");
         command.env("PULSE_SINK", &env_sink);
         command.env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x045e/0x028e");
-        // MangoHud est TOUJOURS préchargé (masqué par no_display=1 quand la
-        // case est décochée) pour que l'option « Afficher les stats » bascule
-        // à chaud en cours de partie via Shift_R+F12 (XTest) sans relancer le
-        // jeu : une couche Vulkan/OpenGL préchargée ne peut plus être ajoutée
-        // après le démarrage du processus. `read_cfg` garde la config
-        // utilisateur ; nos clés passées en MANGOHUD_CONFIG gagnent sur elle.
-        command.env("MANGOHUD", "1");
-        command.env("GSHINE_MANGOHUD", "1");
-        let existing_cfg = std::env::var("MANGOHUD_CONFIG").unwrap_or_default();
-        let mut extra = Vec::new();
-        if !existing_cfg.split(',').any(|p| p.trim() == "read_cfg") {
-            extra.push("read_cfg".to_string());
+        if kind == "app" {
+            // Pas de MangoHud pour les applis : l'overlay n'y sert pas et sa
+            // couche Vulkan fait planter tvqt/libmpv (SEGV dans vkCreateDevice
+            // au tout premier clic qui démarre le décodage vidéo).
+            command.env_remove("MANGOHUD");
+            command.env_remove("MANGOHUD_CONFIG");
+            command.env_remove("GSHINE_MANGOHUD");
+        } else {
+            // MangoHud est TOUJOURS préchargé (masqué par no_display=1 quand la
+            // case est décochée) pour que l'option « Afficher les stats » bascule
+            // à chaud en cours de partie via Shift_R+F12 (XTest) sans relancer le
+            // jeu : une couche Vulkan/OpenGL préchargée ne peut plus être ajoutée
+            // après le démarrage du processus. `read_cfg` garde la config
+            // utilisateur ; nos clés passées en MANGOHUD_CONFIG gagnent sur elle.
+            command.env("MANGOHUD", "1");
+            command.env("GSHINE_MANGOHUD", "1");
+            let existing_cfg = std::env::var("MANGOHUD_CONFIG").unwrap_or_default();
+            let mut extra = Vec::new();
+            if !existing_cfg.split(',').any(|p| p.trim() == "read_cfg") {
+                extra.push("read_cfg".to_string());
+            }
+            extra.push(if settings.mangohud {
+                "no_display=0".to_string()
+            } else {
+                "no_display=1".to_string()
+            });
+            let combined_cfg = if existing_cfg.trim().is_empty() {
+                extra.join(",")
+            } else {
+                format!("{},{}", existing_cfg.trim(), extra.join(","))
+            };
+            command.env("MANGOHUD_CONFIG", combined_cfg);
         }
-        extra.push(if settings.mangohud {
-            "no_display=0".to_string()
-        } else {
-            "no_display=1".to_string()
-        });
-        let combined_cfg = if existing_cfg.trim().is_empty() {
-            extra.join(",")
-        } else {
-            format!("{},{}", existing_cfg.trim(), extra.join(","))
-        };
-        command.env("MANGOHUD_CONFIG", combined_cfg);
         if let Some(p) = &path {
             command.env("GSHINE_GAME_PATH", p.to_string_lossy().as_ref());
             command.env("LGPWEB_GAME_PATH", p.to_string_lossy().as_ref());
@@ -1376,12 +1683,30 @@ impl Manager {
         }
         self.live.attach(source);
 
+        if kind == "app" {
+            if let Some(disp) = display.as_deref() {
+                let pump = crate::input::spawn_repaint_pump(disp, Duration::from_millis(300));
+                if pump.is_some() {
+                    log("APP", &format!("pompe de rafraîchissement X11 sur {} (300 ms)", disp));
+                }
+                let mut inner = self.inner.lock().unwrap();
+                inner.repaint_pump = pump;
+            }
+        }
+
         if !self.no_audio {
             if let Some(root_pid) = child_pid {
                 let weak: Weak<Manager> = Arc::downgrade(self);
                 let sink = sink_name.clone();
+                let unmute_display = if kind == "app" {
+                    display.clone()
+                } else {
+                    None
+                };
                 let handle = tokio::spawn(async move {
                     let seen: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+                    let unmuted_seen: Arc<Mutex<HashSet<String>>> =
+                        Arc::new(Mutex::new(HashSet::new()));
                     loop {
                         tokio::time::sleep(Duration::from_millis(300)).await;
                         let Some(mgr) = weak.upgrade() else { break };
@@ -1394,9 +1719,18 @@ impl Manager {
                         }
                         let sink2 = sink.clone();
                         let seen2 = seen.clone();
+                        let unmute2 = unmute_display.clone();
+                        let unmuted2 = unmuted_seen.clone();
                         if let Ok(moved) = tokio::task::spawn_blocking(move || {
                             let mut seen_local = seen2.lock().unwrap();
-                            route_game_audio(root_pid, &sink2, &mut seen_local)
+                            let mut unmuted_local = unmuted2.lock().unwrap();
+                            route_game_audio(
+                                root_pid,
+                                &sink2,
+                                &mut seen_local,
+                                unmute2.as_deref(),
+                                &mut unmuted_local,
+                            )
                         })
                         .await
                         {
@@ -1419,10 +1753,18 @@ impl Manager {
     }
 
     async fn stop_locked(&self) {
-        let (audio_abort, source, input, pid, kind, pulse_module, before, display, proc_opt) = {
+        let (audio_abort, repaint_pump, source, input, pid, kind, pulse_module, before, display, proc_opt, app_path) = {
             let mut inner = self.inner.lock().unwrap();
             let audio_abort = inner.audio_abort.take();
+            let repaint_pump = inner.repaint_pump.take();
             let source = inner.source.take();
+            let app_path = inner
+                .active_info
+                .as_ref()
+                .or(inner.info.as_ref())
+                .and_then(|i| i.get("path"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let input = inner.input.take();
             let pid = inner.pid.take();
             let kind = inner.kind.take();
@@ -1430,10 +1772,19 @@ impl Manager {
             let before = std::mem::take(&mut inner.sockets_before);
             let display = inner.display.take();
             let proc_opt = inner.proc.take();
-            (audio_abort, source, input, pid, kind, pulse_module, before, display, proc_opt)
+            (audio_abort, repaint_pump, source, input, pid, kind, pulse_module, before, display, proc_opt, app_path)
         };
         if let Some(ab) = audio_abort {
             ab.abort();
+        }
+        drop(repaint_pump);
+        if kind.as_deref() == Some("app") {
+            if let Some(path) = app_path {
+                let _ = tokio::task::spawn_blocking(move || {
+                    kill_existing_app_instances(&path, true);
+                })
+                .await;
+            }
         }
         // Arrêter gamescope/le jeu AVANT de déconnecter les flux PipeWire des
         // encodeurs : sur gamescope 3.17, une déconnexion PipeWire pendant
@@ -1876,6 +2227,122 @@ mod tests {
         let moved2 = route_game_audio_from_dump(&dump, &pids, "inconnu", &mut HashSet::new(), &mut mover2);
         assert!(moved2.is_empty());
         assert!(calls2.is_empty());
+    }
+
+    #[test]
+    fn audio_flatpak_utilise_le_pid_hote_pipewire() {
+        // Flatpak (bubblewrap --unshare-pid) : application.process.id est le
+        // PID dans le sandbox (55, pas un descendant de gamescope), tandis
+        // que pipewire.sec.pid est le PID hôte (36620, descendant) : le flux
+        // du flatpak doit être reconnu et redirigé vers le sink du jeu.
+        let dump = vec![
+            json!({"id": 145, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "gshine-1", "object.serial": 1222}}}),
+            json!({"id": 136, "type": "PipeWire:Interface:Client", "info": {"props": {"application.process.id": 55, "pipewire.sec.pid": 36620, "application.name": "VacuumTube"}}}),
+            json!({"id": 152, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "client.id": "136", "object.serial": 1240}}}),
+        ];
+        let pids: HashSet<i32> = [36620].into_iter().collect();
+        let mut seen = HashSet::new();
+        let mut moved_calls = Vec::new();
+        let moved = route_game_audio_from_dump(&dump, &pids, "gshine-1", &mut seen, |s, d| {
+            moved_calls.push((s.to_string(), d.to_string()));
+            true
+        });
+        assert_eq!(moved, vec!["VacuumTube (flux 1240)".to_string()]);
+        assert_eq!(moved_calls, vec![("1240".to_string(), "1222".to_string())]);
+    }
+
+    #[test]
+    fn demute_flux_appli_une_seule_fois() {
+        let dump = vec![json!({
+            "id": 93,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "props": {
+                    "media.class": "Stream/Output/Audio",
+                    "window.x11.display": ":2",
+                    "application.name": "VacuumTube",
+                    "object.serial": 37984
+                },
+                "params": {"Props": [{"mute": true, "volume": 1.0}]}
+            }
+        })];
+        let mut seen = HashSet::new();
+        let mut calls = Vec::new();
+        let out = unmute_app_streams_from_dump(&dump, ":2", &mut seen, |id| {
+            calls.push(id.to_string());
+            true
+        });
+        assert_eq!(calls, vec!["93".to_string()]);
+        assert_eq!(out.len(), 1);
+        // Deuxième passage : flux déjà vu, pas de démute (respecte un mute
+        // volontaire de l'utilisateur en cours de lecture).
+        let out2 = unmute_app_streams_from_dump(&dump, ":2", &mut seen, |id| {
+            calls.push(id.to_string());
+            true
+        });
+        assert!(out2.is_empty());
+        assert_eq!(calls, vec!["93".to_string()]);
+        // Un flux non muet n'est pas touché.
+        let mut dump2 = dump.clone();
+        dump2[0]["info"]["params"]["Props"][0]["mute"] = json!(false);
+        let mut seen2 = HashSet::new();
+        let mut calls2 = Vec::new();
+        let out3 = unmute_app_streams_from_dump(&dump2, ":2", &mut seen2, |id| {
+            calls2.push(id.to_string());
+            true
+        });
+        assert!(out3.is_empty());
+        assert!(calls2.is_empty());
+        // Un flux d'un autre affichage X est ignoré.
+        let mut seen3 = HashSet::new();
+        let out4 = unmute_app_streams_from_dump(&dump, ":3", &mut seen3, |id| {
+            calls.push(id.to_string());
+            true
+        });
+        assert!(out4.is_empty());
+    }
+
+    #[test]
+    fn motifs_detection_applis_existantes() {
+        assert!(cmdline_matches_app(
+            "app:gablue-tv",
+            "/usr/bin/python3\0/usr/bin/tvqt\0--fullscreen"
+        ));
+        assert!(cmdline_matches_app(
+            "app:gablue-tv",
+            "gamescope\0--backend\0headless\0--\0/usr/bin/tvqt\0--fullscreen"
+        ));
+        assert!(cmdline_matches_app(
+            "app:jellyfin",
+            "/usr/bin/bwrap\0--args\076\0--\0jellyfin-desktop\0--tv\0--fullscreen"
+        ));
+        assert!(cmdline_matches_app(
+            "app:youtube",
+            "/usr/bin/flatpak\0run\0rocks.shy.VacuumTube\0--fullscreen"
+        ));
+        assert!(cmdline_matches_app(
+            "app:youtube",
+            "/app/bin/vacuumtube/vacuumtube\0--type=renderer\0--application-name=vacuumtube"
+        ));
+        assert!(!cmdline_matches_app(
+            "app:gablue-tv",
+            "/home/gab/.cache/opencode/cargo-target/release/gshine\0--bind\00.0.0.0\0--tls"
+        ));
+        assert!(!cmdline_matches_app(
+            "app:youtube",
+            "/home/gab/.cache/opencode/gshine/gwine-sans-ds2xbox/gwine\0/games/Castle of Illusion.wgp"
+        ));
+        assert!(!cmdline_matches_app("jeu", "/usr/bin/tvqt\0--fullscreen"));
+        // Un shell dont le script (-c) mentionne le nom de l'appli ne doit
+        // jamais être tué (faux positif fatal de l'ancienne sous-chaîne).
+        assert!(!cmdline_matches_app(
+            "app:jellyfin",
+            "/bin/bash\0-c\0cat > /tmp/x.py <<EOF ... jellyfin-desktop ... EOF"
+        ));
+        assert!(!cmdline_matches_app(
+            "app:youtube",
+            "/usr/bin/python3\0/tmp/opencode/test_vacuumtube.py"
+        ));
     }
 
     struct FakeOps {

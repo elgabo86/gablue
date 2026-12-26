@@ -365,6 +365,7 @@
   let padDrag = null;
   let touchPadManual = null; // null = auto, "on"/"off" = choix manuel persisté
   let touchPadVisible = false;
+  let touchPadInitialized = false;
   let touchPadClaimed = false; // vrai seulement après usage réel (ou activation manuelle)
   let touchPadPointers = new Map();
   let touchPadAxes = [0, 0, 0, 0];
@@ -4035,8 +4036,9 @@
     padStatusEl.textContent = text;
   }
 
-  // ----- Liste des jeux (Gablue Manager / glauncher) -----
+  // ----- Liste des jeux (Gablue Manager / glauncher) + applis -----
   let allGames = [];
+  let allApps = [];
   const STORAGE_GAMES_SORT = "gshine.gamesSort";
   let gamesSort = "mtime";
 
@@ -4071,7 +4073,7 @@
   }
 
   function gameNameForPath(path) {
-    const g = allGames.find((item) => item.path === path);
+    const g = allGames.find((item) => item.path === path) || allApps.find((item) => item.path === path);
     return g ? g.name : path;
   }
 
@@ -4168,6 +4170,7 @@
         stopBtn.hidden = false;
       }
     }
+    syncTouchPadAuto();
   }
 
   function updateRowLaunchButton(btn, path) {
@@ -4199,39 +4202,53 @@
     const shown = needle
       ? allGames.filter((g) => g.name.toLowerCase().includes(needle) || g.path.toLowerCase().includes(needle))
       : allGames;
+    const shownApps = needle
+      ? allApps.filter((g) => (g.name || "").toLowerCase().includes(needle) || (g.path || "").toLowerCase().includes(needle))
+      : allApps;
     gamesCountEl.textContent = needle
       ? `${shown.length} / ${allGames.length} jeu(x)`
       : `${allGames.length} jeu(x)`;
     gamesListEl.textContent = "";
     const frag = document.createDocumentFragment();
-    for (const g of shown) {
+    const addSectionTitle = (text) => {
+      const title = document.createElement("li");
+      title.className = "gamesSectionTitle";
+      title.textContent = text;
+      frag.append(title);
+    };
+    const addRow = (g, isApp) => {
       const li = document.createElement("li");
-      li.className = "game-row" + (g.path === selectedPath ? " selected" : "");
+      li.className = (isApp ? "app-row" : "game-row") + (g.path === selectedPath ? " selected" : "");
       li.dataset.path = g.path;
       const mtimeMs = Number(g.mtime) * 1000;
-      li.title = g.path + (Number.isFinite(mtimeMs) && mtimeMs > 0
-        ? " · modifié le " + new Date(mtimeMs).toLocaleString()
-        : "");
+      li.title = isApp
+        ? g.name + " · application"
+        : g.path + (Number.isFinite(mtimeMs) && mtimeMs > 0
+          ? " · modifié le " + new Date(mtimeMs).toLocaleString()
+          : "");
       li.tabIndex = 0;
       const iconWrap = document.createElement("span");
       iconWrap.className = "game-icon-wrap";
       iconWrap.setAttribute("aria-hidden", "true");
-      iconWrap.textContent = "🎮";
-      const icon = document.createElement("img");
-      icon.className = "game-icon";
-      icon.alt = "";
-      icon.loading = "lazy";
-      icon.decoding = "async";
-      icon.src = "/api/game-icon?path=" + encodeURIComponent(g.path);
-      icon.addEventListener("load", () => iconWrap.classList.add("has-icon"));
-      icon.addEventListener("error", () => icon.remove());
-      iconWrap.append(icon);
+      iconWrap.textContent = isApp ? "📺" : "🎮";
+      const iconSrc = isApp ? g.icon : "/api/game-icon?path=" + encodeURIComponent(g.path);
+      if (iconSrc) {
+        const icon = document.createElement("img");
+        icon.className = "game-icon";
+        icon.alt = "";
+        icon.loading = "lazy";
+        icon.decoding = "async";
+        icon.src = iconSrc;
+        icon.addEventListener("load", () => iconWrap.classList.add("has-icon"));
+        icon.addEventListener("error", () => icon.remove());
+        iconWrap.append(icon);
+      }
       const name = document.createElement("span");
       name.className = "game-name";
       name.textContent = g.name;
       const kind = document.createElement("span");
       kind.className = "game-kind " + g.kind;
-      kind.textContent = g.kind;
+      kind.textContent = g.kind === "app" ? "appli" : g.kind;
       const run = document.createElement("button");
       run.type = "button";
       run.className = "game-launch-btn";
@@ -4239,6 +4256,14 @@
       li.append(iconWrap, name, kind, run);
       updateRowLaunchButton(run, g.path);
       frag.append(li);
+    };
+    if (shownApps.length) {
+      addSectionTitle("Applis");
+      for (const g of shownApps) addRow(g, true);
+    }
+    if (shown.length) {
+      if (shownApps.length) addSectionTitle("Jeux");
+      for (const g of shown) addRow(g, false);
     }
     gamesListEl.append(frag);
   }
@@ -4251,6 +4276,11 @@
       .map((g) => `${g.path}\u0001${g.mtime}\u0001${g.name}\u0001${g.kind}`)
       .join("\u0002");
   }
+  function appsListSignature(list) {
+    return list
+      .map((g) => `${g.path}\u0001${g.name}\u0001${g.kind}\u0001${g.icon || ""}`)
+      .join("\u0002");
+  }
   async function loadGames() {
     if (gamesRefreshBusy) return false;
     gamesRefreshBusy = true;
@@ -4259,11 +4289,17 @@
       if (!resp.ok) throw new Error("HTTP " + resp.status);
       const data = await resp.json();
       const next = Array.isArray(data.games) ? data.games : [];
-      const sig = gamesListSignature(next);
+      const nextApps = Array.isArray(data.apps) ? data.apps : [];
+      const sig = gamesListSignature(next) + "\u0003" + appsListSignature(nextApps);
       if (gamesLoadedOnce && sig === gamesSignature) return true;
       gamesSignature = sig;
       allGames = next;
-      if (selectedPath && !allGames.some((g) => g.path === selectedPath)) {
+      allApps = nextApps;
+      if (
+        selectedPath &&
+        !allGames.some((g) => g.path === selectedPath) &&
+        !allApps.some((g) => g.path === selectedPath)
+      ) {
         selectedPath = null;
       }
       applyGamesSort();
@@ -4420,11 +4456,11 @@
   }
 
   function selectRowAt(index) {
-    const rows = Array.from(gamesListEl.querySelectorAll(".game-row"));
+    const rows = Array.from(gamesListEl.querySelectorAll(".game-row, .app-row"));
     if (!rows.length) return;
     const clamped = Math.max(0, Math.min(rows.length - 1, index));
     selectGame(rows[clamped].dataset.path);
-    const fresh = gamesListEl.querySelectorAll(".game-row")[clamped];
+    const fresh = gamesListEl.querySelectorAll(".game-row, .app-row")[clamped];
     if (fresh) fresh.focus();
   }
 
@@ -4444,18 +4480,18 @@
       rowAction(btn.dataset.path);
       return;
     }
-    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row") : null;
+    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row, .app-row") : null;
     if (row && row.dataset.path) selectGame(row.dataset.path);
   });
   gamesListEl.addEventListener("dblclick", (ev) => {
-    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row") : null;
+    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row, .app-row") : null;
     if (row && row.dataset.path) rowAction(row.dataset.path);
   });
 
   gamesListEl.addEventListener("keydown", (ev) => {
-    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row") : null;
+    const row = ev.target && ev.target.closest ? ev.target.closest(".game-row, .app-row") : null;
     if (!row) return;
-    const rows = Array.from(gamesListEl.querySelectorAll(".game-row"));
+    const rows = Array.from(gamesListEl.querySelectorAll(".game-row, .app-row"));
     const idx = rows.indexOf(row);
     if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
@@ -5609,7 +5645,7 @@
       updateMobileGameButton();
       const panel = document.getElementById("gamesPanel");
       const target =
-        (panel && panel.querySelector("#gamesList .game-row.selected")) ||
+        (panel && panel.querySelector("#gamesList .game-row.selected, #gamesList .app-row.selected")) ||
         document.getElementById("currentGame");
       if (target && typeof target.scrollIntoView === "function") {
         try { target.scrollIntoView({ block: "nearest" }); } catch (_) {}
@@ -5703,9 +5739,13 @@
   function touchPadAutoVisible() {
     // Sur PC, la manette tactile n'est pas affichée par défaut (elle reste
     // disponible via le bouton 🎮) ; sur mobile, elle s'affiche tant
-    // qu'aucune manette physique n'est branchée.
+    // qu'aucune manette physique n'est branchée — sauf avec une appli
+    // (Jellyfin, Gablue TV, YouTube) qui gère la manette nativement : le pad
+    // tactile reste masqué par défaut et s'active au besoin via le bouton 🎮.
     const mobile = isMobileLayout() || isMobileDevice();
-    return mobile && padsSnapshot.length === 0;
+    if (!mobile || padsSnapshot.length > 0) return false;
+    if (currentGame && currentGame.kind === "app") return false;
+    return true;
   }
 
   function touchPadEffectiveVisible() {
@@ -6776,6 +6816,11 @@
   }
 
   function syncTouchPadAuto() {
+    // Appelée par updateLaunchUi() dès le chargement de l'état initial, avant
+    // initTouchPad() et donc avant l'initialisation des constantes du pad
+    // tactile (TDZ sur TOUCHPAD_MAX_SLOT) : ne rien faire tant que le pad
+    // n'est pas initialisé.
+    if (!touchPadInitialized) return;
     if (touchPadManual !== null) return;
     const want = touchPadAutoVisible();
     if (want === touchPadVisible) return;
@@ -6802,8 +6847,10 @@
       });
     }
     bindTouchPadControls();
+    touchPadInitialized = true;
     updateTouchPadUi();
     renderPads();
+    syncTouchPadAuto();
   }
 
   function localIndexForKey(key) {
@@ -8354,7 +8401,7 @@
       bytesReceived: wsAudioBytes,
     },
   });
-  window.__gshineGames = () => ({ total: allGames.length, games: allGames });
+  window.__gshineGames = () => ({ total: allGames.length, games: allGames, apps: allApps });
   window.__gshineSelectGame = (path) => selectGame(path);
   window.__gshineSelectedGame = () => selectedPath;
   window.__gshineLaunchUi = () => ({
