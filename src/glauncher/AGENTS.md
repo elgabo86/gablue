@@ -92,6 +92,11 @@ leurs icônes, pour l'interface.
 - `src/index.rs` — index SQLite des paquets et des dossiers (mtime)
 - `src/covers.rs` — worker SteamGridDB (API publique ou clé v2), identification
   des jeux (`identities.txt`), années (`years.txt`)
+- `src/descriptions.rs` — descriptions françaises : Steam `l=french`
+  (`detailed_description` coupée après « À propos du jeu », repli
+  `short_description`) puis Wikipédia FR, filtres langue/motifs promotionnels,
+  année Steam reprise dans `years.txt`, fichier partagé
+  `assets/descriptions.txt` (clé du jeu, comme `years.txt`)
 - `src/dialog.rs` — sélecteur de fichiers du système pour les images perso
   (`kdialog`, puis `zenity`), lancé hors de l'UI
 - `src/thumbs.rs` — miniatures 320 px de la grille (deux voies : `now`
@@ -1256,6 +1261,17 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   étaient des pixels figés (205×308) : « encore trop petit » en 1080p (retour
   19/11). Sans héros, la bande ne réserve rien et le bloc se centre sur toute la
   page.
+- **Description française sur la page d'un jeu** (27/12/2026) : récupérée
+  **à la première ouverture** de la page (fil de fond, jamais l'UI bloquée),
+  Steam FR puis Wikipédia FR, rangée dans `assets/descriptions.txt` (partagé
+  par Syncthing, même clé que `years.txt` ; les entrées promotionnelles sont
+  ignorées à la lecture). Carte à droite : `DESCRIPTION`, hauteur adaptée au
+  texte plafonnée à la place libre sous la bande, défilement molette /
+  flèches / croix haut-bas avec barre fine et consigne dans l'en-tête
+  (`DescScroll`, `DescScrolled`). Une description existante se refait par
+  **Options ▸ Rafraîchir la description**. Quand une description est affichée,
+  la cover est plafonnée à 360 px et les pastilles sont un peu plus compactes
+  pour que la carte tienne en 720p.
 - **Jeu en cours publié pour l'overlay manette** : tant qu'un jeu tourne,
   `<cache>/running.txt` porte `slug=`, `nom=` (nom affiché du paquet), `pids=`,
   puis `logo=` et `icone=` — chemins absolus, **seulement s'ils existent**

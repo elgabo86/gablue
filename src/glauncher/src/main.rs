@@ -6,6 +6,7 @@ mod audio;
 mod config;
 mod covers;
 mod cursor;
+mod descriptions;
 mod dialog;
 mod favorites;
 mod folders;

@@ -2174,7 +2174,7 @@ fn ecrire(
 }
 
 /// Écrit un fichier par `.part` + rename : jamais de contenu partiel visible.
-fn write_atomic(path: &Path, bytes: &[u8]) {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) {
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -2601,7 +2601,7 @@ fn extension(mime: &str) -> Option<&'static str> {
 }
 
 /// Encodage d'un terme de recherche (`application/x-www-form-urlencoded`).
-fn urlencode(input: &str) -> String {
+pub(crate) fn urlencode(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
     for byte in input.bytes() {
         match byte {
@@ -2615,7 +2615,7 @@ fn urlencode(input: &str) -> String {
     out
 }
 
-fn parse_json(body: &str) -> Result<Value, String> {
+pub(crate) fn parse_json(body: &str) -> Result<Value, String> {
     if body.trim().is_empty() {
         return Err("réponse vide (Cloudflare ?)".into());
     }
@@ -2726,7 +2726,7 @@ fn http_get(url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("lecture {url} : {err}"))
 }
 
-fn http_get_text(url: &str, headers: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn http_get_text(url: &str, headers: &[(&str, &str)]) -> Result<String, String> {
     let bytes = http_get(url, headers)?;
     String::from_utf8(bytes).map_err(|err| format!("réponse non UTF-8 ({url}) : {err}"))
 }

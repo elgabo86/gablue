@@ -28,6 +28,7 @@ use crate::config::{Config, ViewMode};
 use crate::copy;
 use crate::covers;
 use crate::cursor;
+use crate::descriptions;
 use crate::dialog;
 use crate::favorites;
 use crate::recent;
@@ -604,6 +605,17 @@ pub enum Message {
     PageAct,
     /// Sélectionne puis exécute l'action n (clic sur une pastille).
     PageChoose(usize),
+    /// Description française arrivée du fil de récupération (Steam/Wikipédia),
+    /// avec l'année de sortie quand Steam la donne.
+    Description {
+        key: String,
+        text: String,
+        year: Option<u32>,
+    },
+    /// Défilement de la description de la page (+1 bas, -1 haut).
+    DescScroll(i32),
+    /// Position réelle et maximum du défilement de la description.
+    DescScrolled { offset: f32, max: f32 },
     /// Ajoute ou retire le jeu des favoris (étoile de la page).
     /// Identifie le jeu chez SteamGridDB (menu d'images) : nom recherché,
     /// puis choix dans la liste des jeux proposés.
@@ -1024,6 +1036,8 @@ enum ArtMenuEntry {
     /// un jeu absent de SteamGridDB, un fangame qui reprend l'art de sa série.
     Alias,
     Date,
+    /// Refaire la description française (force Steam/Wikipédia, remplace la ligne).
+    RefreshDescription,
     /// Copier le paquet vers le dossier de téléchargements ou un dossier de
     /// jeux (l'original n'est jamais touché).
     Copier,
@@ -1049,7 +1063,11 @@ fn art_menu_entries(kind: Kind, gamescope: bool, copier: bool, manuel: bool) -> 
     if manuel {
         entries.push(ArtMenuEntry::ResetAuto);
     }
-    entries.extend([ArtMenuEntry::Alias, ArtMenuEntry::Date]);
+    entries.extend([
+        ArtMenuEntry::Alias,
+        ArtMenuEntry::Date,
+        ArtMenuEntry::RefreshDescription,
+    ]);
     // la copie sert à **ranger** un paquet trouvé sur un disque externe dans un
     // dossier de jeux : un jeu déjà sous un `game_dirs` n'a aucune destination
     // qui ne soit pas la sienne, la ligne n'aurait rien à proposer
@@ -1557,6 +1575,19 @@ pub struct App {
     /// Années de sortie connues, par slug (`None` = regardé, SGDB n'en donne
     /// pas). Chargées depuis `assets/years.txt`, le fichier partagé.
     years: BTreeMap<String, Option<u32>>,
+    /// Descriptions françaises, par clé du jeu (`assets/descriptions.txt`,
+    /// partagé comme les visuels ; récupérées par Steam/Wikipédia à la
+    /// première ouverture de la page).
+    descriptions: BTreeMap<String, String>,
+    /// Clés dont la récupération de description a déjà été demandée pendant
+    /// cette session (pas de requête en boucle sur un jeu introuvable).
+    desc_requested: HashSet<String>,
+    /// Défilement de la description de la page : position suivie, maximum
+    /// (0 = le texte tient), identifiant neuf à chaque page pour repartir en
+    /// haut.
+    desc_scroll: f32,
+    desc_scroll_max: f32,
+    desc_scroll_id: Id,
     /// Ordre de la bibliothèque (A→Z par défaut).
     sort: SortBy,
     /// Menu « type de liste » (triangle / Y) : index choisi.
@@ -1986,6 +2017,11 @@ impl App {
             playtime,
             playtime_paths,
             years: BTreeMap::new(),
+            descriptions: BTreeMap::new(),
+            desc_requested: HashSet::new(),
+            desc_scroll: 0.0,
+            desc_scroll_max: 0.0,
+            desc_scroll_id: Id::unique(),
             sort: saved.sort,
             list_size: saved.list_size.min(2),
             view_menu: None,
@@ -2031,6 +2067,8 @@ impl App {
         };
         // années déjà connues (fichier partagé dans `assets/`)
         app.years = covers::load_years(&covers::years_path(&app.config.assets_dir()));
+        app.descriptions =
+            descriptions::load(&descriptions::path(&app.config.assets_dir()));
         app.apply_filter();
         // captures et vidéos par jeu : comptées en fond dès le départ, pour que
         // la première page ouverte sache déjà si elle a un bouton « Galerie »
@@ -4360,6 +4398,7 @@ impl App {
                 // fond venait de lâcher).
                 self.pause_covers();
                 self.request_page_assets(index);
+                self.request_description(index, false);
                 // année de sortie : une simple requête d'autocomplete, et
                 // seulement si on ne la connaît pas — des visuels déjà en cache
                 // ne l'apprennent pas. Un jeu identifié demande SA date.
@@ -4409,6 +4448,45 @@ impl App {
                 self.page_act()
             }
             Message::PageAct => self.page_act(),
+            Message::Description { key, text, year } => {
+                self.descriptions.insert(key.clone(), text);
+                if let Some(year) = year
+                    && self.years.get(&key).and_then(|y| *y).is_none()
+                {
+                    self.remember_year(&key, Some(year));
+                }
+                // description (re)chargée pour la page courante : repartir en
+                // haut et refaire la mise en page (cover plus modeste)
+                if self
+                    .page_game()
+                    .map(|game| self.key_of(&game.slug))
+                    .as_deref()
+                    == Some(key.as_str())
+                {
+                    self.desc_scroll = 0.0;
+                    self.desc_scroll_max = 0.0;
+                    self.desc_scroll_id = Id::unique();
+                }
+                Task::none()
+            }
+            Message::DescScroll(delta) => {
+                if self.desc_scroll_max <= 0.5 {
+                    return Task::none();
+                }
+                let pas = 56.0;
+                operation::scroll_by(
+                    self.desc_scroll_id.clone(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: delta as f32 * pas,
+                    },
+                )
+            }
+            Message::DescScrolled { offset, max } => {
+                self.desc_scroll = offset;
+                self.desc_scroll_max = max;
+                Task::none()
+            }
             Message::ArtMenuNav(delta) => {
                 let last = self.art_entries().len().saturating_sub(1);
                 if let Some(choice) = self.art_menu.as_mut() {
@@ -4484,6 +4562,13 @@ impl App {
                     ArtMenuEntry::Date => {
                         self.art_menu = None;
                         Task::done(Message::DateOpen)
+                    }
+                    ArtMenuEntry::RefreshDescription => {
+                        self.art_menu = None;
+                        if let Some(index) = self.page.as_ref().map(|page| page.index) {
+                            self.request_description(index, true);
+                        }
+                        Task::none()
                     }
                     // les réglages de lancement restent un **interrupteur** :
                     // on ne referme pas le menu, l'état se voit changer sous
@@ -5570,6 +5655,11 @@ impl App {
                 PageStep::Open(index) => {
                     self.page = Some(Page { index, action: 0 });
                     self.reset_page_assets(index);
+                    // description : démarre en haut, avec un état de défilement
+                    // neuf (l'état du `scrollable` suit son branchement)
+                    self.desc_scroll = 0.0;
+                    self.desc_scroll_max = 0.0;
+                    self.desc_scroll_id = Id::unique();
                 }
                 PageStep::Close => {
                     self.page = None;
@@ -6656,6 +6746,57 @@ impl App {
         self.years.get(&self.key_of(slug)).copied().flatten()
     }
 
+    /// Description française du jeu (`assets/descriptions.txt`, clé du jeu).
+    fn description_of(&self, slug: &str) -> Option<String> {
+        self.descriptions.get(&self.key_of(slug)).cloned()
+    }
+
+    /// Récupère en fond la description française du jeu s'il n'en a pas :
+    /// Steam FR puis Wikipédia FR, rangée dans le fichier partagé comme les
+    /// visuels. Un fil par jeu, jamais deux fois pendant la session.
+    fn request_description(&mut self, index: usize, force: bool) {
+        let Some(game) = self.games.get(index) else {
+            return;
+        };
+        let slug = game.slug.clone();
+        let key = self.key_of(&slug);
+        let path = descriptions::path(&self.config.assets_dir());
+        // relit le fichier partagé : une description arrivée d'un autre poste
+        // par Syncthing apparaît sans redémarrer
+        if !force {
+            let disque = descriptions::load(&path);
+            if let Some(desc) = disque.get(&key) {
+                self.descriptions.insert(key.clone(), desc.clone());
+            }
+            if self.descriptions.contains_key(&key) || self.desc_requested.contains(&key) {
+                return;
+            }
+        } else {
+            eprintln!("glauncher : description « {key} » à rafraîchir");
+        }
+        self.desc_requested.insert(key.clone());
+        let (nom_affiche, _) = self.who(&slug, &game.name);
+        let mut noms = vec![nom_affiche];
+        if !game.name.is_empty() && game.name != noms[0] {
+            noms.push(game.name.clone());
+        }
+        let annee = self.year_of(&slug);
+        std::thread::spawn(move || {
+            match descriptions::fetch(&noms, annee) {
+                Some(trouve) => {
+                    descriptions::store(&path, &key, &trouve.text);
+                    eprintln!("glauncher : description « {key} » via {}", trouve.source);
+                    post(Message::Description {
+                        key,
+                        text: trouve.text,
+                        year: trouve.year,
+                    });
+                }
+                None => eprintln!("glauncher : description « {key} » introuvable"),
+            }
+        });
+    }
+
     /// Retient l'année apprise sous la **clé du jeu** et l'écrit dans
     /// `assets/years.txt` (fusionné avec ce qui est déjà sur le disque :
     /// `--update` peut écrire en même temps).
@@ -7320,6 +7461,8 @@ impl App {
                 }
                 keyboard::Key::Named(Named::ArrowRight) => Task::done(Message::PageNav(1)),
                 keyboard::Key::Named(Named::ArrowLeft) => Task::done(Message::PageNav(-1)),
+                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::DescScroll(1)),
+                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::DescScroll(-1)),
                 keyboard::Key::Character(ch) => match ch.as_ref() {
                     "j" => Task::done(Message::PageChoose(0)),
                     "f" => Task::done(Message::PageChoose(1)),
@@ -7666,6 +7809,8 @@ impl App {
                         PadButton::Back => Task::done(Message::ClosePage),
                         PadButton::Left => Task::done(Message::PageNav(-1)),
                         PadButton::Right => Task::done(Message::PageNav(1)),
+                        PadButton::Up => Task::done(Message::DescScroll(-1)),
+                        PadButton::Down => Task::done(Message::DescScroll(1)),
                         _ => Task::none(),
                     };
                 }
@@ -8349,6 +8494,8 @@ impl App {
         let Some(game) = self.games.get(page.index) else {
             return Row::new().into();
         };
+        let description = self.description_of(&game.slug);
+        let avec_desc = description.is_some();
 
         // bannière : les héros SteamGridDB font 1920×620. Largeur EXPLICITE
         // (un `Fill` laissait l'image à sa taille intrinsèque, d'où une bande
@@ -8380,7 +8527,13 @@ impl App {
         // vide sous la ligne d'aide, qui paraissait remontée (signalé le
         // 23/11). Le plafond évite qu'il touche le bas sur un écran très haut.
         let dispo = (self.viewport.1 - band_h * reveal - 12.0).max(300.0);
-        let cover_h = (dispo * 0.78).clamp(300.0, 540.0);
+        // avec une description, la cover reste plus modeste pour laisser la
+        // place à la carte sur la droite (surtout en fenêtre 720p)
+        let cover_h = if avec_desc {
+            (dispo * 0.78).clamp(300.0, 360.0)
+        } else {
+            (dispo * 0.78).clamp(300.0, 540.0)
+        };
         let cover_w = cover_h * 205.0 / 308.0;
         // tout le bloc suit la cover : textes, pastilles et espacements
         let ech = (cover_h / 308.0).clamp(1.0, 1.7);
@@ -8462,14 +8615,26 @@ impl App {
         );
 
         let favorite = self.favorites.contains(&game.slug);
-        let mut actions = Row::new().spacing(14.0 * ech).align_y(Alignment::Center);
+        // pastilles un peu plus compactes quand la description prend la
+        // droite : les quatre boutons (Galerie compris) tiennent sur la même
+        // ligne en 720p
+        let taille_pastille = if avec_desc { 16.0 } else { 18.0 } * ech;
+        let (pad_y, pad_x) = if avec_desc {
+            (10.0 * ech, 16.0 * ech)
+        } else {
+            (13.0 * ech, 24.0 * ech)
+        };
+        let ecart_pastilles = if avec_desc { 10.0 } else { 14.0 } * ech;
+        let mut actions = Row::new()
+            .spacing(ecart_pastilles)
+            .align_y(Alignment::Center);
         for (index, action) in self.page_actions().iter().enumerate() {
             let selected = index == page.action;
             // l'étoile montre l'état : pleine = favori, atténuée = à marquer
             let inside: Element<'_, Message> = match action {
                 PageAction::Favorite => row![
-                    self.star_icon(18.0 * ech, if favorite { 1.0 } else { 0.35 }),
-                    text("Favori").size(18.0 * ech).color(if selected {
+                    self.star_icon(taille_pastille, if favorite { 1.0 } else { 0.35 }),
+                    text("Favori").size(taille_pastille).color(if selected {
                         Color::BLACK
                     } else {
                         TEXT
@@ -8479,16 +8644,16 @@ impl App {
                 .align_y(Alignment::Center)
                 .into(),
                 PageAction::Options => text("Options ▸")
-                    .size(18.0 * ech)
+                    .size(taille_pastille)
                     .color(if selected { Color::BLACK } else { TEXT })
                     .into(),
                 other => text(other.label())
-                    .size(18.0 * ech)
+                    .size(taille_pastille)
                     .color(if selected { Color::BLACK } else { TEXT })
                     .into(),
             };
             let pill = container(inside)
-                .padding([13.0 * ech, 24.0 * ech])
+                .padding([pad_y, pad_x])
                 .style(move |_| action_style(selected));
 
             actions = actions.push(mouse_area(pill).on_press(Message::PageChoose(index)));
@@ -8520,25 +8685,89 @@ impl App {
                 .into()
         };
 
-        // Le bloc (cover, textes, pastilles) se centre dans la place laissée
-        // libre **au-dessus** de l'aide de commande. Posé en bas (23/11), il
-        // descendait trop : avec une bande héros, tout l'espace gagné partait
-        // sous lui. L'aide, elle, reste la dernière ligne, collée au bas de la
-        // page (demandé le 23/11).
-        let milieu = container(
-            row![
-                cover,
-                column![details, actions]
-                    .spacing(20.0 * ech)
-                    .align_x(Alignment::Center)
-            ]
+        // Description française : carte sur le côté droit de la page. La
+        // hauteur suit le texte, plafonnée à la place libre sous la bande ;
+        // au-delà le texte défile (molette, flèches, croix haut/bas) avec une
+        // barre discrète et une consigne dans l'en-tête.
+        let carte_description: Option<Element<'_, Message>> =
+            description.map(|desc| {
+                let dispo_h = (self.viewport.1 - band_h * reveal - 20.0 * ech - 40.0)
+                    .max(140.0);
+                let desc_w = (width * 0.32).clamp(300.0, 640.0);
+                let defile = self.desc_scroll_max > 0.5;
+                let en_bas = self.desc_scroll >= self.desc_scroll_max - 0.5;
+                let mut entete = row![
+                    container(text("DESCRIPTION").size(11.0 * ech).color(ACCENT))
+                        .width(Fill)
+                ]
+                .width(Fill)
+                .align_y(Alignment::Center);
+                if defile {
+                    let consigne = if en_bas {
+                        "↑ remonter"
+                    } else {
+                        "↑ ↓ défiler"
+                    };
+                    entete = entete.push(
+                        text(consigne)
+                            .size(11.0 * ech)
+                            .color(MUTED)
+                            .wrapping(Wrapping::None),
+                    );
+                }
+                let corps = scrollable(
+                    container(
+                        text(desc)
+                            .size(15.0 * ech)
+                            .line_height(1.5)
+                            .color(Color::from_rgb(0.82, 0.85, 0.92))
+                            .width(Fill),
+                    )
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 10.0,
+                        bottom: 2.0,
+                        left: 0.0,
+                    }),
+                )
+                .id(self.desc_scroll_id.clone())
+                .width(Fill)
+                .style(desc_scroll_style)
+                .on_scroll(|viewport| Message::DescScrolled {
+                    offset: viewport.absolute_offset().y,
+                    max: (viewport.content_bounds().height - viewport.bounds().height)
+                        .max(0.0),
+                });
+                container(column![entete, corps].spacing(10.0 * ech))
+                    .width(Length::Fixed(desc_w))
+                    .max_height(dispo_h)
+                    .padding([16.0 * ech, 20.0 * ech])
+                    .style(|_| desc_card_style())
+                    .into()
+            });
+
+        // Le bloc (cover, textes, pastilles, description) se centre dans la
+        // place laissée libre **au-dessus** de l'aide de commande. Posé en
+        // bas (23/11), il descendait trop : avec une bande héros, tout
+        // l'espace gagné partait sous lui. L'aide, elle, reste la dernière
+        // ligne, collée au bas de la page (demandé le 23/11).
+        let mut bloc = Row::new()
             .spacing(30.0 * ech)
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .height(Fill)
-        .center_x(Fill)
-        .center_y(Fill);
+            .align_y(Alignment::Center);
+        bloc = bloc.push(cover);
+        bloc = bloc.push(
+            column![details, actions]
+                .spacing(20.0 * ech)
+                .align_x(Alignment::Center),
+        );
+        if let Some(carte) = carte_description {
+            bloc = bloc.push(carte);
+        }
+        let milieu = container(bloc)
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill);
         let pied = container(help)
             .width(Fill)
             .padding(Padding {
@@ -10786,6 +11015,20 @@ impl App {
                     ]
                     .align_y(Alignment::Center),
                 ),
+                ArtMenuEntry::RefreshDescription => container(
+                    row![
+                        text("Rafraîchir la description")
+                            .size(18)
+                            .width(Fill)
+                            .color(couleur),
+                        text("↺").size(14).color(if selected {
+                            Color::BLACK
+                        } else {
+                            MUTED
+                        }),
+                    ]
+                    .align_y(Alignment::Center),
+                ),
             };
             let ligne = ligne
                 .width(Fill)
@@ -12618,6 +12861,61 @@ fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style 
         value: TEXT,
         selection: ACCENT,
     }
+}
+
+/// Carte de la description sur la page d'un jeu : surface sombre légèrement
+/// bleutée, filet d'accent discret, coins ronds comme les autres panneaux.
+fn desc_card_style() -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.07, 0.08, 0.11, 0.88))),
+        border: Border {
+            color: Color::from_rgba(0.31, 0.60, 1.0, 0.22),
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 22.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Barre de défilement de la description : fine, discrète, toujours visible
+/// quand le texte déborde (rail transparent).
+fn desc_scroll_style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(_theme, status);
+    let survole = matches!(
+        status,
+        scrollable::Status::Hovered {
+            is_vertical_scrollbar_hovered: true,
+            ..
+        } | scrollable::Status::Dragged {
+            is_vertical_scrollbar_dragged: true,
+            ..
+        }
+    );
+    style.vertical_rail = scrollable::Rail {
+        background: None,
+        border: Border {
+            radius: 4.0.into(),
+            ..Border::default()
+        },
+        scroller: scrollable::Scroller {
+            background: Background::Color(Color::from_rgba(
+                0.55,
+                0.66,
+                0.88,
+                if survole { 0.65 } else { 0.38 },
+            )),
+            border: Border {
+                radius: 4.0.into(),
+                ..Border::default()
+            },
+        },
+    };
+    style
 }
 
 /// Pastille d'action de la page d'un jeu.
