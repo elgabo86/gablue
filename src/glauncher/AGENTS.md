@@ -1333,16 +1333,20 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   réservée** : le bloc du bas se centre sur la page (une bande grise vide
   faisait pauvre, retour 18/11). La page vient **par-dessus la liste** dans une
   couche de profondeur **constante** (voir « Couche d'affichage »).
-- **Options réunies** : `Options ▸` ouvre un menu de **huit lignes** — Grid,
-  Héros, Logo, Icône (`✓` = déjà là), `Identifier le jeu…` (ou `Revérifier sur
-  SteamGridDB` quand la marque « introuvable » est fraîche, suivi de
-  `Revenir à l'identification auto` **seulement** si le jeu est identifié à la
-  main), `Reprendre les
-  visuels d'un jeu…`, `Date de sortie…` (année connue en bout de ligne) et
-  `Copier le jeu…` pour un jeu hors des dossiers choisis seulement (voir
-  *Copier un paquet*), donc **sept lignes** pour un jeu déjà rangé dans un
-  `game_dirs` — **suivies des options de
-  lancement du jeu** (voir ci-dessous). Une ligne mène au menu d'images du
+- **Options réunies** : `Options ▸` ouvre un menu — Grid, Héros, Logo, Icône
+  (`✓` = déjà là), `Identifier le jeu…` (ou `Revérifier sur SteamGridDB` quand
+  la marque « introuvable » est fraîche, suivi de `Revenir à l'identification
+  auto` **seulement** si le jeu est identifié à la main), `Reprendre les
+  visuels d'un jeu…` (jeu aliasé), `Date de sortie…` (année connue en bout de
+  ligne), `Mettre à jour les visuels` **seulement si le jeu est déjà
+  identifié**, `Rafraîchir la description`, et `Copier le jeu…` pour un jeu
+  hors des dossiers choisis seulement (voir *Copier un paquet*) — **suivies
+  des options de lancement du jeu** (voir ci-dessous). **Mettre à jour les
+  visuels** : une seule confirmation pour les quatre types (si des visuels
+  existent), puis oublie les fichiers/marqueurs et redemande à SteamGridDB le
+  **premier** de chaque liste (`Query::Auto` → `client.top` : cover, héros,
+  logo, icône) ; l'icône SteamGridDB remplace celle du paquet (`picked`). Une
+  ligne mène au menu d'images du
   type choisi. **Aucun raccourci** n'ouvre ce menu depuis la liste, ni depuis la
   page (retiré le 20/11 : `C` sur la liste, puis `I`/`G`/`H`/`L`/`C`/`R`/`D` et
   les boutons manette Y/X sur la page) : le bouton de la page est le seul

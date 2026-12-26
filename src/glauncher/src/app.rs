@@ -877,6 +877,9 @@ struct Replace {
     game: covers::FoundGame,
     /// 0 = « Non, garder » (choix par défaut), 1 = « Oui, remplacer ».
     index: usize,
+    /// Mise à jour des visuels d'un jeu déjà identifié (Options ▸ Mettre à
+    /// jour les visuels) plutôt qu'un changement d'identification.
+    refresh: bool,
 }
 
 /// Destinations proposées pour copier un paquet : le dossier de
@@ -1036,6 +1039,9 @@ enum ArtMenuEntry {
     /// un jeu absent de SteamGridDB, un fangame qui reprend l'art de sa série.
     Alias,
     Date,
+    /// Mettre à jour les quatre visuels d'un jeu déjà identifié : premiers
+    /// résultats SteamGridDB (cover, héros, logo, icône), avec confirmation.
+    RefreshArt,
     /// Refaire la description française (force Steam/Wikipédia, remplace la ligne).
     RefreshDescription,
     /// Copier le paquet vers le dossier de téléchargements ou un dossier de
@@ -1052,7 +1058,13 @@ fn hors_des_dossiers(path: &Path, dirs: &[PathBuf]) -> bool {
     !dirs.iter().any(|dir| path.starts_with(dir))
 }
 
-fn art_menu_entries(kind: Kind, gamescope: bool, copier: bool, manuel: bool) -> Vec<ArtMenuEntry> {
+fn art_menu_entries(
+    kind: Kind,
+    gamescope: bool,
+    copier: bool,
+    manuel: bool,
+    identifie: bool,
+) -> Vec<ArtMenuEntry> {
     let mut entries = vec![
         ArtMenuEntry::Kind(covers::ArtKind::Grid),
         ArtMenuEntry::Kind(covers::ArtKind::Hero),
@@ -1063,11 +1075,11 @@ fn art_menu_entries(kind: Kind, gamescope: bool, copier: bool, manuel: bool) -> 
     if manuel {
         entries.push(ArtMenuEntry::ResetAuto);
     }
-    entries.extend([
-        ArtMenuEntry::Alias,
-        ArtMenuEntry::Date,
-        ArtMenuEntry::RefreshDescription,
-    ]);
+    entries.extend([ArtMenuEntry::Alias, ArtMenuEntry::Date]);
+    if identifie {
+        entries.push(ArtMenuEntry::RefreshArt);
+    }
+    entries.push(ArtMenuEntry::RefreshDescription);
     // la copie sert à **ranger** un paquet trouvé sur un disque externe dans un
     // dossier de jeux : un jeu déjà sous un `game_dirs` n'a aucune destination
     // qui ne soit pas la sienne, la ligne n'aurait rien à proposer
@@ -2605,6 +2617,7 @@ impl App {
                 old_key,
                 game,
                 index: 0,
+                refresh: false,
             });
             return;
         }
@@ -2675,6 +2688,51 @@ impl App {
             });
         }
         self.status = Some((format!("identifié : {}", game.name), false));
+        self.resume_covers();
+    }
+
+    /// Mise à jour des quatre visuels d'un jeu déjà identifié : oublie les
+    /// fichiers partagés et les marqueurs, puis redemande le PREMIER de chaque
+    /// liste SteamGridDB (`Query::Auto` → `client.top`). Une seule requête pour
+    /// les quatre types ; l'icône SteamGridDB remplace l'icône du paquet.
+    fn refresh_art(&mut self, slug: &str) {
+        let Some(identity) = self.identities.get(slug).cloned() else {
+            return;
+        };
+        let ancien = self
+            .jeu_courant()
+            .map(|game| game.name.clone())
+            .unwrap_or_else(|| slug.to_string());
+        let nom = if identity.name.trim().is_empty() {
+            ancien
+        } else {
+            identity.name.clone()
+        };
+        let key = self.key_of(slug);
+        covers::forget(
+            &self.config.assets_dir(),
+            &self.config.cache_dir().join("marks"),
+            slug,
+            &key,
+        );
+        self.forget_local_art(slug);
+        // l'icône SteamGridDB doit remplacer celle du paquet (le handler
+        // `Message::Art` ne remplace l'icône que pour un choix explicite)
+        self.picked = Some((slug.to_string(), covers::ArtKind::Icon));
+        if let Some(index) = self.games.iter().position(|game| game.slug == slug) {
+            self.reset_page_assets(index);
+        }
+        for kind in covers::ArtKind::ALL {
+            self.art_requested.insert((slug.to_string(), kind));
+        }
+        self.send_cover_query(covers::Query::Auto {
+            slug: slug.to_string(),
+            name: nom.clone(),
+            id: Some(identity.id),
+            key: Some(key),
+            kinds: covers::ArtKind::ALL.to_vec(),
+        });
+        self.status = Some((format!("mise à jour des visuels : {nom}"), false));
         self.resume_covers();
     }
 
@@ -4097,7 +4155,11 @@ impl App {
                     self.resume_covers();
                     return Task::none();
                 }
-                self.replace_art(&replace.slug, &replace.game, &replace.old_key);
+                if replace.refresh {
+                    self.refresh_art(&replace.slug);
+                } else {
+                    self.replace_art(&replace.slug, &replace.game, &replace.old_key);
+                }
                 Task::none()
             }
             Message::OublierOpen => {
@@ -4568,6 +4630,45 @@ impl App {
                         if let Some(index) = self.page.as_ref().map(|page| page.index) {
                             self.request_description(index, true);
                         }
+                        Task::none()
+                    }
+                    ArtMenuEntry::RefreshArt => {
+                        self.art_menu = None;
+                        let Some(slug) = self.current_slug() else {
+                            return Task::none();
+                        };
+                        let Some(identity) = self.identities.get(&slug).cloned() else {
+                            return Task::none();
+                        };
+                        let ancien = self
+                            .jeu_courant()
+                            .map(|game| game.name.clone())
+                            .unwrap_or_else(|| slug.clone());
+                        let nom = if identity.name.trim().is_empty() {
+                            ancien
+                        } else {
+                            identity.name.clone()
+                        };
+                        let key = self.key_of(&slug);
+                        let jeu = covers::FoundGame {
+                            id: identity.id,
+                            name: nom,
+                            year: self.years.get(&key).copied().flatten(),
+                        };
+                        // une seule confirmation pour les quatre types, et
+                        // seulement s'il y a déjà des visuels à écraser
+                        if covers::has_art(&self.config.assets_dir(), Some(&identity), &slug) {
+                            self.pause_covers();
+                            self.replace = Some(Replace {
+                                slug,
+                                old_key: key,
+                                game: jeu,
+                                index: 0,
+                                refresh: true,
+                            });
+                            return Task::none();
+                        }
+                        self.refresh_art(&slug);
                         Task::none()
                     }
                     // les réglages de lancement restent un **interrupteur** :
@@ -8829,7 +8930,10 @@ impl App {
         let manuel = self
             .page_game()
             .is_some_and(|game| self.manuals.contains(&game.slug));
-        art_menu_entries(kind, self.art_options().gamescope, copier, manuel)
+        let identifie = self
+            .page_game()
+            .is_some_and(|game| self.identities.contains_key(&game.slug));
+        art_menu_entries(kind, self.art_options().gamescope, copier, manuel, identifie)
     }
 
     /// Le paquet est-il hors de tout dossier de jeux choisi ? Seul ce cas a une
@@ -9150,7 +9254,12 @@ impl App {
             .unwrap_or_else(|| replace.slug.clone());
 
         let mut actions = Row::new().spacing(12).align_y(Alignment::Center);
-        for (index, label) in ["Non, garder", "Oui, remplacer"].into_iter().enumerate() {
+        let labels = if replace.refresh {
+            ["Non, garder", "Oui, mettre à jour"]
+        } else {
+            ["Non, garder", "Oui, remplacer"]
+        };
+        for (index, label) in labels.into_iter().enumerate() {
             let selected = index == replace.index;
             let bouton =
                 container(
@@ -9182,16 +9291,29 @@ impl App {
             .into()
         };
 
-        let panel = container(
-            column![
-                text("Remplacer les visuels ?").size(18).color(TEXT),
-                text(format!(
+        let (titre, texte) = if replace.refresh {
+            (
+                "Mettre à jour les visuels ?",
+                format!(
+                    "« {ancien} » a déjà des visuels. Les remplacer tous les quatre \
+                     par les premiers résultats SteamGridDB (cover, héros, logo, \
+                     icône) ? Les images actuelles seront effacées."
+                ),
+            )
+        } else {
+            (
+                "Remplacer les visuels ?",
+                format!(
                     "« {ancien} » a déjà des visuels. Télécharger ceux de « {} » \
                      à la place ? Les images actuelles seront effacées.",
                     replace.game.name
-                ))
-                .size(14)
-                .color(MUTED),
+                ),
+            )
+        };
+        let panel = container(
+            column![
+                text(titre).size(18).color(TEXT),
+                text(texte).size(14).color(MUTED),
                 actions,
                 help,
             ]
@@ -10879,6 +11001,7 @@ impl App {
             options.gamescope,
             self.copiable(game),
             self.manuals.contains(&game.slug),
+            identity.is_some(),
         );
 
         let mut rows = Column::new().spacing(6);
@@ -11012,6 +11135,20 @@ impl App {
                         text(year.map(|year| year.to_string()).unwrap_or_default())
                             .size(14)
                             .color(if selected { Color::BLACK } else { MUTED }),
+                    ]
+                    .align_y(Alignment::Center),
+                ),
+                ArtMenuEntry::RefreshArt => container(
+                    row![
+                        text("Mettre à jour les visuels")
+                            .size(18)
+                            .width(Fill)
+                            .color(couleur),
+                        text("↺").size(14).color(if selected {
+                            Color::BLACK
+                        } else {
+                            MUTED
+                        }),
                     ]
                     .align_y(Alignment::Center),
                 ),
@@ -13071,8 +13208,8 @@ mod tests {
     /// `.wgp` garde « manettes Xbox » en dernier.
     #[test]
     fn retour_auto_seulement_si_identification_manuelle() {
-        let auto = art_menu_entries(Kind::Lgp, false, true, false);
-        let manuel = art_menu_entries(Kind::Lgp, false, true, true);
+        let auto = art_menu_entries(Kind::Lgp, false, true, false, false);
+        let manuel = art_menu_entries(Kind::Lgp, false, true, true, false);
         assert!(!auto.contains(&ArtMenuEntry::ResetAuto));
         assert!(manuel.contains(&ArtMenuEntry::ResetAuto));
         assert_eq!(manuel.len(), auto.len() + 1);
@@ -13085,9 +13222,23 @@ mod tests {
     }
 
     #[test]
+    fn maj_des_visuels_seulement_si_identifie() {
+        let auto = art_menu_entries(Kind::Lgp, false, true, false, false);
+        let identifie = art_menu_entries(Kind::Lgp, false, true, false, true);
+        assert!(!auto.contains(&ArtMenuEntry::RefreshArt));
+        assert!(identifie.contains(&ArtMenuEntry::RefreshArt));
+        assert_eq!(identifie.len(), auto.len() + 1);
+        let rang = identifie
+            .iter()
+            .position(|e| *e == ArtMenuEntry::RefreshArt)
+            .unwrap();
+        assert_eq!(identifie.get(rang - 1), Some(&ArtMenuEntry::Date));
+    }
+
+    #[test]
     fn resolution_seulement_dans_gamescope() {
-        let sans = art_menu_entries(Kind::Lgp, false, true, false);
-        let avec = art_menu_entries(Kind::Lgp, true, true, false);
+        let sans = art_menu_entries(Kind::Lgp, false, true, false, false);
+        let avec = art_menu_entries(Kind::Lgp, true, true, false, false);
         assert!(!sans.contains(&ArtMenuEntry::Resolution));
         assert!(avec.contains(&ArtMenuEntry::Resolution));
         let rang = avec
@@ -13100,7 +13251,7 @@ mod tests {
             sans.len() + 1,
             "une seule ligne ajoutée par gamescope"
         );
-        let wgp = art_menu_entries(Kind::Wgp, true, true, false);
+        let wgp = art_menu_entries(Kind::Wgp, true, true, false, false);
         assert_eq!(wgp.last(), Some(&ArtMenuEntry::Xbox));
     }
 
@@ -13124,9 +13275,9 @@ mod tests {
             Path::new("/home/gab/Games-du-midi/x.lgp"),
             &depots
         ));
-        let dedans = art_menu_entries(Kind::Lgp, false, false, false);
+        let dedans = art_menu_entries(Kind::Lgp, false, false, false, false);
         assert!(!dedans.contains(&ArtMenuEntry::Copier));
-        let dehors = art_menu_entries(Kind::Lgp, false, true, false);
+        let dehors = art_menu_entries(Kind::Lgp, false, true, false, false);
         assert!(dehors.contains(&ArtMenuEntry::Copier));
         assert_eq!(dehors.len(), dedans.len() + 1);
     }
