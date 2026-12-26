@@ -493,26 +493,15 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `ev.buttons` (état suivi `pointerLockButtons`) et les sauts invraisemblables
   (> max(200 px, 1/4 de la fenêtre)), consomme l'événement pour ne pas laisser
   le mousemove apparié le renvoyer, et expose le compteur
-  `pointerLockSpikesDropped` dans `__gshineInputState()`. Mode souris non
-  réel et jeux en souris relative (24/12/2026) : `XWarpPointer` seul ne produit
-  que des MotionNotify classiques, sans XI_RawMotion ; les jeux qui capturent
-  la souris en relatif (SDLCapturé/XInput2, Wine ; ex. visée caméra au clic
-  droit maintenu) ne recevaient donc aucun mouvement hors Pointer Lock.
-  `XTestInput::apply_mouse` (abs) garde un `last_abs` (rect fenêtre + cible) :
-  premier mouvement ou changement de rect → `XWarpPointer`, mouvements
-  suivants → `XTestFakeRelativeMotionEvent` du delta (le pointeur X arrive à
-  la même position et XI_RawMotion reçoit le delta). **Recalage sur la
-  position réelle du pointeur (25/12/2026)** : en mode souris non réel, les
-  jeux qui recentrent/confinent le pointeur (capture relative SDL/Wine)
-  désynchronisaient `last_abs`, laissant le curseur du jeu décalé de celui du
-  navigateur (clics au mauvais endroit) jusqu'à un changement de fenêtre ;
-  `apply_mouse` lit désormais la position réelle par `XQueryPointer`
-  (`query_pointer_root`) et envoie le delta `cible - réel` en
-  `XTestFakeRelativeMotionEvent` (XI_RawMotion conservé, pointeur exactement
-  sur la cible à chaque mouvement et avant chaque clic), `last_abs`/warp ne
-  servant que de repli si la requête échoue. Test Rust
-  `input::tests::abs_corrige_position_reelle_apres_deplacement_du_jeu`. hooks
-  `__gshineInputState()` enrichi
+  `pointerLockSpikesDropped` dans `__gshineInputState()`. **Mode souris non
+  réel restauré au comportement d'origine (26/12/2026)** : les évolutions
+  24–25/12 qui envoyaient les mouvements absolus en deltas relatifs
+  (`last_abs` + `XTestFakeRelativeMotionEvent`) puis recalage `XQueryPointer`
+  pour que les jeux en souris relative réagissent au clic droit hors Pointer
+  Lock ont été retirées à la demande ; `XTestInput::apply_mouse` (abs) fait de
+  nouveau uniquement `XWarpPointer` + `XFlush` (pas de XI_RawMotion hors
+  capture). Le mode souris réel (Pointer Lock) garde le relatif et le filtre
+  anti-sauts. Hooks `__gshineInputState()` enrichi
   (`pointerLock`, `pointerLockElement`, `pointerLockError`,
   `pointerLockSpikesDropped`, `button`), `__gshineTogglePointerLock`,
   `__gshineReleasePointerLock`.

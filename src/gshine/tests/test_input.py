@@ -82,9 +82,6 @@ class TestXTestInput(unittest.TestCase):
             "TestCall::Warp(240, 404)",
             "TestCall::Rel(10, -5)",
             "TestCall::Button(5, true)",
-            "query_pointer_root",
-            "XQueryPointer",
-            "abs_corrige_position_reelle_apres_deplacement_du_jeu",
         ):
             self.assertIn(needle, INPUT)
 
