@@ -2274,7 +2274,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `DEFAULT_CONFIG.maxBitrate = QUALITY_BITRATES.high`) — débit du cran Haute
   fixe, sous la capacité du tunnel, plus d'image clé à 16 Mbit/s ni de chute
   de pression à ~10 Mbit/s ; « Très haute » 16 Mbit/s reste un cran fixe
-  manuel ; **pression de file signalée dès 50 ms** par le serveur
+  manuel ; **baisse de débit sous pression** : le serveur vide la file vidéo
+  des deltas de l'ancien débit (`VideoBacklog::resync_for_bitrate_drop`, sans
+  incrémenter `dropped_frames` pour ne pas déclencher de baisse sévère) et
+  laisse l'IDR du nouveau débit reprendre la file ; **pression de file
+  signalée dès 50 ms** par le serveur
   (`PRESSURE_MIN_AGE_MS = 50`) mais baisse déclenchée par la page seulement
   au-delà de 100 ms (`pressure_ms`), ce qui gèle la montée Auto sans image clé
   IDR ni fausse baisse de gigue tunnel ; pression pendant la grâce de

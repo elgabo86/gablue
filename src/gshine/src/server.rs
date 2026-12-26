@@ -151,6 +151,24 @@ impl VideoBacklog {
         self.pending_init = Some(text);
     }
 
+    /// Baisse de débit décidée sous pression : l'encodeur va émettre une image
+    /// clé IDR (le changement de propriété `bitrate` de vah264enc en force
+    /// une). Les deltas déjà en file sont ceux de l'ancien débit, en retard :
+    /// les abandonner (sans compter de perte signalée à la page, déjà en
+    /// train de baisser la qualité) évite de les livrer avant l'IDR et de
+    /// cumuler leur retard avec le temps de transfert de la clé. L'init en
+    /// attente est conservée ; `push_frame(key)` reprend la file à l'IDR.
+    fn resync_for_bitrate_drop(&mut self) -> usize {
+        let dropped = self.items.len();
+        if let Some(init) = self.items.iter().find_map(|it| it.init.clone()) {
+            self.pending_init = Some(init);
+        }
+        self.items.clear();
+        self.dropping = true;
+        self.key_requests += 1;
+        dropped
+    }
+
     fn push_frame(&mut self, packet: Vec<u8>, key: bool, ctl: &VideoCtl) -> bool {
         if key {
             // Une image clé rend caducs les deltas encore en file. Si un
@@ -1762,10 +1780,25 @@ fn run_encoder_for_source(
         {
             let kbps = (bitrate / 1000).max(1);
             let cmd = format!("bitrate {}\n", kbps);
+            let decreasing = bitrate < cur_bitrate;
             if send_encoder_command(&mut child, &cmd) {
                 cur_bitrate = bitrate;
                 last_bitrate_cmd = Some(Instant::now());
-                log("QUALITE", &format!("encodeur débit={} kbit/s", kbps));
+                if decreasing {
+                    let dropped = video
+                        .lock()
+                        .map(|mut b| b.resync_for_bitrate_drop())
+                        .unwrap_or(0);
+                    log(
+                        "QUALITE",
+                        &format!(
+                            "encodeur débit={} kbit/s (baisse, {} trame(s) en file abandonnée(s) pour IDR)",
+                            kbps, dropped
+                        ),
+                    );
+                } else {
+                    log("QUALITE", &format!("encodeur débit={} kbit/s", kbps));
+                }
             } else {
                 cmd_failed = true;
             }
@@ -2958,6 +2991,32 @@ mod tests {
             &ctl
         ));
         assert_eq!(b.items.len(), 1);
+    }
+
+    #[test]
+    fn baisse_debit_purge_les_deltas_en_file_sans_perte_signalee() {
+        let q = SessionQuality::from_mode("auto");
+        let ctl = VideoCtl::new(&q);
+        let mut b = VideoBacklog::new();
+        let p = ws_packet(1, 1, 0.0, 0, &[0u8; 4]);
+        b.push_init("init-1080p".to_string());
+        assert!(b.push_frame(p.clone(), false, &ctl));
+        assert!(b.push_frame(p.clone(), false, &ctl));
+        let dropped = b.resync_for_bitrate_drop();
+        assert_eq!(dropped, 2);
+        assert!(b.items.is_empty());
+        assert!(b.dropping);
+        assert_eq!(b.dropped_frames, 0, "pas de perte signalée à l'adaptatif");
+        assert_eq!(b.pending_init.as_deref(), Some("init-1080p"));
+        assert!(!b.push_frame(p, false, &ctl), "delta encore abandonné");
+        assert!(b.push_frame(
+            ws_packet(1, 2, 0.0, crate::media::WS_FLAG_KEY, &[0u8; 4]),
+            true,
+            &ctl
+        ));
+        assert!(!b.dropping);
+        assert_eq!(b.items.len(), 1);
+        assert_eq!(b.items[0].init.as_deref(), Some("init-1080p"));
     }
 
     #[test]
