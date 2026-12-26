@@ -356,15 +356,14 @@ function testGelEtPertesServeur() {
   assert.strictEqual(drop.bitrate, 1250000);
   assert.ok(drop.reasons.includes("gel"));
 
-  // La seule pression de fenêtre (ex. image clé en vol) n'est pas une
-  // congestion : aucune baisse sans perte réelle.
+  // Pression sans durée mesurée (ancien champ seul) : pas de congestion.
   assert.deepStrictEqual(
     A.congestionReasons({ ...stable, serverPressure: 1 }, 2500000, A.DEFAULT_CONFIG),
     [],
-    "pression serveur sans perte = pas de congestion"
+    "pression serveur sans durée = pas de congestion"
   );
-  // Le serveur jette des deltas (file en retard) : baisse ×0,5 rapide, sans
-  // toucher au plafond décodeur.
+  // Le serveur jette des deltas (file en retard) : baisse modérée ×0,75
+  // rapide, sans toucher au plafond décodeur, et plafond de débit mémorisé.
   const sdrop = { ...stable, serverDropped: 3, serverPressure: 1 };
   assert.ok(A.congestionReasons(sdrop, 2500000, A.DEFAULT_CONFIG).includes("serveur"));
   const c2 = A.createController({ severeHoldMs: 2000 });
@@ -373,8 +372,9 @@ function testGelEtPertesServeur() {
   const d2 = c2.sample(sdrop, 500);
   assert.strictEqual(d2.changed, true);
   assert.strictEqual(d2.direction, "down");
-  assert.strictEqual(d2.bitrate, 1250000);
+  assert.strictEqual(d2.bitrate, Math.floor(2500000 * 0.75));
   assert.strictEqual(c2.state().decodeCeiling, 16000000);
+  assert.strictEqual(c2.state().rateCeiling, Math.floor(2500000 * 0.75));
   // Un drop isolé (une seule mesure) reste mémorisé et ne baisse qu'une fois.
   const c3 = A.createController();
   c3.sample({ ...stable, serverDropped: 2 }, 0);
@@ -428,50 +428,105 @@ testPicIsoleMemoriseUneSeuleBaisse();
 testGelEtPertesServeur();
 testDemarrageIgnoreCadence();
 
-function testPressionTelemetryIgnoree() {
-  // La pression de file serveur (trames en attente derrière la fenêtre
-  // d'acquittement, gigue tunnel/JS) reste une télémétrie : elle ne baisse
-  // plus le débit et ne gèle plus la montée (constat 26/12 : le cran fixe
-  // Très haute 16 Mbit/s tient très bien pendant que l'ancienne baisse de
-  // pression faisait tomber Auto en Haute/Moyenne).
-  const c = A.createController();
-  const sat = {
-    ...stable,
-    throughputBps: 300000,
-    serverPressure: 1,
-    serverPressureMs: 400,
-    startup: true,
-  };
-  const boot = feedMany(c, sat, 0, 3000, 500);
-  assert.deepStrictEqual(boot.filter((x) => x.direction === "down"), []);
-  assert.ok(c.state().bitrate > 2500000, "la montée n'est plus gelée par la pression");
-  const after = feedMany(c, { ...stable, serverPressure: 1, serverPressureMs: 500 }, 4000, 30000, 500);
-  assert.ok(
-    after.every((x) => x.direction !== "down"),
-    "pression seule ne baisse jamais le débit"
+function testPressionEtSaccadesTelemetrieIgnoree() {
+  // Pression de file et trous de présentation restent des télémétries : test
+  // réel sur tunnel 18h — hoquets ~100 ms à 8 Mbit/s (16 Ko/trame) alors que
+  // le client direct local était fluide (<25 ms max) = gigue du tunnel, pas
+  // la bande passante. Baisser le débit n'apportait rien et bloquait Auto en
+  // Haute/Moyenne ; seule la vraie perte serveur (`serverDropped`) baisse.
+  const pressure = { ...stable, serverPressure: 1, serverPressureMs: 400 };
+  assert.deepStrictEqual(
+    A.congestionReasons(pressure, 16000000, A.DEFAULT_CONFIG),
+    [],
+    "pression serveur ignorée"
   );
-  assert.strictEqual(c.state().bitrate, 16000000, "Auto atteint 16 Mbit/s malgré la pression");
+  assert.deepStrictEqual(
+    A.congestionReasons(
+      { ...stable, stutterMaxMs: 180, stutterAgeMs: 170, stutterCount: 2 },
+      16000000,
+      A.DEFAULT_CONFIG
+    ),
+    [],
+    "trous de présentation ignorés"
+  );
+  const c = A.createController();
+  const sat = { ...pressure, throughputBps: 12000000 };
+  const boot = feedMany(c, sat, 0, 30000, 500);
+  assert.deepStrictEqual(boot.filter((x) => x.direction === "down"), []);
+  assert.strictEqual(c.state().bitrate, 16000000, "Auto atteint 16 Mbit/s");
   assert.strictEqual(c.state().effective, "veryhigh");
   assert.ok(!c.state().lastReasons.includes("pression"));
+  assert.ok(!c.state().lastReasons.includes("saccades"));
 }
 
-function testPertesServeurReellesBaissentPuisRemontent() {
-  // Seules de vraies pertes serveur (trames jetées par la purge de file)
-  // déclenchent la baisse sévère ×0,5, suivie d'une remontée après prudence.
+function testSyncBitrateRecaleSansCascade() {
+  // Changement de réglage serveur (ex. mangohud) : la page reçoit un
+  // message quality avec le débit serveur et doit recaler son contrôleur
+  // au lieu de rester figée sur 16 Mbit/s pendant que l'encodeur est à 2,5.
+  const c = A.createController();
+  feedMany(c, stable, 0, 30000, 500);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  c.syncBitrate(2500000);
+  assert.strictEqual(c.state().bitrate, 2500000);
+  assert.strictEqual(c.state().effective, "medium");
+  // La remontée Auto repart normalement derrière.
+  const up = feedMany(c, stable, 30250, 50000, 500);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  assert.ok(up.some((x) => x.direction === "up"));
+  // Valeurs hors bornes/ineptes ignorées.
+  c.syncBitrate(NaN);
+  c.syncBitrate(0);
+  assert.strictEqual(c.state().bitrate, 16000000);
+  c.syncBitrate(999000000);
+  assert.strictEqual(c.state().bitrate, 16000000);
+}
+
+function testPertesServeurReellesPlafonnentEtResondentLentement() {
+  // Vraie perte serveur (trames jetées par la purge de file) : baisse
+  // modérée ×0,75 vers le débit livré, plafond mémorisé ; la remontée ne
+  // repart qu'au re-sondage lent (+5 %/min), pas 6 s après (sinon boucle
+  // saturation → baisse → saturation à chaque scène en mouvement).
   const c = A.createController();
   c.sample(stable, 0);
   assert.strictEqual(c.sample({ ...stable, serverDropped: 2 }, 1000).changed, false);
   const drop = c.sample({ ...stable, serverDropped: 2 }, 1500);
   assert.strictEqual(drop.changed, true);
   assert.strictEqual(drop.direction, "down");
-  assert.strictEqual(drop.bitrate, 1250000);
+  assert.strictEqual(drop.bitrate, Math.floor(2500000 * 0.75));
   assert.ok(drop.reasons.includes("serveur"));
-  // Après prudence (6 s) et stabilité, la montée repart vers le plafond.
-  const ups = feedMany(c, stable, 2000, 30000, 500).filter((x) => x.direction === "up");
-  assert.ok(ups.length > 0, "remontée après pertes serveur");
-  assert.strictEqual(c.state().bitrate, 16000000);
+  assert.strictEqual(c.state().rateCeiling, drop.bitrate);
+  // Après prudence (6 s) et stabilité : aucune remontée avant le re-sondage.
+  const ups = feedMany(c, stable, 2000, 60000, 500).filter((x) => x.direction === "up");
+  assert.deepStrictEqual(ups, [], "plafond tenu pendant 60 s");
+  assert.strictEqual(c.state().bitrate, drop.bitrate);
+  // Re-sondage : le plafond monte de 5 %, puis le débit suit.
+  const relaxed = feedMany(c, stable, 61000, 64000, 500).filter((x) => x.direction === "up");
+  assert.ok(relaxed.length > 0, "re-sondage +5 % après 60 s");
+  assert.ok(c.state().rateCeiling > drop.bitrate);
+  assert.ok(c.state().bitrate <= c.state().rateCeiling);
+
+  // À 16 Mbit/s sur tunnel livrant ~13 Mbit/s : la baisse vise le débit
+  // livré ×0,9 et le plafond s'y tient (pas de 16→8→16 en boucle).
+  const c2 = A.createController();
+  feedMany(c2, { ...stable, throughputBps: 13000000 }, 0, 12000, 500);
+  assert.strictEqual(c2.state().bitrate, 16000000);
+  const sd = { ...stable, serverDropped: 2, throughputBps: 13000000 };
+  c2.sample(sd, 13000);
+  const d2 = c2.sample(sd, 13500);
+  assert.strictEqual(d2.changed, true);
+  assert.strictEqual(d2.bitrate, Math.floor(13000000 * 0.9));
+  assert.strictEqual(c2.state().rateCeiling, d2.bitrate);
+  const ups2 = feedMany(
+    c2,
+    { ...stable, throughputBps: 13000000 },
+    14000,
+    60000,
+    500
+  ).filter((x) => x.direction === "up");
+  assert.deepStrictEqual(ups2, [], "aucune remontée vers 16 Mbit/s avant re-sondage");
 }
 
-testPressionTelemetryIgnoree();
-testPertesServeurReellesBaissentPuisRemontent();
+testPressionEtSaccadesTelemetrieIgnoree();
+testSyncBitrateRecaleSansCascade();
+testPertesServeurReellesPlafonnentEtResondentLentement();
 console.log("adaptive_controller_test: OK");

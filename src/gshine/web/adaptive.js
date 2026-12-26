@@ -60,6 +60,16 @@
     severeStallMs: 800,
     severePersistMs: 400,
     severeDecreaseFactor: 0.5,
+    // Vraie perte serveur (file vidéo en retard purgée) : baisse plus douce
+    // que les pics sévères et plafond mémorisé sous le débit qui a saturé.
+    // Sans ce plafond, Auto refaisait 16 → 8 → 16 en boucle à chaque scène
+    // en mouvement (chaque baisse force un IDR et chaque remontée resature le
+    // tunnel) : ~12 Mbit/s tient avec de la marge pour les images clés. Le
+    // plafond est re-sondé très lentement (+5 %/min) pour suivre le réseau.
+    serverDropFactor: 0.75,
+    serverDropTargetFactor: 0.9,
+    serverCeilingRelaxMs: 60000,
+    serverCeilingRelaxStep: 0.03,
     severeSpikeWindowMs: 3000,
     severeHoldMs: 6000,
     // Gel de réception vidéo (aucune trame reçue) : signe de congestion.
@@ -132,6 +142,15 @@
     // évite de baisser la qualité à chaque keyframe.
     const sdrop = Number(m.serverDropped);
     if (Number.isFinite(sdrop) && sdrop > 0) reasons.push("serveur");
+    // La pression de file (`serverPressure`/`serverPressureMs`) et les trous
+    // de présentation avec âge (`stutterCount/stutterMaxMs/stutterAgeMs`)
+    // restent des télémétries (journal STUTTER) : test réel 18h sur tunnel
+    // Cloudflare — même à 8 Mbit/s sur flux à 16 Ko/trame, les hoquets de
+    // ~100 ms (âge ≈ trou) persistaient alors qu'un client direct local sur
+    // le même flux n'avait aucun trou >60 ms : c'est la gigue du tunnel, pas
+    // la bande passante ; baisser le débit n'apportait rien et bloquait Auto
+    // en Haute/Moyenne (retour utilisateur). Seules les vraies pertes
+    // serveur (`serverDropped`, purge de file) pilotent encore la baisse.
     // `availableIncomingBitrate` n'est pas utilisé : selon le navigateur il
     // reflète le débit réellement reçu (qui chute sur une scène calme/statique
     // ou pendant un chargement) plutôt que la capacité du lien. Le prendre pour
@@ -184,6 +203,8 @@
       lastDirection: null,
       changes: [],
       decodeCeiling: cfg.maxBitrate,
+      rateCeiling: cfg.maxBitrate,
+      rateCeilingRelaxAt: 0,
       lastDecodeDropAt: null,
       severeSince: null,
       lastSevereSpikeAt: null,
@@ -206,6 +227,8 @@
         floorBitrate: cfg.floorBitrate,
         maxBitrate: cfg.maxBitrate,
         decodeCeiling: state.decodeCeiling,
+        rateCeiling: state.rateCeiling,
+        rateCeilingRelaxAt: state.rateCeilingRelaxAt,
         lastDecodeDropAt: state.lastDecodeDropAt,
         severeSince: state.severeSince,
         lastSevereSpikeAt: state.lastSevereSpikeAt,
@@ -313,13 +336,16 @@
         // pour le réseau (on veut repasser au plus vite sur une échelle que
         // l'appareil décode à la cadence), sans toucher aux seuils réseau.
         const decodeCongested = reasons.indexOf("decodeur") >= 0;
+        const serverDrop = reasons.indexOf("serveur") >= 0;
         const severe = severeNow;
         const persistMs = severe
           ? cfg.severePersistMs
           : decodeCongested
           ? cfg.decodeCongestionPersistMs
           : cfg.congestionPersistMs;
-        const decreaseFactor = severe
+        const decreaseFactor = serverDrop
+          ? cfg.serverDropFactor
+          : severe
           ? cfg.severeDecreaseFactor
           : decodeCongested
           ? cfg.decodeDecreaseFactor
@@ -356,6 +382,21 @@
             cfg.floorBitrate,
             Math.min(ceilingCap, Math.floor(state.bitrate * decreaseFactor))
           );
+          if (serverDrop) {
+            // Converger vers le débit réellement livré (marge pour les images
+            // clés) quand il est connu, puis mémoriser ce plafond : la baisse
+            // suivante n'aura lieu qu'après un re-sondage lent (+3 %/min).
+            const delivered = Number(m.throughputBps);
+            if (Number.isFinite(delivered) && delivered > 0) {
+              const target = Math.max(
+                cfg.floorBitrate,
+                Math.floor(delivered * cfg.serverDropTargetFactor)
+              );
+              next = Math.min(next, target);
+            }
+            state.rateCeiling = Math.min(state.rateCeiling, next);
+            state.rateCeilingRelaxAt = now + cfg.serverCeilingRelaxMs;
+          }
           if (next !== state.bitrate) {
             state.bitrate = next;
             state.effective = autoQualityForBitrate(next);
@@ -400,10 +441,24 @@
       state.congestionSince = null;
       state.severeSince = null;
       if (state.goodSince == null) state.goodSince = now;
+      if (
+        state.rateCeiling < cfg.maxBitrate &&
+        now >= state.rateCeilingRelaxAt
+      ) {
+        state.rateCeiling = Math.min(
+          cfg.maxBitrate,
+          Math.ceil(state.rateCeiling * (1 + cfg.serverCeilingRelaxStep))
+        );
+        state.rateCeilingRelaxAt = now + cfg.serverCeilingRelaxMs;
+      }
       const stable =
         state.goodSince != null && now - state.goodSince >= cfg.stableRecoverMs;
       const canChange = now - state.lastChangeAt >= cfg.minChangeIntervalMs;
-      const recoveryCap = Math.min(cfg.maxBitrate, state.decodeCeiling);
+      const recoveryCap = Math.min(
+        cfg.maxBitrate,
+        state.decodeCeiling,
+        state.rateCeiling
+      );
       if (
         stable &&
         canChange &&
@@ -458,6 +513,27 @@
       };
     }
 
+    // Recale le débit sur l'état décidé par le serveur (message `quality` :
+    // changement de mode/réglages, autre baisse) pour que la page ne reste
+    // pas bloquée sur une cible que l'encodeur n'a plus (constat 26/12 :
+    // mangohud décoché → serveur à 2,5 Mbit/s, page figée sur Très haute).
+    function syncBitrate(raw) {
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value <= 0) return snapshot();
+      const bitrate = Math.min(
+        cfg.maxBitrate,
+        Math.max(cfg.floorBitrate, Math.round(value))
+      );
+      if (bitrate !== state.bitrate) {
+        state.bitrate = bitrate;
+        state.effective = autoQualityForBitrate(bitrate);
+        state.lastChangeAt = -Infinity;
+        state.congestionSince = null;
+        state.goodSince = null;
+      }
+      return snapshot();
+    }
+
     function reset() {
       state.bitrate = cfg.startBitrate;
       state.effective = autoQualityForBitrate(cfg.startBitrate);
@@ -472,6 +548,8 @@
       state.lastDirection = null;
       state.changes = [];
       state.decodeCeiling = cfg.maxBitrate;
+      state.rateCeiling = cfg.maxBitrate;
+      state.rateCeilingRelaxAt = 0;
       state.lastDecodeDropAt = null;
       state.severeSince = null;
       state.lastSevereSpikeAt = null;
@@ -480,7 +558,7 @@
       return snapshot();
     }
 
-    return { sample, reset, state: snapshot, config: Object.assign({}, cfg) };
+    return { sample, reset, syncBitrate, state: snapshot, config: Object.assign({}, cfg) };
   }
 
   return {

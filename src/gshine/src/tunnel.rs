@@ -53,11 +53,10 @@ fn tunnel_script() -> String {
             }
         }
     }
-    // Installation Gablue : script posé dans /usr/share/gshine/tunnel.sh.
-    let installed = Path::new("/usr/share/gshine/tunnel.sh");
-    if installed.is_file() {
-        return installed.to_string_lossy().to_string();
-    }
+    // Développement depuis le dépôt : courant puis manifeste AVANT
+    // l'installation /usr/share/gshine/tunnel.sh, sinon une modification
+    // locale de tunnel.sh (ex. --protocol http2) était ignorée au profit de
+    // la copie de l'image (même piège que find_web_dir()).
     if let Ok(cwd) = std::env::current_dir() {
         let p = cwd.join("tunnel.sh");
         if p.is_file() {
@@ -67,6 +66,11 @@ fn tunnel_script() -> String {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tunnel.sh");
     if manifest.is_file() {
         return manifest.to_string_lossy().to_string();
+    }
+    // Installation Gablue : script posé dans /usr/share/gshine/tunnel.sh.
+    let installed = Path::new("/usr/share/gshine/tunnel.sh");
+    if installed.is_file() {
+        return installed.to_string_lossy().to_string();
     }
     "tunnel.sh".to_string()
 }

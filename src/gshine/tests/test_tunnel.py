@@ -118,6 +118,8 @@ class TestTunnel(unittest.TestCase):
             self.assertIn("tunnel", args)
             self.assertIn("--url", args)
             self.assertIn("http://127.0.0.1:8123", args)
+            self.assertIn("--protocol", args)
+            self.assertIn("http2", args)
 
     def test_named_tunnel_sans_jeton_dans_argv(self) -> None:
         with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:

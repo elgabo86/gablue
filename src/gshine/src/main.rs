@@ -225,6 +225,14 @@ fn find_web_dir() -> PathBuf {
             }
         }
     }
+    // Dépôt source : le web local (compile-time CARGO_MANIFEST_DIR) doit
+    // primer sur l'installation /usr/share/gshine/web, sinon un binaire de
+    // développement lancé depuis le dépôt sert l'ancienne copie de l'image
+    // (contrôleurs adaptatifs et client désynchronisés de src/).
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    if manifest.is_dir() {
+        return manifest;
+    }
     // Installation Gablue : assets web posés hors de /usr/bin par le paquet.
     let installed = PathBuf::from("/usr/share/gshine/web");
     if installed.is_dir() {
@@ -235,10 +243,6 @@ fn find_web_dir() -> PathBuf {
         if p.is_dir() {
             return p;
         }
-    }
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
-    if manifest.is_dir() {
-        return manifest;
     }
     PathBuf::from("web")
 }

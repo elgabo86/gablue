@@ -83,7 +83,15 @@ if [[ -n "$name" ]]; then
   exec "$bin" tunnel --no-autoupdate run "$name"
 fi
 
+# --protocol http2 : le transport QUIC par défaut (auto) subissait des rafales
+# de ~100–200 ms toutes les 5–10 s à 16 Mbit/s sur le quick tunnel (STUTTER
+# client `age ≈ trou` alors que le serveur écrivait régulièrement) ; le même
+# flux sonde Playwright à 16 Mbit/s en http2 ne dépasse pas ~26 ms (RTT 20 ms
+# contre ~30 ms en QUIC, 0 trou >60 ms sur 16 s). TCP 7844 passe partout où
+# le tunnel fonctionne déjà ; cloudflared préconise http2 quand UDP/QUIC est
+# dégradé.
+tunnel_proto="${GSHINE_TUNNEL_PROTOCOL:-http2}"
 if [[ "$proto" == "https" ]]; then
-  exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --no-tls-verify --url "https://127.0.0.1:${port}"
+  exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --protocol "$tunnel_proto" --no-tls-verify --url "https://127.0.0.1:${port}"
 fi
-exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --url "http://127.0.0.1:${port}"
+exec "$bin" tunnel --no-autoupdate --metrics 127.0.0.1:0 --protocol "$tunnel_proto" --url "http://127.0.0.1:${port}"

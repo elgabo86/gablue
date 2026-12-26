@@ -110,14 +110,15 @@ fn video_inflight_window(bitrate: u32, rtt_ms: Option<u64>) -> u64 {
     by_time.clamp(VIDEO_INFLIGHT_MIN_BYTES, VIDEO_INFLIGHT_MAX_BYTES)
 }
 
-/// Une image clé est envoyée sans attendre la fenêtre (sinon elle resterait
-/// bloquée derrière les acquittements et déclencherait une purge) ; les deltas
-/// suivants attendent que la fenêtre de base se libère, pour ne pas laisser
-/// en vol un gros bursts qui ajoute de la gigue. Ne pas élargir la fenêtre en
-/// permanence de la taille de la clé (essayé : ~5 s de fenêtre plus large,
-/// plus de données en vol et micro-saccades).
-fn video_can_send(ack_seen: bool, inflight: u64, window: u64, front_is_key: bool) -> bool {
-    !ack_seen || inflight < window || front_is_key
+/// Une image clé respecte la même fenêtre que les deltas : l'envoyer sans
+/// attendre alors que la fenêtre est déjà pleine empilait clé (100–265 Ko) et
+/// deltas en vol (jusqu'à 649 Ko, ~325 ms à 16 Mbit/s sur tunnel) et créait
+/// un trou client de 170–215 ms à chaque clé en mouvement. Elle attend que la
+/// fenêtre se libère (acquittements `ws_ack` continus, quelques ms), puis
+/// dépasse la fenêtre de sa seule taille ; les deltas suivants attendent
+/// qu'elle soit acquittée.
+fn video_can_send(ack_seen: bool, inflight: u64, window: u64) -> bool {
+    !ack_seen || inflight < window
 }
 
 struct VideoItem {
@@ -135,10 +136,6 @@ struct VideoBacklog {
     items: VecDeque<VideoItem>,
     pending_init: Option<String>,
     dropping: bool,
-    /// Abandons silencieux pendant un resync de baisse de débit : ce ne sont
-    /// pas des pertes de congestion à signaler à l'adaptatif (sinon la baisse
-    /// de débit déclenchait une baisse sévère « serveur » en cascade).
-    resync_silent: bool,
     dropped_frames: u64,
     key_requests: u64,
 }
@@ -149,7 +146,6 @@ impl VideoBacklog {
             items: VecDeque::new(),
             pending_init: None,
             dropping: false,
-            resync_silent: false,
             dropped_frames: 0,
             key_requests: 0,
         }
@@ -157,25 +153,6 @@ impl VideoBacklog {
 
     fn push_init(&mut self, text: String) {
         self.pending_init = Some(text);
-    }
-
-    /// Baisse de débit décidée sous pression : l'encodeur va émettre une image
-    /// clé IDR (le changement de propriété `bitrate` de vah264enc en force
-    /// une). Les deltas déjà en file sont ceux de l'ancien débit, en retard :
-    /// les abandonner (sans compter de perte signalée à la page, déjà en
-    /// train de baisser la qualité) évite de les livrer avant l'IDR et de
-    /// cumuler leur retard avec le temps de transfert de la clé. L'init en
-    /// attente est conservée ; `push_frame(key)` reprend la file à l'IDR.
-    fn resync_for_bitrate_drop(&mut self) -> usize {
-        let dropped = self.items.len();
-        if let Some(init) = self.items.iter().find_map(|it| it.init.clone()) {
-            self.pending_init = Some(init);
-        }
-        self.items.clear();
-        self.dropping = true;
-        self.resync_silent = true;
-        self.key_requests += 1;
-        dropped
     }
 
     fn push_frame(&mut self, packet: Vec<u8>, key: bool, ctl: &VideoCtl) -> bool {
@@ -190,7 +167,6 @@ impl VideoBacklog {
             }
             self.items.clear();
             self.dropping = false;
-            self.resync_silent = false;
             self.items.push_back(VideoItem {
                 init: self.pending_init.take(),
                 packet,
@@ -200,9 +176,7 @@ impl VideoBacklog {
             return true;
         }
         if self.dropping {
-            if !self.resync_silent {
-                self.dropped_frames += 1;
-            }
+            self.dropped_frames += 1;
             return false;
         }
         let too_old = self
@@ -219,7 +193,6 @@ impl VideoBacklog {
             }
             self.items.clear();
             self.dropping = true;
-            self.resync_silent = false;
             self.dropped_frames += skipped;
             self.key_requests += 1;
             ctl.force_key.store(true, Ordering::SeqCst);
@@ -262,9 +235,9 @@ impl SessionQuality {
             DEFAULT_QUALITY
         };
         let mut q = SessionQuality {
-            mode: m.to_string(),
+            mode: String::new(),
             effective: "medium".to_string(),
-            bitrate: quality_bitrate("medium"),
+            bitrate: 0,
             scale: quality_scale("medium"),
             stream_cap: None,
             stream_fps: None,
@@ -279,9 +252,16 @@ impl SessionQuality {
         } else {
             DEFAULT_QUALITY
         };
+        let was_auto = self.mode == "auto";
         self.mode = m.to_string();
         if m == "auto" {
-            self.bitrate = AUTO_START_BITRATE;
+            // Un changement de réglage sans rapport (mangohud, fps, taille…)
+            // rappelle configure("auto") : ne pas réinitialiser le débit Auto
+            // au plancher, sinon l'encodeur tombe à 2,5 Mbit/s alors que la
+            // page affiche encore « Auto Très haute » (constat 26/12 17:54).
+            if !was_auto || self.bitrate == 0 {
+                self.bitrate = AUTO_START_BITRATE;
+            }
         } else {
             self.bitrate = quality_bitrate(m);
         }
@@ -1287,12 +1267,11 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
             );
             let inflight = ctl_writer.inflight_video_bytes();
             let ack_seen = ctl_writer.ack_seen.load(Ordering::SeqCst);
-            let (drop_total, queued, front_is_key, oldest_age_ms) = {
+            let (drop_total, queued, oldest_age_ms) = {
                 let b = video_writer.lock().unwrap();
                 (
                     b.dropped_frames,
                     b.items.len(),
-                    b.items.front().map(|it| it.key).unwrap_or(false),
                     b.items
                         .front()
                         .map(|it| it.created.elapsed().as_millis() as u64)
@@ -1338,7 +1317,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
                     drops_sent = drop_total;
                 }
             }
-            let can_send_video = video_can_send(ack_seen, inflight, window, front_is_key);
+            let can_send_video = video_can_send(ack_seen, inflight, window);
             if can_send_video {
                 let next_video = video_writer.lock().unwrap().items.pop_front();
                 if let Some(item) = next_video {
@@ -1797,17 +1776,16 @@ fn run_encoder_for_source(
             if send_encoder_command(&mut child, &cmd) {
                 cur_bitrate = bitrate;
                 last_bitrate_cmd = Some(Instant::now());
+                // Ne pas purger la file avant l'IDR : le changement de débit
+                // fait émettre à vah264enc une image clé au plus vite, qui
+                // remplacera d'elle-même les deltas encore en file
+                // (`push_frame(key)` vide la file) ; vider avant créait un
+                // trou de 5 trames (~80 ms) qui s'ajoutait au transfert de la
+                // clé (214 ms mesurés au 17:04:03 le 26/12).
                 if decreasing {
-                    let dropped = video
-                        .lock()
-                        .map(|mut b| b.resync_for_bitrate_drop())
-                        .unwrap_or(0);
                     log(
                         "QUALITE",
-                        &format!(
-                            "encodeur débit={} kbit/s (baisse, {} trame(s) en file abandonnée(s) pour IDR)",
-                            kbps, dropped
-                        ),
+                        &format!("encodeur débit={} kbit/s (baisse)", kbps),
                     );
                 } else {
                     log("QUALITE", &format!("encodeur débit={} kbit/s", kbps));
@@ -1846,13 +1824,14 @@ fn send_encoder_command(child: &mut Option<std::process::Child>, cmd: &str) -> b
 
 /// Espacement et seuil des changements de débit à chaud : chaque commande
 /// `bitrate` à vah264enc fait émettre une grosse trame transitoire (~6–8
-/// trames de débit, mesuré 39–42 Ko au lieu de 5–8 Ko à 640×360) ; sur tunnel
-/// cette rafale ajoute ~0,2 s de file et se voit comme un micro-ralentissement.
-/// Les baisses (sécurité/congestion) restent immédiates ; les hausses < 5 %
-/// (re-sondage +3 %) sont ignorées tant qu'elles ne cumulent pas 5 %, et les
-/// hausses sont espacées d'au moins 2 s.
-const BITRATE_UP_MIN_RATIO: f64 = 0.05;
-const BITRATE_UP_MIN_INTERVAL: Duration = Duration::from_secs(2);
+/// trames de débit, mesuré 39–42 Ko au lieu de 5–8 Ko à 640×360, et un IDR
+/// client à 1080p) ; sur tunnel cette rafale ajoute ~0,2 s de file et se voit
+/// comme un micro-ralentissement. Les baisses (sécurité/congestion) restent
+/// immédiates ; les hausses < 10 % sont ignorées tant qu'elles ne cumulent
+/// pas 10 %, et les hausses sont espacées d'au moins 3 s (montée Auto en
+/// ~4 IDR au lieu de ~10, moins de rafales en mouvement).
+const BITRATE_UP_MIN_RATIO: f64 = 0.10;
+const BITRATE_UP_MIN_INTERVAL: Duration = Duration::from_secs(3);
 
 fn bitrate_command_due(current: u32, next: u32, since_last_cmd: Option<Duration>) -> bool {
     if next == current {
@@ -1889,6 +1868,14 @@ fn encoder_reader(
     let mut pending: Vec<u8> = Vec::new();
     let mut buf = [0u8; 16384];
     let mut init_key: Option<(String, u32, u32)> = None;
+    // Télémétrie de taille des trames (pic de trame P = saccade sur lien
+    // tunnel sans tampon de gigue) : résumé toutes les 5 s + trame non clé
+    // volumineuse loguée (au plus 1/s) pour corréler avec STUTTER.
+    let mut stat_since = Instant::now();
+    let mut stat_frames = 0u32;
+    let mut stat_bytes = 0u64;
+    let mut stat_max = 0usize;
+    let mut last_big_log = Instant::now() - Duration::from_secs(2);
     loop {
         if ctl.closed.load(Ordering::SeqCst) {
             break;
@@ -1948,6 +1935,33 @@ fn encoder_reader(
                 };
             if au.key {
                 log("VIDEO", &format!("image clé seq={} {} octets", seq, payload.len()));
+            } else if payload.len() >= 48 * 1024
+                && last_big_log.elapsed() >= Duration::from_secs(1)
+            {
+                last_big_log = Instant::now();
+                log(
+                    "VIDEO",
+                    &format!("trame non clé volumineuse seq={} {} octets", seq, payload.len()),
+                );
+            }
+            stat_frames += 1;
+            stat_bytes += payload.len() as u64;
+            stat_max = stat_max.max(payload.len());
+            if stat_since.elapsed() >= Duration::from_secs(5) {
+                log(
+                    "VIDEO",
+                    &format!(
+                        "tailles 5s : {} trames, moy {} octets, max {} octets ({} kbit/s)",
+                        stat_frames,
+                        stat_bytes / stat_frames.max(1) as u64,
+                        stat_max,
+                        stat_bytes * 8 / stat_since.elapsed().as_millis().max(1) as u64
+                    ),
+                );
+                stat_since = Instant::now();
+                stat_frames = 0;
+                stat_bytes = 0;
+                stat_max = 0;
             }
             let packet = ws_packet(1, seq, now_ms(), flags, &payload);
             let accepted = video.lock().unwrap().push_frame(packet, au.key, &ctl);
@@ -2107,12 +2121,18 @@ async fn handle_ws_text(
             log(
                 "STUTTER",
                 &format!(
-                    "trou client {} ms (file={}, pression={}, pression_ms={}, débit={}, resyncs={})",
+                    "trou client {} ms (transport={} ms, age={} ms, file={}, event_lag={} ms, loop_lag={} ms, rtt={} ms, pression={}, pression_ms={}, débit={}, livré={} kbit/s, resyncs={})",
                     num("gap"),
+                    num("transport_ms"),
+                    num("age_ms"),
                     num("queue"),
+                    num("event_lag_ms"),
+                    num("loop_lag_ms"),
+                    num("rtt_ms"),
                     num("pressure"),
                     num("pressure_ms"),
                     num("bitrate"),
+                    num("throughput_bps") / 1000,
                     num("resyncs")
                 ),
             );
@@ -2773,6 +2793,15 @@ mod tests {
         assert_eq!(ack["effective"], "low");
         assert_eq!(ack["bitrate"], AUTO_FLOOR_BITRATE);
         assert_eq!(ack["scale"], 0.5);
+        // configure("auto") répété (réglage sans rapport : mangohud, fps…)
+        // conserve le débit Auto courant au lieu de retomber à 2,5 Mbit/s.
+        sess.configure("auto");
+        assert_eq!(sess.bitrate, AUTO_FLOOR_BITRATE);
+        sess.configure("high");
+        assert_eq!(sess.bitrate, quality_bitrate("high"));
+        sess.configure("auto");
+        assert_eq!(sess.bitrate, AUTO_START_BITRATE);
+        assert_eq!(SessionQuality::from_mode("auto").bitrate, AUTO_START_BITRATE);
         let vh = SessionQuality::from_mode("veryhigh");
         assert_eq!(vh.bitrate, quality_bitrate("veryhigh"));
         assert_eq!(vh.scale, 1.0);
@@ -2910,13 +2939,12 @@ mod tests {
         // Un RTT élevé (tunnel/4G) laisse une fenêtre suffisante, bornée.
         assert_eq!(video_inflight_window(10_000_000, Some(60)), 175_000);
         assert_eq!(video_inflight_window(10_000_000, Some(400)), VIDEO_INFLIGHT_MAX_BYTES);
-        // Une image clé passe même fenêtre pleine, mais les deltas attendent
-        // la fenêtre de base (pas de fenêtre élargie en permanence).
-        assert!(video_can_send(true, 137_500, 137_500, true));
-        assert!(video_can_send(true, 300_000, 137_500, true));
-        assert!(!video_can_send(true, 137_500, 137_500, false));
-        assert!(video_can_send(true, 137_499, 137_500, false));
-        assert!(video_can_send(false, 999_999, 137_500, false));
+        // Image clé comme delta : la fenêtre pleine bloque un nouvel envoi
+        // (pas d'empilement clé + deltas en vol), un octet libéré suffit.
+        assert!(!video_can_send(true, 137_500, 137_500));
+        assert!(!video_can_send(true, 300_000, 137_500));
+        assert!(video_can_send(true, 137_499, 137_500));
+        assert!(video_can_send(false, 999_999, 137_500));
         let q = SessionQuality::from_mode("medium");
         let ctl = VideoCtl::new(&q);
         assert!(!ctl.ack_seen.load(Ordering::SeqCst));
@@ -3008,7 +3036,7 @@ mod tests {
     }
 
     #[test]
-    fn baisse_debit_purge_les_deltas_en_file_sans_perte_signalee() {
+    fn cle_remplace_les_deltas_en_file_sans_compter_de_perte() {
         let q = SessionQuality::from_mode("auto");
         let ctl = VideoCtl::new(&q);
         let mut b = VideoBacklog::new();
@@ -3016,21 +3044,17 @@ mod tests {
         b.push_init("init-1080p".to_string());
         assert!(b.push_frame(p.clone(), false, &ctl));
         assert!(b.push_frame(p.clone(), false, &ctl));
-        let dropped = b.resync_for_bitrate_drop();
-        assert_eq!(dropped, 2);
-        assert!(b.items.is_empty());
-        assert!(b.dropping);
-        assert_eq!(b.dropped_frames, 0, "pas de perte signalée à l'adaptatif");
-        assert_eq!(b.pending_init.as_deref(), Some("init-1080p"));
-        assert!(!b.push_frame(p, false, &ctl), "delta encore abandonné");
         assert!(b.push_frame(
             ws_packet(1, 2, 0.0, crate::media::WS_FLAG_KEY, &[0u8; 4]),
             true,
             &ctl
         ));
-        assert!(!b.dropping);
         assert_eq!(b.items.len(), 1);
         assert_eq!(b.items[0].init.as_deref(), Some("init-1080p"));
+        assert_eq!(
+            b.dropped_frames, 0,
+            "l'IDR d'une baisse de débit remplace les deltas sans perte signalée"
+        );
     }
 
     #[test]
@@ -3038,14 +3062,15 @@ mod tests {
         use std::time::Duration;
         // Baisse immédiate même juste après une commande.
         assert!(bitrate_command_due(16_000_000, 6_800_000, Some(Duration::from_millis(10))));
-        // Hausse significative autorisée seulement si >= 2 s depuis la dernière.
-        assert!(!bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(1))));
-        assert!(bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(2))));
+        // Hausse significative autorisée seulement si >= 3 s depuis la dernière
+        // (chaque commande bitrate force un IDR transitoire chez vah264enc).
+        assert!(!bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(2))));
+        assert!(bitrate_command_due(2_500_000, 5_000_000, Some(Duration::from_secs(3))));
         assert!(bitrate_command_due(2_500_000, 5_000_000, None));
-        // Micro-hausses (+3 % de re-sondage) ignorées tant qu'elles ne cumulent pas 5 %.
-        assert!(!bitrate_command_due(10_000_000, 10_300_000, Some(Duration::from_secs(999))));
-        // Cumul de deux +3 % : >= 5 % → transmis.
-        assert!(bitrate_command_due(10_000_000, 10_600_000, Some(Duration::from_secs(999))));
+        // Micro-hausses (< 10 %) ignorées tant qu'elles ne cumulent pas 10 %.
+        assert!(!bitrate_command_due(10_000_000, 10_900_000, Some(Duration::from_secs(999))));
+        // Cumul : >= 10 % → transmis.
+        assert!(bitrate_command_due(10_000_000, 11_000_000, Some(Duration::from_secs(999))));
         // Identique : rien.
         assert!(!bitrate_command_due(10_000_000, 10_000_000, None));
     }

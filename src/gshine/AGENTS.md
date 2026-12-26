@@ -133,6 +133,20 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   presse-papiers (`wl-copy`/`xclip`/`xsel`, `GSHINE_NO_CLIPBOARD=1` coupe) et
   redémarre le tunnel s'il meurt (`url` invalidée puis remise à jour). Même
   attente DoH avant annonce pour Pinggy/tunnl.gg.
+  Le quick tunnel est lancé avec **`--protocol http2`** (surchargeable
+  `GSHINE_TUNNEL_PROTOCOL`, 26/12/2026). En QUIC (`auto`), le flux 16 Mbit/s
+  subissait des rafales de 76–212 ms toutes les 5–10 s (`STUTTER` client
+  `age ≈ trou`, serveur régulier, TCP client sans perte) ; une sonde isolée
+  en http2 mesurait max 26 ms, mais en partie réelle à 16 Mbit/s http2 s'est
+  montré **pire** (28 STUTTER/90 s dont 11 à ~200 ms avec `pression=1` et
+  fenêtre de flux serveur pleine, contre 20/160 s surtout 66–88 ms en QUIC).
+  Mesure à réglage fixe **Haute 12 Mbit/s** en http2 : 4 STUTTER/60 s
+  (84–114 ms), aucun 200 ms. D'où le plafond Auto **12 Mbit/s en accès
+  distant** (`isRemoteAccess()` dans `app.js` : hôte non privé/non
+  localhost/Tailscale → `maxBitrate=12 Mbit/s`, cran Très haute, échelle 1,0) ;
+  LAN/local/Tailscale gardent 16 Mbit/s, le cran fixe Très haute reste 16.
+  `tunnel.sh` ajoute `--protocol http2` aux deux variantes quick tunnel (HTTP
+  et HTTPS local).
   `--no-tunnel` / `GSHINE_NO_TUNNEL=1` désactivent ; `--tunnel-bin` /
   `GSHINE_CLOUDFLARED_BIN` / `CLOUDFLARED_BIN` ou chemins usuels surchargent
   le binaire. Le lien public est vérifié périodiquement (`probe_tunnel_url`
@@ -1249,9 +1263,14 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   gardant `rtt`, `pertes`, `serveur` et `decodeur`. Au lancement, Auto passe
   donc directement de Moyenne à Haute sans chute en Basse ni remontée de
   20 s (`testDemarrageIgnoreCadence`). La pression de file serveur
-  (`serverPressure`/`pressure_ms`) reste une **télémétrie** (journal STUTTER)
-  et n'entre plus dans les décisions : elle ne baisse plus le débit et ne gèle
-  plus la montée (26/12/2026, cf. bloc dédié). `availableIncomingBitrate` est
+  (`serverPressure`/`pressure_ms`) et les trous de présentation avec âge
+  (`stutterMaxMs`/`stutterAgeMs`) restent des **télémétries** : un premier
+  essai de baisse douce dessus (26/12 18h) a été retiré après mesure (tunnel
+  avec hoquets ~100 ms même à 8 Mbit/s alors que le client direct local était
+  fluide à 16 Mbit/s — c'est la gigue du tunnel, pas le débit ; Auto restait
+  bloqué en Haute/Moyenne). Seule une vraie perte serveur
+  (`serverDropped`) baisse encore, avec baisse ×0,75, plafond
+  `rateCeiling` tenu 60 s puis re-sondé +3 %/min. `availableIncomingBitrate` est
   volontairement **ignoré** (19/12/2026) : selon le navigateur il reflète le
   débit réellement reçu et chute sur une scène calme/statique ou un
   chargement, ce qui déclenchait une cascade jusqu'à 400 kbit/s (image très
@@ -2214,6 +2233,49 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
     16→13→9). La simple `serverPressure` reste hors
     `congestionReasons` (test existant) et une pression courte sans perte ne
     baisse toujours pas.
+  - **Saccades en mouvement corrigées (26/12/2026, 17h)** : relance depuis le
+    dépôt servait en réalité le web installé de l'image
+    (`/usr/share/gshine/web`, ancien contrôleur qui baissait sur `pression` et
+    purgait la file) au lieu de `web/` du git : `find_web_dir()` essaie
+    désormais `CARGO_MANIFEST_DIR/web` **avant** `/usr/share/gshine/web` et
+    `server.py` pose `GSHINE_WEB_DIR=<dépôt>/web` s'il est absent. Serveur :
+    une image clé respecte la fenêtre en vol comme un delta
+    (`video_can_send(ack_seen, inflight, window)` : plus d'empilement clé
+    100–265 Ko + deltas jusqu'à 649 Ko → trous 170–215 ms), plus de purge
+    préalable des deltas au changement de débit (l'IDR vidait déjà la file :
+    −80 ms au 17:04:03), commandes montantes espacées à ≥ 3 s et ≥ 10 %
+    (montée Auto en ~4 IDR au lieu de ~10). Adaptatif : sur une vraie perte
+    serveur (`serverDropped`), baisse ×0,75 bornée par 0,9 × débit livré lissé
+    et plafond `rateCeiling` tenu 60 s puis re-sondé +5 %/min (fini la boucle
+    16→8→16 en mouvement sur tunnel) ; le journal STUTTER ajoute
+    `transport=<n> ms` (âge WS→décodage de la frame présentée) pour séparer
+    réseau et décodage. **Creusage 18h** : le log STUTTER descend à 60 ms et
+    porte `age=<n> ms` (envoi serveur → affichage, via sent_ms + horloge
+    calibrée) et `livré=<n> kbit/s` (débit reçu lissé) ; `VIDEO` journalise un
+    résumé `tailles 5s` (nb, moyenne, max, kbit/s) et les trames non clés
+    >= 48 Ko (au plus 1/s). Mesure pendant une partie réelle : hoquets de
+    74–166 ms sur tunnel Cloudflare à 16 puis 8 Mbit/s, avec `age ≈ trou`
+    (trame en retard dans le chemin) et parfois `age` faible sur grosse trame
+    P (gel du jeu/encodeur) ; un client direct local Playwright sur le même
+    flux 16 Mbit/s n'avait aucun trou >60 ms (max 24,8 ms, 61 fps) → la
+    gigue est celle du tunnel. Pression/saccades sont donc restées
+    **télémétrie seule** dans `adaptive.js` (retour utilisateur : Auto tombait
+    et restait en Haute/Moyenne sans améliorer la fluidité).
+    Preuves : `node tests/adaptive_controller_test.cjs`
+    (`testPressionEtSaccadesTelemetrieIgnoree`), `cargo test` (88).
+    **Mangohud → Auto bloqué à 2,5 Mbit/s (26/12 17:54)** : décocher/recocher
+    mangohud en jeu envoyait `settings` → `apply_run_quality("auto")` →
+    `SessionQuality::configure("auto")` remettait *toutes* les sessions à
+    `AUTO_START_BITRATE` (2,5 Mbit/s) alors que le contrôleur de la page
+    restait figé sur 16 Mbit/s (affichage « Auto Très haute »). Corrigé :
+    `configure("auto")` conserve le débit Auto courant si le mode était déjà
+    `auto` (seul un vrai changement de mode réinitialise) et `adaptive.js`
+    expose `syncBitrate()` ; le message serveur `quality` en auto recale le
+    contrôleur (`app.js`) pour ne plus jamais diverger de l'encodeur. Tests
+    `session_fixe_et_adaptative` (Rust) et
+    `testSyncBitrateRecaleSansCascade` (Node). Le log `STUTTER` porte aussi
+    `event_lag`, `loop_lag` et `rtt` (diagnostic thread principal vs
+    navigateur vs réseau ; miroir temporaire retiré).
   - **micro-coupure au changement de qualité auto (25/12/2026, mesurée)** :
     un `enc.set_property("bitrate", …)` sur `vah264enc` (gst_helper) fait
     émettre à l'encodeur une **image clé IDR transitoire** (NAL 9,7,8,5
@@ -2224,9 +2286,8 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
     garder les changements de débit rares (seuil de pression 100 ms, une
     seule baisse par épisode, plafond = cible) et les espacer. Côté serveur, `bitrate_command_due`
     (server.rs) laisse les **baisses immédiates** (sécurité/pression), mais
-    espace les **hausses** à ≥ 2 s (`BITRATE_UP_MIN_INTERVAL`) et ignore les
-    hausses < 5 % (`BITRATE_UP_MIN_RATIO`, donc les re-sondages +3 % ne
-    passent qu'une fois cumulés) ; côté page, `pressureCeiling == cible`
+    espace les **hausses** à ≥ 3 s (`BITRATE_UP_MIN_INTERVAL`) et ignore les
+    hausses < 10 % (`BITRATE_UP_MIN_RATIO`) ; côté page, `pressureCeiling == cible`
     évite le petit changement de remontée +6 % après chaque baisse. Le
     décrochage du cran `high/veryhigh` ne changeait pas l'échelle (1,0) ; les
     vrais changements de résolution (`scale`) restent réservés aux seuils
@@ -2310,9 +2371,14 @@ l'image :
   /usr/bin/gshine`.
 - **Assets installés** : `web/` → `/usr/share/gshine/web`, `tunnel.sh` →
   `/usr/share/gshine/tunnel.sh` (755). `find_web_dir()` essaie
-  `GSHINE_WEB_DIR`, autour de l'exécutable, puis `/usr/share/gshine/web` avant
-  le répertoire courant et `CARGO_MANIFEST_DIR` ; `tunnel_script()` cherche de
-  même `/usr/share/gshine/tunnel.sh` avant `./tunnel.sh` et le manifeste.
+  `GSHINE_WEB_DIR`, autour de l'exécutable, puis `CARGO_MANIFEST_DIR/web`
+  (dépôt de build, s'il existe : un binaire local sert toujours `web/` du
+  git), puis `/usr/share/gshine/web`, le répertoire courant et `web` ;
+  `server.py` pose `GSHINE_WEB_DIR=<dépôt>/web` par défaut. `tunnel_script()`
+  cherche d'abord à côté de l'exécutable, puis `./tunnel.sh` et le manifeste
+  du dépôt, et seulement ensuite `/usr/share/gshine/tunnel.sh` (sans ça une
+  modif locale de `tunnel.sh`, ex. `--protocol http2`, était ignorée au profit
+  de la copie installée — même piège que `find_web_dir()`, corrigé 26/12).
   En développement dans le dépôt, les chemins locaux continuent de marcher
   sans installation.
 - **Bureau** : `files/system/all/usr/share/applications/gshine.desktop`

@@ -63,6 +63,13 @@ def find_or_build() -> Path:
 
 
 def main() -> None:
+    # Lancement depuis le dépôt : servir web/ du dépôt, pas la copie installée
+    # dans /usr/share/gshine/web (sinon le client et le contrôleur adaptatif
+    # de l'image écrasent ceux du git).
+    if not os.environ.get("GSHINE_WEB_DIR"):
+        web = ROOT / "web"
+        if web.is_dir():
+            os.environ["GSHINE_WEB_DIR"] = str(web)
     binary = find_or_build()
     os.execv(str(binary), [str(binary), *sys.argv[1:]])
 

@@ -191,6 +191,9 @@
   let wsLatencySamples = [];
   let wsLastLatencyMs = null;
   let wsFrameDecodeAt = new Map();
+  // Instant de réception WS par séquence d'image vidéo : distingue un trou
+  // réseau/transport d'un ralentissement de décodage dans le journal STUTTER.
+  let wsVideoArrivedAt = new Map();
   let wsPresentWaitSamples = [];
   let wsPingPending = false;
   // Pings en vol (t0 client, instant d'envoi) : l'âge du plus ancien non
@@ -213,6 +216,32 @@
   let wsServerPressureMs = 0;
   let wsLastPresentAt = 0;
   let wsStutterReportAt = 0;
+  // Trous de présentation récents (>= 80 ms) avec l'âge de la trame au
+  // moment de l'affichage (`age` = envoi serveur → affichage) : le contrôleur
+  // Auto ne réagit que si la trame était réellement en retard dans le chemin
+  // (réseau/tunnel ou décodage), pas si le jeu lui-même a cessé de produire
+  // des images (chargement, transition).
+  const WS_STUTTER_LOG_MS = 60;
+  const WS_STUTTER_EVENT_MS = 80;
+  const WS_STUTTER_EVENT_AGE_MS = 60;
+  const WS_STUTTER_EVENT_WINDOW_MS = 4000;
+  const WS_PRESSURE_RECENT_MS = 800;
+  let wsRecentStutterEvents = [];
+  // Diagnostic Zen/Firefox : retard du thread principal (dérive du timer
+  // 50 ms) et retard de dispatch des événements WS (`performance.now() -
+  // ev.timeStamp`, créé à la réception réseau). Un trou de présentation avec
+  // `event_lag`/`loop_lag` élevés = thread principal bloqué ; faibles =
+  // attente réseau/tunnel ou pile navigateur avant le handler.
+  let wsLoopLagMax = 0;
+  let wsLoopLastTick = 0;
+  setInterval(() => {
+    const t = performance.now();
+    if (wsLoopLastTick > 0 && videoState === "playing") {
+      const lag = t - wsLoopLastTick - 50;
+      if (lag > 20) wsLoopLagMax = Math.max(wsLoopLagMax, Math.round(lag));
+    }
+    wsLoopLastTick = t;
+  }, 50);
   // WebSocket audio dédiée : l'audio ne partage plus le socket TCP de la vidéo
   // (une saturation vidéo ou un tunnel lent ne peut plus couper le son).
   let wsAudioSocket = null;
@@ -1912,6 +1941,33 @@
     }
   }
 
+  // Accès distant (tunnel Cloudflare/Pinggy/tunnl ou Internet) : plafond
+  // Auto à 12 Mbit/s (cran Très haute, échelle 1,0) au lieu de 16. Mesures
+  // 26/12 pendant une partie réelle : à 16 Mbit/s le tunnel enchaîne les
+  // trous de 70–200 ms (environ 1 toutes les 3–8 s, 11/90 s à 200 ms en
+  // HTTP/2 avec pression de fenêtre serveur), alors qu'à 12 Mbit/s on passe
+  // à ~4 trous de 84–114 ms en 60 s sans aucun 200 ms. LAN/local/Tailscale
+  // (IP privées/localhost) gardent les 16 Mbit/s.
+  function isRemoteAccess() {
+    const h = (location.hostname || "").toLowerCase();
+    if (!h || h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
+      return false;
+    }
+    if (
+      /^192\.168\./.test(h) ||
+      /^10\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+      /^169\.254\./.test(h) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+      /^fd7a:115c:a1e0:/.test(h) ||
+      h.endsWith(".local") ||
+      h.endsWith(".lan") ||
+      h.endsWith(".home.arpa")
+    ) {
+      return false;
+    }
+    return true;
+  }
   adaptiveController = Adaptive
     ? Adaptive.createController(
         {
@@ -1922,6 +1978,7 @@
           jitterThreshold: 0.12,
           decodeQueueThreshold: 6,
           decodeCongestionPersistMs: 1200,
+          maxBitrate: isRemoteAccess() ? 12000000 : Adaptive.DEFAULT_CONFIG.maxBitrate,
         },
         onAdaptiveChange
       )
@@ -2517,12 +2574,17 @@
     wsServerPressureMs = 0;
     wsLastPresentAt = 0;
     wsStutterReportAt = 0;
+    wsRecentStutterEvents = [];
+    wsLoopLagMax = 0;
+    wsLoopLastTick = 0;
     wsRttMs = null;
     wsClockOffsetMs = null;
     wsFrameSentMs.clear();
     wsLatencySamples = [];
     wsLastLatencyMs = null;
     wsFrameDecodeAt.clear();
+    wsVideoArrivedAt.clear();
+    wsRecentStutterEvents = [];
     wsPresentWaitSamples = [];
     wsAdaptivePrev = null;
     wsThroughputPrev = null;
@@ -2646,9 +2708,18 @@
       // frame, copie 1:1 sans passer par le chemin de mise à l'échelle.
       if (wsCtx && wsCanvas) wsCtx.drawImage(frame, 0, 0);
       wsDecodedFrames++;
-      // Télémétrie légère des micro-trous de présentation (>100 ms) pour
+      // Télémétrie légère des micro-trous de présentation (>= 60 ms) pour
       // corréler côté serveur avec les images clés / la pression de file.
       const presentNow = performance.now();
+      const presentSeq = Math.round(frame.timestamp / 1000);
+      const arrived = wsVideoArrivedAt.get(presentSeq);
+      if (arrived != null) wsVideoArrivedAt.delete(presentSeq);
+      const transportMs = arrived != null ? Math.max(0, Math.round(presentNow - arrived.t)) : 0;
+      const eventLagMs = arrived != null && arrived.lag != null ? arrived.lag : 0;
+      const presentAgeMs =
+        arrived != null && arrived.age != null
+          ? Math.max(0, Math.round(arrived.age + (presentNow - arrived.t)))
+          : null;
       const inStartup =
         !wsPlaybackStartedAt || presentNow - wsPlaybackStartedAt < 7000;
       if (
@@ -2659,23 +2730,47 @@
         !replaceSurfaceCleared
       ) {
         const gap = presentNow - wsLastPresentAt;
-        if (gap >= 100 && presentNow - wsStutterReportAt >= 1000) {
+        if (gap >= WS_STUTTER_EVENT_MS) {
+          wsRecentStutterEvents.push({
+            at: presentNow,
+            gap: Math.round(gap),
+            age: presentAgeMs,
+          });
+          while (
+            wsRecentStutterEvents.length &&
+            presentNow - wsRecentStutterEvents[0].at > 10000
+          ) {
+            wsRecentStutterEvents.shift();
+          }
+        }
+        if (gap >= WS_STUTTER_LOG_MS && presentNow - wsStutterReportAt >= 1000) {
           wsStutterReportAt = presentNow;
+          const loopLag = wsLoopLagMax;
+          wsLoopLagMax = 0;
+          const pressureRecent =
+            wsServerPressureAt > 0 &&
+            presentNow - wsServerPressureAt <= WS_PRESSURE_RECENT_MS;
           try {
             if (wsIsOpen()) {
               ws.send(
                 JSON.stringify({
                   t: "stutter",
                   gap: Math.round(gap),
+                  transport_ms: transportMs,
+                  age_ms: presentAgeMs != null ? presentAgeMs : 0,
+                  event_lag_ms: eventLagMs,
+                  loop_lag_ms: loopLag,
+                  rtt_ms: Number.isFinite(wsRttMs) ? Math.round(wsRttMs) : 0,
                   queue: wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0,
-                  pressure:
-                    wsServerPressureAt > 0 && presentNow - wsServerPressureAt <= 500
-                      ? 1
-                      : 0,
-                  pressure_ms: wsServerPressureMs,
+                  pressure: pressureRecent ? 1 : 0,
+                  pressure_ms: pressureRecent ? wsServerPressureMs : 0,
                   bitrate: lastServerQuality && lastServerQuality.bitrate
                     ? lastServerQuality.bitrate
                     : 0,
+                  throughput_bps:
+                    wsThroughputPrev && wsThroughputPrev.bps
+                      ? Math.round(wsThroughputPrev.bps)
+                      : 0,
                   resyncs: wsResyncs,
                 })
               );
@@ -2909,7 +3004,7 @@
     }
   }
 
-  function handleWsBinary(buf) {
+  function handleWsBinary(buf, evTs) {
     if (!buf || buf.byteLength < 14) return;
     const dv = new DataView(buf);
     const kind = dv.getUint8(0);
@@ -2936,6 +3031,18 @@
         }
       }
       wsLastFrameAt = now;
+      const arrivalAge =
+        wsClockOffsetMs != null && Number.isFinite(sentMs) && sentMs > 0
+          ? Math.max(0, Math.round(Date.now() - sentMs + wsClockOffsetMs))
+          : null;
+      const eventLag =
+        Number.isFinite(evTs) && evTs > 0 && evTs <= now + 1000
+          ? Math.max(0, Math.round(now - evTs))
+          : null;
+      wsVideoArrivedAt.set(seq, { t: now, age: arrivalAge, lag: eventLag });
+      while (wsVideoArrivedAt.size > 240) {
+        wsVideoArrivedAt.delete(wsVideoArrivedAt.keys().next().value);
+      }
       wsVideoRxBytes += buf.byteLength;
       if (wsVideoRxBytes - wsLastAckBytes >= WS_ACK_BYTES_STEP) sendWsAck(false);
       if (!wsVideoDecoder) return;
@@ -3095,6 +3202,27 @@
       wsLastFrameAt > 0 && (videoState === "playing" || wsDecodedFrames > 0)
         ? Math.max(0, nowMs - wsLastFrameAt)
         : 0;
+    while (
+      wsRecentStutterEvents.length &&
+      nowMs - wsRecentStutterEvents[0].at > WS_STUTTER_EVENT_WINDOW_MS
+    ) {
+      wsRecentStutterEvents.shift();
+    }
+    let stutterCount = 0;
+    let stutterMaxMs = 0;
+    let stutterAgeMs = 0;
+    for (const ev of wsRecentStutterEvents) {
+      if (ev.age == null || ev.age < WS_STUTTER_EVENT_AGE_MS) continue;
+      stutterCount++;
+      if (ev.gap > stutterMaxMs) {
+        stutterMaxMs = ev.gap;
+        stutterAgeMs = ev.age;
+      }
+    }
+    const pressureRecent =
+      wsServerPressureAt > 0 &&
+      nowMs - wsServerPressureAt <= WS_PRESSURE_RECENT_MS &&
+      wsServerPressureMs > 0;
     maybeSendWsPing(false);
     return {
       lossRate: 0,
@@ -3107,12 +3235,11 @@
       decodeQueueSize,
       framesDropped,
       serverDropped,
-      serverPressure:
-        wsServerPressureAt > 0 && nowMs - wsServerPressureAt <= 250 ? 1 : 0,
-      serverPressureMs:
-        wsServerPressureAt > 0 && nowMs - wsServerPressureAt <= 250
-          ? wsServerPressureMs
-          : 0,
+      serverPressure: pressureRecent ? 1 : 0,
+      serverPressureMs: pressureRecent ? wsServerPressureMs : 0,
+      stutterCount,
+      stutterMaxMs,
+      stutterAgeMs,
       stallMs,
       audioQueueSize: wsAudioDecoder ? wsAudioDecoder.decodeQueueSize : null,
       // Tant qu'aucune image du flux courant n'est affichée (lancement,
@@ -3943,7 +4070,7 @@
     sock.onmessage = (ev) => {
       if (wsAudioSocket !== sock) return;
       if (typeof ev.data !== "string") {
-        handleWsBinary(ev.data);
+        handleWsBinary(ev.data, ev.timeStamp);
         return;
       }
       let msg;
@@ -4048,7 +4175,7 @@
     ws.onmessage = async (ev) => {
       if (ws !== socket) return;
       if (typeof ev.data !== "string") {
-        handleWsBinary(ev.data);
+        handleWsBinary(ev.data, ev.timeStamp);
         return;
       }
       let msg;
@@ -4319,6 +4446,14 @@
             stream_fps: msg.stream_fps != null ? msg.stream_fps : null,
             at: Date.now(),
           };
+          if (
+            msg.mode === "auto" &&
+            adaptiveController &&
+            typeof adaptiveController.syncBitrate === "function" &&
+            Number.isFinite(Number(msg.bitrate))
+          ) {
+            adaptiveController.syncBitrate(Number(msg.bitrate));
+          }
           updateQualityEffectiveUi();
         }
       } else if (typ === "stream_size") {
