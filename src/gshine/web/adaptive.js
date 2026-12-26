@@ -29,7 +29,13 @@
   };
   const DEFAULT_CONFIG = {
     floorBitrate: 400000,
-    maxBitrate: QUALITY_BITRATES.veryhigh,
+    // Plafond Auto = débit du cran Haute fixe (12 Mbit/s, échelle 1,0) :
+    // viser 16 Mbit/s sur un tunnel ~12-13 Mbit/s faisait grimper Auto
+    // pendant les 7 s de démarrage jusqu'à 16 Mbit/s, puis la saturation
+    // déclenchait une baisse de pression à ~10 Mbit/s (passage Très haute →
+    // Haute) accompagnée d'une image clé IDR de ~200 Ko : ~200 ms de gel.
+    // Le cran fixe « Très haute » (16 Mbit/s) reste disponible à la main.
+    maxBitrate: QUALITY_BITRATES.high,
     startBitrate: QUALITY_BITRATES.medium,
     decreaseFactor: 0.7,
     minChangeIntervalMs: 1000,
@@ -293,29 +299,43 @@
       // Pertes/ralentissement serveur : mémorisés brièvement pour qu'une
       // baisse rapide (0,4 s) puisse s'appliquer même si l'incident est bref.
       const m = metrics || {};
-      // Pression de la fenêtre en vol : le serveur fournit la durée continue
-      // (`serverPressureMs`) ; sans elle, on exige deux échantillons espacés.
-      // Ignorée pendant le démarrage du jeu (acquittements/rafale initiale
-      // encore irréguliers : le débit reçu n'y reflète pas la capacité du lien).
-      const pressureNow = !!m.serverPressure && !inStartupGrace;
+      // Pression de la fenêtre en vol : le serveur la signale dès 50 ms de
+      // file (`serverPressureMs`) ; elle gèle la montée dès le premier signal,
+      // mais ne déclenche une baisse (verrouillage du plafond) qu'à partir de
+      // `pressurePersistMs` (100 ms) et hors démarrage du jeu. Une pression
+      // courte (< 100 ms) ou de chargement ne baisse donc plus le débit ni
+      // n'émet d'image clé IDR ; elle empêche seulement Auto de pousser plus
+      // haut pendant que des trames attendent. Sans `pressureMs` (ancien
+      // serveur), on exige deux échantillons espacés.
+      const pressureNow = !!m.serverPressure;
       const pressureMs = Number(m.serverPressureMs);
+      const pressureMsKnown = Number.isFinite(pressureMs) && pressureMs > 0;
       const pressureOldEnough =
         pressureNow &&
-        ((Number.isFinite(pressureMs) && pressureMs >= cfg.pressurePersistMs) ||
-          (state.pressureSince != null &&
+        !inStartupGrace &&
+        ((pressureMsKnown && pressureMs >= cfg.pressurePersistMs) ||
+          (!pressureMsKnown &&
+            state.pressureSince != null &&
             now - state.pressureSince >= cfg.pressurePersistMs));
       if (pressureNow) {
-        if (state.pressureSince == null) state.pressureSince = now;
-        if (
-          state.pressureConsumed &&
-          state.pressureConsumedAt != null &&
-          now - state.pressureConsumedAt >= cfg.pressureRetryMs
-        ) {
-          state.pressureConsumed = false;
-          state.pressureConsumedAt = null;
+        if (!inStartupGrace) {
+          if (state.pressureSince == null) state.pressureSince = now;
+          if (
+            state.pressureConsumed &&
+            state.pressureConsumedAt != null &&
+            now - state.pressureConsumedAt >= cfg.pressureRetryMs
+          ) {
+            state.pressureConsumed = false;
+            state.pressureConsumedAt = null;
+          }
+          state.lastPressureAt = now;
+          state.pressureClearSince = null;
+        } else {
+          // Le chargement du jeu ne doit ni baisser le débit (verrouillage du
+          // plafond) ni servir d'horloge de persistance une fois le démarrage
+          // fini ; il gèle seulement la montée tant que la file attend.
+          state.pressureSince = null;
         }
-        state.lastPressureAt = now;
-        state.pressureClearSince = null;
         state.goodSince = null;
       } else {
         state.pressureSince = null;

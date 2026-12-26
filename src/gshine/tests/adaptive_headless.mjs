@@ -69,6 +69,12 @@ try {
     adaptive: window.__gshineAdaptiveState(),
   }));
 
+  // Referme Réglages & options : sur PC il masque la liste des jeux.
+  await page.evaluate(() => {
+    const b = document.getElementById('settingsSubmenuBtn');
+    if (b && b.getAttribute('aria-expanded') === 'true') b.click();
+  });
+  await sleep(120);
   await page.evaluate(() => { const b = document.getElementById('toggleGamesBtn'); if (b && b.getAttribute('aria-expanded') === 'false') b.click(); });
   await sleep(120);
   await page.locator('.game-row').first().click();
@@ -159,7 +165,7 @@ try {
     });
   });
 
-  // Récupération progressive type CUBIC après ~1 s stable, plafonnée à 10 Mbit/s.
+  // Récupération progressive type CUBIC après ~1 s stable, plafonnée à 12 Mbit/s.
   out.steps.up = await page.evaluate(() => {
     const good = {
       lossRate: 0,

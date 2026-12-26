@@ -71,6 +71,9 @@ def main() -> int:
         py = Path(sys.executable)
     env = dict(os.environ)
     env["GSHINE_NO_TUNNEL"] = "1"
+    # Tester le client web du dépôt (sinon find_web_dir prend la copie
+    # installée /usr/share/gshine/web, prioritaire).
+    env["GSHINE_WEB_DIR"] = str(ROOT / "web")
     env["XDG_CONFIG_HOME"] = str(tmp / "cfg")
     env["XDG_CACHE_HOME"] = str(tmp / "cache")
     env["GSHINE_TEST_LAUNCH_CMD"] = (
@@ -155,13 +158,19 @@ def main() -> int:
         run = steps["autoRunning"]
         ctrl = run["adaptive"]["controller"]
         check(run["adaptive"]["activeQualityMode"] == "auto", "mode auto actif au lancement", errors)
-        check(ctrl["bitrate"] == 2500000 and ctrl["effective"] == "medium", f"contrôleur départ medium : {ctrl['bitrate']} {ctrl['effective']}", errors)
+        # Le contrôleur vit en temps réel : la montée peut avoir déjà commencé
+        # (2,5 → ~2,675 Mbit/s après ~1 s stable) avant l'échantillonnage.
+        check(
+            2500000 <= ctrl["bitrate"] < 6000000 and ctrl["effective"] == "medium",
+            f"contrôleur départ medium : {ctrl['bitrate']} {ctrl['effective']}",
+            errors,
+        )
         check("Auto : Moyenne" in run["adaptive"]["uiText"], f"UI auto en cours : {run['adaptive']['uiText']}", errors)
         check(c["statusAuto"]["running"] is True, "jeu lancé", errors)
         check(c["statusAuto"]["settings"]["quality"] == "auto", "/api/status quality=auto", errors)
         server_quality = run["adaptive"].get("serverQuality") or {}
         check(
-            server_quality.get("bitrate") == 2500000
+            2500000 <= (server_quality.get("bitrate") or 0) < 6000000
             and server_quality.get("scale") == 0.75
             and server_quality.get("effective") == "medium",
             f"acquittement serveur initial : {server_quality}",
@@ -250,12 +259,12 @@ def main() -> int:
             errors,
         )
         check(
-            all(ch["bitrate"] <= 16000000 for ch in changes),
-            "jamais au-dessus du cran max (16 Mbit/s)",
+            all(ch["bitrate"] <= 12000000 for ch in changes),
+            "jamais au-dessus du cran max (12 Mbit/s)",
             errors,
         )
         check(
-            up["adaptive"]["controller"]["bitrate"] == 16000000
+            up["adaptive"]["controller"]["bitrate"] == 12000000
             and up["adaptive"]["controller"]["effective"] == "veryhigh",
             f"plafond max atteint : {up['adaptive']['controller']['bitrate']} {up['adaptive']['controller']['effective']}",
             errors,
@@ -265,7 +274,7 @@ def main() -> int:
         check(len(up_msgs) == len(changes), f"messages WS adaptive up : {len(up_msgs)}/{len(changes)}", errors)
         srv_up = after_up["adaptive"].get("serverQuality") or {}
         check(
-            srv_up.get("bitrate") == 16000000
+            srv_up.get("bitrate") == 12000000
             and srv_up.get("scale") == 1.0
             and srv_up.get("effective") == "veryhigh",
             f"serveur au cran haut : {srv_up}",
@@ -280,8 +289,8 @@ def main() -> int:
             and "échelle=0.75" in srv_text
             and "débit=1225000" in srv_text
             and "échelle=0.5" in srv_text
-            and "débit=16000000" in srv_text
-            and "échelle=1.0" in srv_text,
+            and "débit=12000000" in srv_text
+            and "échelle=1 " in srv_text,
             "logs serveur QUALITE avec débits/échelles attendus",
             errors,
         )

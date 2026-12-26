@@ -1203,11 +1203,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
     let writer = tokio::spawn(async move {
         let mut drops_sent: u64 = 0;
         let mut last_drop_notice = Instant::now() - Duration::from_secs(1);
-        // Âge au-delà duquel une trame en attente compte comme pression de
-        // file plutôt que gigue normale du tunnel : à 50 ms, le jitter TCP/QUIC
-        // déclenchait des baisses de débit (et donc une image clé IDR
-        // transitoire de l'encodeur = une mini-coupure) sans vraie saturation.
-        const PRESSURE_MIN_AGE_MS: u64 = 100;
+        // Âge à partir duquel une trame en attente est signalée comme pression
+        // de file (dès 50 ms) pour geler la montée Auto sans attendre la
+        // saturation. La page ne baisse le débit (et n'émet donc l'image clé
+        // IDR transitoire de l'encodeur) qu'au-delà de 100 ms (`pressure_ms`),
+        // ce qui évite les baisses sur la simple gigue TCP/QUIC du tunnel.
+        const PRESSURE_MIN_AGE_MS: u64 = 50;
         // Octets envoyés jusqu'à l'image clé : tant qu'elle n'est pas
         // acquittée, la fenêtre pleine est transitoire (clé plus grosse que
         // la fenêtre) et ne doit pas être signalée comme saturation du lien.

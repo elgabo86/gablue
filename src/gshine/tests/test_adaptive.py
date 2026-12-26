@@ -79,7 +79,7 @@ class TestServeurAdaptatif(unittest.TestCase):
                     await ws.send(json.dumps({"t": "adaptive", "bitrate": 99_000_000, "reasons": []}))
                     ack2 = await ws_wait(ws, lambda m: m.get("t") == "quality" and m.get("effective") == "veryhigh", timeout=5)
                     self.assertIsNotNone(ack2)
-                    self.assertEqual(ack2["bitrate"], 16_000_000)
+                    self.assertEqual(ack2["bitrate"], 12_000_000)
                     self.assertEqual(ack2["scale"], 1.0)
                     # valeurs invalides ignorées (pas de nouvel acquittement)
                     await ws.send(json.dumps({"t": "adaptive", "bitrate": "x"}))

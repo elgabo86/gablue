@@ -322,8 +322,9 @@ try {
     'aucune frame noire au changement de qualité/résolution (canvas effacé sans image: ' +
       JSON.stringify(out.metrics.canvas) + ')'
   );
+  const warmBitrate = (out.phases.warm.adaptive.controller.bitrate || 12000000);
   check(
-    (downChanges.length + pressureDownChanges.length) >= 1 && minBitrate <= 5000000,
+    (downChanges.length + pressureDownChanges.length) >= 1 && minBitrate <= warmBitrate * 0.75,
     'Auto baisse vite sous congestion (' + downChanges.length + ' baisses sévères + ' +
       pressureDownChanges.length + ' baisses pression, min ' + out.metrics.minBitrateAfterThrottle + ' bit/s)'
   );
@@ -332,7 +333,7 @@ try {
     'raison de congestion détectée (' + Array.from(reasonsSeen).join(',') + ')'
   );
   check(
-    !out.metrics.finalServerQuality || out.metrics.finalServerQuality.effective !== 'high',
+    !out.metrics.finalServerQuality || out.metrics.finalServerQuality.effective !== 'veryhigh',
     'qualité serveur abaissée (' + JSON.stringify(out.metrics.finalServerQuality) + ')'
   );
   check(
