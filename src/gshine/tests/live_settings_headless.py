@@ -313,47 +313,28 @@ def main() -> int:
             errors,
         )
 
-        pm = steps["pendingMango"]
+        pm = steps["mangoHot"]
         check(
             pm["oldPid"] == rf["newPid"]
             and pm["pidAliveOld"] is True
-            and pm["status"].get("pending_restart") is True
+            and pm["status"].get("pending_restart") is False
             and pm["status"]["settings"]["mangohud"] is True
-            and pm["status"]["active_settings"]["mangohud"] is False,
-            f"MangoHud en attente sans relance : {pm['status'].get('pending_restart')} {pm['status'].get('settings')} / actif {pm['status'].get('active_settings')}",
+            and pm["status"]["active_settings"]["mangohud"] is True,
+            f"MangoHud bascule à chaud sans relance : {pm['status'].get('pending_restart')} {pm['status'].get('settings')} / actif {pm['status'].get('active_settings')}",
             errors,
         )
         check(
-            pm["pendingUi"]["pending"] is True
-            and pm["pendingUi"]["buttonHidden"] is False
-            and pm["pendingUi"]["textHidden"] is False
-            and "Stats" in pm["pendingUi"]["text"],
-            f"bandeau/Relancer visibles pour MangoHud : {pm['pendingUi']}",
+            pm["pendingUi"]["pending"] is False
+            and pm["pendingUi"]["buttonHidden"] is True,
+            f"aucun bandeau/Relancer pour MangoHud : {pm['pendingUi']}",
             errors,
         )
         check(
-            pm["framesAfter"] > pm["framesBefore"] and pm["wsCount"] == rf["wsCount"]
-            and any(t.get("title") == "Réglages en attente" for t in pm.get("toasts", [])),
-            f"flux continu et toast attente pour MangoHud : {pm['framesBefore']} -> {pm['framesAfter']}",
+            pm["framesAfter"] > pm["framesBefore"] and pm["wsCount"] == rf["wsCount"],
+            f"flux continu pendant la bascule MangoHud : {pm['framesBefore']} -> {pm['framesAfter']}",
             errors,
         )
-        rm = steps["restartMango"]
-        check(
-            rm["oldPid"] == pm["oldPid"] and rm["newPid"] != pm["oldPid"],
-            f"relance MangoHud : {rm['oldPid']} -> {rm['newPid']}",
-            errors,
-        )
-        check(rm["oldPidAlive"] is False, "ancien PID terminé après relance MangoHud", errors)
-        check(rm["newPidAlive"] is True, "nouveau PID vivant après relance MangoHud", errors)
-        check(
-            rm["status"]["settings"]["mangohud"] is True
-            and rm["status"]["settings"]["fps"] == 60
-            and rm["status"]["settings"]["size"] == "1280x720"
-            and rm["wsCount"] == rf["wsCount"],
-            f"réglages après relance MangoHud : {rm['status']['settings']}",
-            errors,
-        )
-        rma = steps["restartMangoAfter"]
+        rma = steps["mangoHotAfter"]
         check(
             rma["video"]["state"] == "playing"
             and rma["video"]["overlayHidden"] is True
@@ -361,7 +342,7 @@ def main() -> int:
             and rma["launchUi"]["currentGame"] == "Test"
             and rma["settingsUi"]["mangohud"] is True
             and rma["pendingUi"]["pending"] is False,
-            f"flux et sélection après relance MangoHud : {rma['video']['state']} {rma['launchUi']}",
+            f"flux et sélection après bascule MangoHud : {rma['video']['state']} {rma['launchUi']}",
             errors,
         )
 
@@ -395,8 +376,8 @@ def main() -> int:
         srv_text = server_log.read_text(errors="replace")
         launches = [ln for ln in srv_text.splitlines() if "lancement gamescope headless" in ln]
         check(
-            len(launches) == 4,
-            f"exactement 4 lancements (initial + taille + FPS + MangoHud) : {len(launches)}",
+            len(launches) == 3,
+            f"exactement 3 lancements (initial + taille + FPS, MangoHud à chaud) : {len(launches)}",
             errors,
         )
         hot = [ln for ln in srv_text.splitlines() if "QUALITE: réglages:" in ln]
@@ -404,13 +385,18 @@ def main() -> int:
             any("'quality': 'low'" in ln and "pending=False" in ln for ln in hot)
             and any("'size': '1280x720'" in ln and "pending=True" in ln for ln in hot)
             and any("'fps': 60" in ln and "pending=True" in ln for ln in hot)
-            and any("'mangohud': True" in ln and "pending=True" in ln for ln in hot),
-            f"logs réglages (qualité chaude, attentes) : {hot}",
+            and any("'mangohud': True" in ln and "pending=False" in ln for ln in hot),
+            f"logs réglages (qualité chaude, attentes, MangoHud à chaud) : {hot}",
             errors,
         )
         check(
-            srv_text.count("réglages en attente appliqués par relance") == 3,
-            "3 relances explicites appliquées (taille + FPS + MangoHud)",
+            srv_text.count("réglages en attente appliqués par relance") == 2,
+            "2 relances explicites appliquées (taille + FPS)",
+            errors,
+        )
+        check(
+            "MANGOHUD: stats en jeu affichées à chaud" in srv_text,
+            "log bascule MangoHud à chaud (XTest Shift+F12)",
             errors,
         )
         check(
@@ -419,7 +405,7 @@ def main() -> int:
             errors,
         )
         check(
-            srv_text.count("processus gamescope/jeu arrêtés") >= 4,
+            srv_text.count("processus gamescope/jeu arrêtés") >= 3,
             "anciens gamescope arrêtés à chaque relance et à l'arrêt final",
             errors,
         )
@@ -432,7 +418,7 @@ def main() -> int:
             "page_errors": c.get("pageErrors", []),
             "launch_count": len(launches),
             "hot_settings_logs": hot,
-            "pids": {"initial": pid0, "size": rs["newPid"], "fps": rf["newPid"], "mangohud": rm["newPid"]},
+            "pids": {"initial": pid0, "size": rs["newPid"], "fps": rf["newPid"], "mangohud": pm["oldPid"]},
             "shots": c.get("shots", {}),
         }
         text = json.dumps(summary, ensure_ascii=False, indent=2)

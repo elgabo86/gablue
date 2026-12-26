@@ -382,6 +382,9 @@ pub struct VideoCtl {
     pub ack_seen: AtomicBool,
     /// RTT mesuré par la page et transmis avec ses acquittements (ms, 0 = inconnu).
     pub client_rtt_ms: AtomicU64,
+    /// L'overlay « stats du flux » de ce spectateur est affiché : seules les
+    /// télémétries coûteuses (tailles de trames, log STUTTER) sont actives.
+    pub stream_stats: AtomicBool,
 }
 
 impl VideoCtl {
@@ -400,7 +403,14 @@ impl VideoCtl {
             video_bytes_acked: AtomicU64::new(0),
             ack_seen: AtomicBool::new(false),
             client_rtt_ms: AtomicU64::new(0),
+            stream_stats: AtomicBool::new(false),
         }
+    }
+    pub fn set_stream_stats(&self, enabled: bool) {
+        self.stream_stats.store(enabled, Ordering::Relaxed);
+    }
+    pub fn stream_stats_enabled(&self) -> bool {
+        self.stream_stats.load(Ordering::Relaxed)
     }
     pub fn ack_video_bytes(&self, bytes: u64) {
         self.video_bytes_acked.fetch_max(bytes, Ordering::SeqCst);
@@ -1876,6 +1886,7 @@ fn encoder_reader(
     let mut stat_bytes = 0u64;
     let mut stat_max = 0usize;
     let mut last_big_log = Instant::now() - Duration::from_secs(2);
+    let mut stats_enabled = false;
     loop {
         if ctl.closed.load(Ordering::SeqCst) {
             break;
@@ -1935,33 +1946,46 @@ fn encoder_reader(
                 };
             if au.key {
                 log("VIDEO", &format!("image clé seq={} {} octets", seq, payload.len()));
-            } else if payload.len() >= 48 * 1024
-                && last_big_log.elapsed() >= Duration::from_secs(1)
-            {
-                last_big_log = Instant::now();
-                log(
-                    "VIDEO",
-                    &format!("trame non clé volumineuse seq={} {} octets", seq, payload.len()),
-                );
             }
-            stat_frames += 1;
-            stat_bytes += payload.len() as u64;
-            stat_max = stat_max.max(payload.len());
-            if stat_since.elapsed() >= Duration::from_secs(5) {
-                log(
-                    "VIDEO",
-                    &format!(
-                        "tailles 5s : {} trames, moy {} octets, max {} octets ({} kbit/s)",
-                        stat_frames,
-                        stat_bytes / stat_frames.max(1) as u64,
-                        stat_max,
-                        stat_bytes * 8 / stat_since.elapsed().as_millis().max(1) as u64
-                    ),
-                );
+            let stats_on = ctl.stream_stats_enabled();
+            if stats_on != stats_enabled {
+                stats_enabled = stats_on;
                 stat_since = Instant::now();
                 stat_frames = 0;
                 stat_bytes = 0;
                 stat_max = 0;
+                last_big_log = Instant::now() - Duration::from_secs(2);
+            }
+            if stats_enabled {
+                if !au.key
+                    && payload.len() >= 48 * 1024
+                    && last_big_log.elapsed() >= Duration::from_secs(1)
+                {
+                    last_big_log = Instant::now();
+                    log(
+                        "VIDEO",
+                        &format!("trame non clé volumineuse seq={} {} octets", seq, payload.len()),
+                    );
+                }
+                stat_frames += 1;
+                stat_bytes += payload.len() as u64;
+                stat_max = stat_max.max(payload.len());
+                if stat_since.elapsed() >= Duration::from_secs(5) {
+                    log(
+                        "VIDEO",
+                        &format!(
+                            "tailles 5s : {} trames, moy {} octets, max {} octets ({} kbit/s)",
+                            stat_frames,
+                            stat_bytes / stat_frames.max(1) as u64,
+                            stat_max,
+                            stat_bytes * 8 / stat_since.elapsed().as_millis().max(1) as u64
+                        ),
+                    );
+                    stat_since = Instant::now();
+                    stat_frames = 0;
+                    stat_bytes = 0;
+                    stat_max = 0;
+                }
             }
             let packet = ws_packet(1, seq, now_ms(), flags, &payload);
             let accepted = video.lock().unwrap().push_frame(packet, au.key, &ctl);
@@ -2083,6 +2107,21 @@ fn send_json(tx: &mpsc::UnboundedSender<OutMsg>, value: &Value) {
     }
 }
 
+/// Répond à une sonde d'entrée (une par seconde max quand les stats du flux
+/// sont affichées) : heure de réception serveur + durée d'application.
+fn send_input_probe_ack(
+    tx: &mpsc::UnboundedSender<OutMsg>,
+    probe: Option<(u64, Instant, f64)>,
+) {
+    if let Some((id, started, ts)) = probe {
+        let apply_ms = started.elapsed().as_secs_f64() * 1000.0;
+        send_json(
+            tx,
+            &json!({"t": "input_ack", "p": id, "ts": ts, "apply_ms": apply_ms}),
+        );
+    }
+}
+
 fn quality_json_info(q: &SessionQuality) -> Value {
     json!({
         "t": "quality",
@@ -2112,30 +2151,40 @@ async fn handle_ws_text(
         .and_then(|v| v.as_str())
         .or_else(|| msg.get("t").and_then(|v| v.as_str()))
         .unwrap_or("");
+    let input_probe = msg
+        .get("_p")
+        .and_then(|v| v.as_u64())
+        .map(|id| (id, Instant::now(), now_ms()));
     match typ {
+        "stream_stats" => {
+            let enabled = msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            sess.ctl.set_stream_stats(enabled);
+        }
         "keyframe" | "ws_keyframe" => {
             sess.ctl.force_key.store(true, Ordering::SeqCst);
         }
         "stutter" => {
-            let num = |k: &str| msg.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-            log(
-                "STUTTER",
-                &format!(
-                    "trou client {} ms (transport={} ms, age={} ms, file={}, event_lag={} ms, loop_lag={} ms, rtt={} ms, pression={}, pression_ms={}, débit={}, livré={} kbit/s, resyncs={})",
-                    num("gap"),
-                    num("transport_ms"),
-                    num("age_ms"),
-                    num("queue"),
-                    num("event_lag_ms"),
-                    num("loop_lag_ms"),
-                    num("rtt_ms"),
-                    num("pressure"),
-                    num("pressure_ms"),
-                    num("bitrate"),
-                    num("throughput_bps") / 1000,
-                    num("resyncs")
-                ),
-            );
+            if sess.ctl.stream_stats_enabled() {
+                let num = |k: &str| msg.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                log(
+                    "STUTTER",
+                    &format!(
+                        "trou client {} ms (transport={} ms, age={} ms, file={}, event_lag={} ms, loop_lag={} ms, rtt={} ms, pression={}, pression_ms={}, débit={}, livré={} kbit/s, resyncs={})",
+                        num("gap"),
+                        num("transport_ms"),
+                        num("age_ms"),
+                        num("queue"),
+                        num("event_lag_ms"),
+                        num("loop_lag_ms"),
+                        num("rtt_ms"),
+                        num("pressure"),
+                        num("pressure_ms"),
+                        num("bitrate"),
+                        num("throughput_bps") / 1000,
+                        num("resyncs")
+                    ),
+                );
+            }
         }
         "audio" => {
             let enabled = msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -2287,6 +2336,7 @@ async fn handle_ws_text(
             } else {
                 state.gamepad.lock().unwrap().apply_pad(&msg);
             }
+            send_input_probe_ack(out_tx, input_probe);
         }
         "pad_reorder" => {
             let (changed, roster) = state
@@ -2392,11 +2442,13 @@ async fn handle_ws_text(
             if let Some(mgr) = state.manager.get() {
                 mgr.apply_key(&msg);
             }
+            send_input_probe_ack(out_tx, input_probe);
         }
         "mouse" => {
             if let Some(mgr) = state.manager.get() {
                 mgr.apply_mouse(&msg);
             }
+            send_input_probe_ack(out_tx, input_probe);
         }
         "input_reset" => {
             if let Some(mgr) = state.manager.get() {
@@ -2527,6 +2579,7 @@ async fn handle_ws_text(
                         "changed": true,
                         "pending": result.get("pending").and_then(|v| v.as_bool()).unwrap_or(false),
                         "restart": false,
+                        "patch": patch,
                         "settings": settings_val,
                         "active_settings": result.get("active_settings").cloned().unwrap_or_else(|| current.to_value()),
                     }));

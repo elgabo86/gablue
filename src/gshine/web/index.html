@@ -909,6 +909,23 @@
       font-variant-numeric: tabular-nums;
       text-align: right;
     }
+    .streamStatsOverlay .ssGraph {
+      display: block;
+      width: 196px;
+      height: 48px;
+      margin-top: 4px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, .04);
+    }
+    .streamStatsOverlay .ssGraphLegend {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 9px;
+      line-height: 1.15;
+      color: #8293ad;
+    }
+    .streamStatsOverlay .ssGraphStutter { color: #ff8a8a; }
     @media (max-width: 720px), (max-width: 950px) and (max-height: 520px) {
       .streamStatsOverlay {
         top: max(6px, env(safe-area-inset-top, 0px));
@@ -1189,6 +1206,7 @@
       width: min(340px, calc(100vw - 32px));
       pointer-events: none;
     }
+    body.stream-stats-visible .toasts { top: var(--toasts-top-stats, 64px); }
     .toast {
       pointer-events: auto;
       width: 100%;
@@ -1540,6 +1558,12 @@
         top: calc(var(--mobile-header-h) + 8px);
         right: max(8px, env(safe-area-inset-right, 0px));
         width: min(340px, calc(100vw - 16px));
+      }
+      body.stream-stats-visible .toasts {
+        top: var(--toasts-top-stats, calc(var(--mobile-header-h) + 8px));
+      }
+      body.mobile-header-hidden.stream-stats-visible .toasts {
+        top: var(--toasts-top-stats, calc(34px + env(safe-area-inset-top, 0px)));
       }
       #mobileHeaderTools button.off { opacity: .72; }
       body.mobile-header-hidden header { display: none !important; }
@@ -2251,6 +2275,7 @@
             </select>
           </label>
           <label class="rumbleOpt streamStatsOpt" title="Afficher un petit overlay temps réel avec les statistiques du flux (FPS, débit, résolution, latence, file décodeur)"><input id="streamStatsToggle" type="checkbox"> Afficher les stats du flux</label>
+          <label class="rumbleOpt mangoOpt" title="Afficher les statistiques de performance (FPS, CPU/GPU) pendant le jeu — bascule à chaud (équivaut à Shift+F12), sans relance"><input id="mangoHudToggle" type="checkbox"> Afficher les perfs du jeu (MangoHud)</label>
         </div>
       </div>
       <div class="settingsSection">
@@ -2282,7 +2307,6 @@
               <option value="3840x2160">2160p</option>
             </select>
           </label>
-          <label class="rumbleOpt mangoOpt" title="Afficher les statistiques de performance (FPS, CPU/GPU) pendant le jeu — actif après relance"><input id="mangoHudToggle" type="checkbox"> Afficher les stats</label>
           <span id="pendingSettings" class="pendingSettings" hidden></span>
           <button id="applyRestartBtn" class="secondary" type="button" hidden title="Appliquer les réglages en attente en relançant le jeu">Relancer</button>
         </div>
@@ -2358,10 +2382,17 @@
           <div class="ssRow"><span class="ssLabel">Résolution</span><span id="ssResolution" class="ssValue">—</span></div>
           <div class="ssRow"><span class="ssLabel">Images/s</span><span id="ssFps" class="ssValue">—</span></div>
           <div class="ssRow"><span class="ssLabel">Débit</span><span id="ssBitrate" class="ssValue">—</span></div>
-          <div class="ssRow"><span class="ssLabel" title="Latence estimée de l'image du serveur jusqu'à l'affichage (hors rendu du jeu et synchro écran)">Latence image</span><span id="ssLatency" class="ssValue" title="Latence image estimée (serveur → affichage)">—</span></div>
-          <div class="ssRow"><span class="ssLabel">RTT réseau</span><span id="ssRtt" class="ssValue">—</span></div>
-          <div class="ssRow"><span class="ssLabel">File décodeur</span><span id="ssQueue" class="ssValue">—</span></div>
-          <div class="ssRow"><span class="ssLabel">Ignorées</span><span id="ssSkipped" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Temps total entre l'envoi de l'image par le serveur et son affichage sur le canvas (hors rendu du jeu et synchro écran)">Image totale</span><span id="ssLatency" class="ssValue" title="Envoi serveur → affichage">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Part de l'image totale : envoi serveur → réception dans le navigateur (réseau, tunnel, mise en file)">Réseau image</span><span id="ssTransport" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Part de l'image totale : réception navigateur → image décodée (file et décodage WebCodecs)">Décodage</span><span id="ssDecode" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Part de l'image totale : image décodée → dessin dans le canvas">Affichage</span><span id="ssPresent" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Aller-retour du ping WebSocket (mesure le réseau, pas la latence de l'image ni des entrées jusqu'au jeu)">Réseau A/R</span><span id="ssRtt" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Avance de lecture audio planifiée + latence de sortie du navigateur (hors capture et encodage du jeu)">Audio</span><span id="ssAudio" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Délai entre l'envoi d'une entrée (clavier, souris ou manette) par la page et son injection côté serveur (réseau aller + traitement XTest/uinput ; hors moteur du jeu et affichage)">Entrées</span><span id="ssInput" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Nombre d'images en attente dans le décodeur vidéo">File décodeur (img)</span><span id="ssQueue" class="ssValue">—</span></div>
+          <div class="ssRow"><span class="ssLabel" title="Images abandonnées (resynchronisation du décodeur)">Images ignorées</span><span id="ssSkipped" class="ssValue">—</span></div>
+          <canvas id="streamStatsGraph" class="ssGraph" width="196" height="48" aria-label="Historique 30 s : latence image et saccades"></canvas>
+          <div class="ssGraphLegend"><span>30 s · image</span><span class="ssGraphStutter">rouge = saccade</span></div>
         </div>
         <button id="mobileHeaderRevealBtn" class="mobileHeaderRevealBtn" type="button" aria-label="Afficher la barre du haut" title="Afficher la barre du haut">⌄</button>
         <div id="touchPad" class="touchPad" aria-label="Manette tactile" hidden>

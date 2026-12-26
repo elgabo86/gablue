@@ -1,6 +1,6 @@
 // Preuve headless TK-46 (sans jeu/gamescope) : séparation visuelle des
-// réglages « À chaud » (Qualité) et « À relancer » (FPS, Résolution,
-// MangoHud), bascule MangoHud envoyée en WS settings, desktop + mobile.
+// réglages « À chaud » (Qualité, MangoHud dynamique) et « À relancer »
+// (FPS, Résolution), bascule MangoHud envoyée en WS settings, desktop + mobile.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -126,12 +126,12 @@ try {
     'groupes distincts sans libellés techniques visibles : ' + JSON.stringify([g0.live && g0.live.label, g0.restart && g0.restart.label])
   );
   check(
-    g0.live.hasQuality && !g0.live.hasFps && !g0.live.hasSize && !g0.live.hasMango && !g0.live.hasPending,
-    'groupe À chaud = Qualité seule : ' + JSON.stringify(g0.live)
+    g0.live.hasQuality && g0.live.hasMango && !g0.live.hasFps && !g0.live.hasSize && !g0.live.hasPending,
+    'groupe À chaud = Qualité + MangoHud (bascule à chaud) : ' + JSON.stringify(g0.live)
   );
   check(
-    g0.restart.hasFps && g0.restart.hasSize && g0.restart.hasMango && g0.restart.hasPending && g0.restart.hasRestartBtn && !g0.restart.hasQuality,
-    'groupe À relancer = FPS + Résolution + MangoHud + bandeau + Relancer : ' + JSON.stringify(g0.restart)
+    g0.restart.hasFps && g0.restart.hasSize && !g0.restart.hasMango && g0.restart.hasPending && g0.restart.hasRestartBtn && !g0.restart.hasQuality,
+    'groupe À relancer = FPS + Résolution + bandeau + Relancer : ' + JSON.stringify(g0.restart)
   );
   check(
     g0.live.borderColor !== g0.restart.borderColor && g0.live.background !== g0.restart.background,
@@ -191,7 +191,7 @@ try {
   out.steps.mobile = gm;
   check(
     gm.live && gm.restart &&
-      gm.live.hasQuality && gm.restart.hasMango && gm.restart.hasFps && gm.restart.hasSize &&
+      gm.live.hasQuality && gm.live.hasMango && gm.restart.hasFps && gm.restart.hasSize && !gm.restart.hasMango &&
       gm.live.w > 0 && gm.restart.w > 0,
     'mobile : les deux groupes sont visibles dans le tiroir : ' + JSON.stringify([gm.live, gm.restart])
   );

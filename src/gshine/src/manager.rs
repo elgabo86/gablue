@@ -884,17 +884,34 @@ impl Manager {
         if new.quality != active.quality {
             active_now.quality = new.quality.clone();
         }
+        // MangoHud est préchargé (masqué par no_display au besoin) et bascule
+        // à chaud via le keybind Shift_R+F12 injecté en XTest : pas de
+        // relance, on reflète directement le nouvel état actif.
+        let mangohud_changed = new.mangohud != active_now.mangohud;
+        if mangohud_changed {
+            active_now.mangohud = new.mangohud;
+        }
         {
             let mut inner = self.inner.lock().unwrap();
             inner.settings = Some(active_now.clone());
             inner.default_settings = new.clone();
             let pending = new.fps != active_now.fps
                 || new.size != active_now.size
-                || new.max_size != active_now.max_size
-                || new.mangohud != active_now.mangohud;
+                || new.max_size != active_now.max_size;
             inner.pending_settings = if pending { Some(new.clone()) } else { None };
         }
         self.save_settings(&new);
+        if mangohud_changed {
+            let ok = self.toggle_mangohud_hot().await;
+            log(
+                "MANGOHUD",
+                &format!(
+                    "stats en jeu {} à chaud (sans relance){}",
+                    if new.mangohud { "affichées" } else { "masquées" },
+                    if ok { "" } else { " — injection XTest impossible" }
+                ),
+            );
+        }
         let inner = self.inner.lock().unwrap();
         Ok(json!({
             "changed": true,
@@ -904,6 +921,44 @@ impl Manager {
             "active_settings": inner.settings.clone().unwrap_or(active_now),
             "game": inner.info.clone(),
         }))
+    }
+
+    /// Bascule l'overlay MangoHud du jeu en cours via le keybind par défaut
+    /// (`Shift_R+F12`, XTest) : MangoHud lit les touches toutes les 100 ms
+    /// (`check_keybinds`), donc on maintient la combinaison ~220 ms avant de
+    /// relâcher. Une connexion XTest dédiée évite de perturber les touches
+    /// tenues par le joueur.
+    async fn toggle_mangohud_hot(&self) -> bool {
+        let Some((dpy, w, h)) = ({
+            let inner = self.inner.lock().unwrap();
+            if inner.proc.is_none() {
+                None
+            } else {
+                inner.display.clone().map(|dpy| {
+                    let size = inner.settings.clone().unwrap_or_default().size;
+                    let (w, h) = parse_size(&size).unwrap_or((1280, 720));
+                    (dpy, w, h)
+                })
+            }
+        }) else {
+            return false;
+        };
+        let inp = match XTestInput::new(&dpy, w, h) {
+            Ok(inp) => inp,
+            Err(e) => {
+                log("MANGOHUD", &format!("injection XTest indisponible: {}", e));
+                return false;
+            }
+        };
+        let key = |code: &str, down: bool| {
+            inp.apply_key(&json!({"t": "key", "code": code, "down": down}));
+        };
+        key("ShiftRight", true);
+        key("F12", true);
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        key("F12", false);
+        key("ShiftRight", false);
+        true
     }
 
     fn pending_restart_plan(&self) -> Option<(Settings, Vec<String>, Option<PathBuf>, Value)> {
@@ -1144,13 +1199,30 @@ impl Manager {
         command.env("GSHINE_NO_DS2XBOX", "1");
         command.env("PULSE_SINK", &env_sink);
         command.env("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT", "0x045e/0x028e");
-        command.env("MANGOHUD", if settings.mangohud { "1" } else { "0" });
-        if settings.mangohud {
-            command.env("GSHINE_MANGOHUD", "1");
-        } else {
-            command.env_remove("GSHINE_MANGOHUD");
-            command.env_remove("MANGOHUD_CONFIG");
+        // MangoHud est TOUJOURS préchargé (masqué par no_display=1 quand la
+        // case est décochée) pour que l'option « Afficher les stats » bascule
+        // à chaud en cours de partie via Shift_R+F12 (XTest) sans relancer le
+        // jeu : une couche Vulkan/OpenGL préchargée ne peut plus être ajoutée
+        // après le démarrage du processus. `read_cfg` garde la config
+        // utilisateur ; nos clés passées en MANGOHUD_CONFIG gagnent sur elle.
+        command.env("MANGOHUD", "1");
+        command.env("GSHINE_MANGOHUD", "1");
+        let existing_cfg = std::env::var("MANGOHUD_CONFIG").unwrap_or_default();
+        let mut extra = Vec::new();
+        if !existing_cfg.split(',').any(|p| p.trim() == "read_cfg") {
+            extra.push("read_cfg".to_string());
         }
+        extra.push(if settings.mangohud {
+            "no_display=0".to_string()
+        } else {
+            "no_display=1".to_string()
+        });
+        let combined_cfg = if existing_cfg.trim().is_empty() {
+            extra.join(",")
+        } else {
+            format!("{},{}", existing_cfg.trim(), extra.join(","))
+        };
+        command.env("MANGOHUD_CONFIG", combined_cfg);
         if let Some(p) = &path {
             command.env("GSHINE_GAME_PATH", p.to_string_lossy().as_ref());
             command.env("LGPWEB_GAME_PATH", p.to_string_lossy().as_ref());
@@ -1673,7 +1745,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolution_ou_fps_en_attente_puis_plan_de_relance() {
-        for patch in [json!({"size": "1280x720"}), json!({"fps": 60}), json!({"mangohud": true})] {
+        for patch in [json!({"size": "1280x720"}), json!({"fps": 60})] {
             let defaults = Settings { fps: 30, size: "640x360".into(), max_size: "1920x1080".into(), quality: "medium".into(), mangohud: false };
             let (mgr, cache, _stub) = make_running_mgr("pending", defaults.clone()).await;
             let res = mgr.apply_settings(&patch).await.unwrap();
@@ -1697,6 +1769,28 @@ mod tests {
             drop(mgr);
             let _ = fs::remove_dir_all(&cache);
         }
+    }
+
+    #[tokio::test]
+    async fn mangohud_dynamique_sans_relance() {
+        let defaults = Settings { fps: 30, size: "640x360".into(), max_size: "1920x1080".into(), quality: "medium".into(), mangohud: false };
+        let (mgr, cache, _stub) = make_running_mgr("mango", defaults.clone()).await;
+        let pid_before = mgr.pid();
+        let res = mgr.apply_settings(&json!({"mangohud": true})).await.unwrap();
+        assert_eq!(res["changed"], true);
+        assert_eq!(res["restart"], false);
+        assert_eq!(res["pending"], false);
+        assert_eq!(res["settings"]["mangohud"], true);
+        assert_eq!(res["active_settings"]["mangohud"], true);
+        assert_eq!(mgr.pid(), pid_before);
+        assert!(mgr.pending_restart_plan().is_none());
+        // Retour arrière immédiat, toujours sans relance.
+        let res2 = mgr.apply_settings(&json!({"mangohud": false})).await.unwrap();
+        assert_eq!(res2["pending"], false);
+        assert_eq!(res2["active_settings"]["mangohud"], false);
+        assert_eq!(mgr.pid(), pid_before);
+        drop(mgr);
+        let _ = fs::remove_dir_all(&cache);
     }
 
     #[tokio::test]

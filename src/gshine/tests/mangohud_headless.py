@@ -1,11 +1,12 @@
 #!/usr/bin/python3
-"""Preuve headless TK-16 : MangoHud masqué par défaut, visible si activé.
+"""Preuve headless TK-16 : MangoHud masqué par défaut, bascule à chaud.
 
-Démarre un serveur Gshine avec `tests/input_game.py` (fond uni sombre) via
-GSHINE_TEST_LAUNCH_CMD, pilote `tests/mangohud_headless.mjs` (Playwright) :
-lancement par défaut (case décochée) puis relance avec MangoHud coché. Compare
-les captures vidéo (pixels clairs dans la zone overlay) et les logs serveur
-(env `MANGOHUD=1` uniquement, sans `--mangoapp`).
+Démarre un serveur Gshine avec `/usr/bin/vkcube` via GSHINE_TEST_LAUNCH_CMD,
+pilote `tests/mangohud_headless.mjs` (Playwright) : lancement unique case
+décochée (MangoHud préchargé masqué par `no_display=1`), case cochée pendant
+la partie (basculé via Shift_R+F12 XTest, PID inchangé), puis décochée de
+nouveau. Compare les captures vidéo (pixels clairs dans la zone overlay) et
+les logs serveur (aucun `--mangoapp`, log `MANGOHUD:`).
 
 Usage : .venv/bin/python tests/mangohud_headless.py [--json-out fichier]
 """
@@ -182,22 +183,41 @@ def main() -> int:
         check(toggled["settings"].get("mangohud") is True, f"réglage activé : {toggled['settings']}", errors)
 
         launches = c.get("launchLog", [])
-        check(len(launches) == 2, f"deux messages launch : {len(launches)}", errors)
-        if len(launches) >= 2:
+        check(len(launches) == 1, f"un seul lancement (bascule à chaud sans relance) : {len(launches)}", errors)
+        if launches:
             check(launches[0].get("mangohud") is False, f"launch 1 mangohud=false : {launches[0]}", errors)
-            check(launches[1].get("mangohud") is True, f"launch 2 mangohud=true : {launches[1]}", errors)
 
+        pid0 = c["statusOff"].get("pid")
         check(c["statusOff"]["settings"].get("mangohud") is False, "status run off mangohud=false", errors)
-        check(c["statusOn"]["settings"].get("mangohud") is True, "status run on mangohud=true", errors)
+        check(
+            c["statusOn"]["settings"].get("mangohud") is True
+            and c["statusOn"]["active_settings"].get("mangohud") is True
+            and c["statusOn"].get("pending_restart") is False
+            and c["statusOn"].get("pid") == pid0,
+            f"bascule à chaud on (même PID, sans attente) : {c['statusOn']}",
+            errors,
+        )
+        check(
+            c["statusOff2"]["settings"].get("mangohud") is False
+            and c["statusOff2"]["active_settings"].get("mangohud") is False
+            and c["statusOff2"].get("pending_restart") is False
+            and c["statusOff2"].get("pid") == pid0,
+            f"bascule à chaud off (même PID, sans attente) : {c['statusOff2']}",
+            errors,
+        )
 
         off_path = Path(c["shots"]["off"])
         on_path = Path(c["shots"]["on"])
+        off2_path = Path(c["shots"]["off2"])
         check(off_path.is_file() and off_path.stat().st_size > 2000, f"capture off : {off_path}", errors)
         check(on_path.is_file() and on_path.stat().st_size > 2000, f"capture on : {on_path}", errors)
+        check(off2_path.is_file() and off2_path.stat().st_size > 2000, f"capture off2 : {off2_path}", errors)
         off_stats = bright_stats(off_path)
         on_stats = bright_stats(on_path)
+        off2_stats = bright_stats(off2_path)
         check(off_stats["size"] == [640, 360], f"taille capture off : {off_stats['size']}", errors)
         check(on_stats["size"] == [640, 360], f"taille capture on : {on_stats['size']}", errors)
+        check(off2_stats["size"] == [640, 360], f"taille capture off2 : {off2_stats['size']}", errors)
         # vkcube : le cube reste au centre ; la zone haut-gauche (0..200 x 0..90)
         # ne contient que l'overlay MangoHud quand il est activé.
         check(
@@ -207,7 +227,7 @@ def main() -> int:
         )
         check(
             on_stats["roi_bright"] > off_stats["roi_bright"] + 400,
-            f"overlay visible quand activé : off={off_stats['roi_bright']} on={on_stats['roi_bright']} pixels clairs",
+            f"overlay visible à chaud : off={off_stats['roi_bright']} on={on_stats['roi_bright']} pixels clairs",
             errors,
         )
         check(
@@ -215,10 +235,21 @@ def main() -> int:
             f"couleurs overlay : off={off_stats['roi_colored']} on={on_stats['roi_colored']}",
             errors,
         )
+        check(
+            off2_stats["roi_bright"] < 300 and off2_stats["roi_colored"] < 150,
+            f"overlay masqué de nouveau à chaud : {off2_stats}",
+            errors,
+        )
 
         srv_text = server_log.read_text(errors="replace")
         check(srv_text.count("--mangoapp") == 0, f"aucun --mangoapp (un seul overlay via MANGOHUD=1) : {srv_text.count('--mangoapp')}", errors)
-        check("mangohud=False" in srv_text and "mangohud=True" in srv_text, "logs des deux runs avec mangohud=False/True", errors)
+        check(
+            "mangohud=False" in srv_text
+            and "stats en jeu affichées à chaud" in srv_text
+            and "stats en jeu masquées à chaud" in srv_text,
+            "logs lancement off + bascules à chaud affichées/masquées",
+            errors,
+        )
         check(
             "lancement gamescope headless :" in srv_text
             and srv_text.count("--mangoapp") == 0,
@@ -232,6 +263,7 @@ def main() -> int:
             "page_errors": c.get("pageErrors", []),
             "off": off_stats,
             "on": on_stats,
+            "off2": off2_stats,
             "launch_log": launches,
             "shots": c["shots"],
         }

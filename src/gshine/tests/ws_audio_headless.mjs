@@ -26,7 +26,7 @@ async function openFakeClock() {
   const page = await browser.newPage();
   page.on('pageerror', (e) => pageErrors.push(e.message));
   await page.addInitScript(() => {
-    window.__fakeAudio = { starts: [], stops: 0, connects: 0 };
+    window.__fakeAudio = { starts: [], stops: 0, connects: 0, rates: [] };
     class FakeAudioContext {
       constructor(opts) {
         window.__fakeAudio.opts = opts;
@@ -53,10 +53,14 @@ async function openFakeClock() {
         const node = {
           buffer: null,
           onended: null,
+          playbackRate: { value: 1 },
           connect() { window.__fakeAudio.connects++; },
           disconnect() {},
           stop() { window.__fakeAudio.stops++; },
-          start(t) { window.__fakeAudio.starts.push(t); },
+          start(t) {
+            window.__fakeAudio.starts.push(t);
+            window.__fakeAudio.rates.push(this.playbackRate.value);
+          },
         };
         return node;
       }
@@ -113,7 +117,49 @@ try {
   check(out.realtime.audio.stops === 0, 'temps réel : aucun buffer coupé');
   await rtPage.close();
 
-  // 3) Geste tactile en cours de lecture (Android) : un pointerdown/touchstart
+  // 3) Dérive : après une rafale qui a rempli la file (~90 ms d'avance),
+  // la régulation (playbackRate ≤ +0,2 %) doit vider la file petit à petit
+  // sans resynchronisation ni coupure, jusqu'à la cible (~30-36 ms).
+  const drainPage = await openFakeClock();
+  out.drain = await drainPage.evaluate(() => {
+    let last = null;
+    for (let i = 0; i < 8; i++) last = window.__gshineTestAudioChunk(480, 48000, 2);
+    const startAhead = last.aheadS;
+    const startResyncs = last.resyncs;
+    const startDropped = last.dropped;
+    for (let i = 1; i <= 2000; i++) {
+      window.__fakeAC.currentTime = i * 0.01;
+      last = window.__gshineTestAudioChunk(480, 48000, 2);
+    }
+    const rates = window.__fakeAudio.rates;
+    return {
+      startAhead,
+      endAhead: last.aheadS,
+      endSmooth: last.aheadSmoothS,
+      rate: last.rate,
+      minRate: Math.min(...rates),
+      maxRate: Math.max(...rates),
+      resyncDelta: last.resyncs - startResyncs,
+      droppedDelta: last.dropped - startDropped,
+      stops: window.__fakeAudio.stops,
+    };
+  });
+  const d = out.drain;
+  check(
+    d.endAhead <= d.startAhead - 0.025 && d.endAhead < 0.06,
+    'dérive : la file se vide progressivement (' + d.startAhead.toFixed(3) + ' -> ' + d.endAhead.toFixed(3) + ' s)'
+  );
+  check(
+    d.maxRate > 1.001 && d.maxRate <= 1.00201 && d.minRate === 1,
+    'dérive : accélération douce bornée à +0,2 % (' + d.maxRate.toFixed(5) + ')'
+  );
+  check(
+    d.resyncDelta === 0 && d.droppedDelta === 0 && d.stops === 0,
+    'dérive : aucune resynchronisation ni coupure (' + d.resyncDelta + '/' + d.droppedDelta + '/' + d.stops + ')'
+  );
+  await drainPage.close();
+
+  // 4) Geste tactile en cours de lecture (Android) : un pointerdown/touchstart
   // ne doit pas remettre wsAudioNextTime à zéro et chevaucher les buffers
   // déjà planifiés (causait des grésillements à chaque appui sur la manette).
   const gestPage = await openFakeClock();
@@ -148,6 +194,7 @@ try {
     burst_max_start_s: maxStart,
     burst_stops: out.burst.audio.stops,
     realtime: out.realtime.last,
+    drain: out.drain,
     gesture: out.gesture.last,
     gesture_starts: out.gesture.starts,
     latency_hint: out.latencyHint && out.latencyHint.latencyHint,

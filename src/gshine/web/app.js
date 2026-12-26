@@ -65,9 +65,15 @@
   const ssFpsEl = document.getElementById("ssFps");
   const ssBitrateEl = document.getElementById("ssBitrate");
   const ssLatencyEl = document.getElementById("ssLatency");
+  const ssTransportEl = document.getElementById("ssTransport");
+  const ssDecodeEl = document.getElementById("ssDecode");
+  const ssPresentEl = document.getElementById("ssPresent");
   const ssRttEl = document.getElementById("ssRtt");
+  const ssAudioEl = document.getElementById("ssAudio");
+  const ssInputEl = document.getElementById("ssInput");
   const ssQueueEl = document.getElementById("ssQueue");
   const ssSkippedEl = document.getElementById("ssSkipped");
+  const ssGraphEl = document.getElementById("streamStatsGraph");
   const touchPadEl = document.getElementById("touchPad");
   const touchPadBtnEl = document.getElementById("touchPadBtn");
   const mouseGrabBtnEl = document.getElementById("mouseGrabBtn");
@@ -163,10 +169,21 @@
   // l'image sonore la plus récente.
   const WS_AUDIO_LEAD_S = 0.02;
   const WS_AUDIO_MAX_AHEAD_S = 0.15;
+  // Régulation de dérive : sans elle, une rafale réseau ou un écart d'horloge
+  // entre capture serveur et sortie audio client laisse l'avance planifiée
+  // coincée près du plafond de 150 ms. On vise ~30 ms d'avance (+6 ms de
+  // marge), en accélérant très légèrement la lecture (max +0,2 %, ~3,5 cents)
+  // pour vider la file petit à petit sans coupure ni changement vidéo/entrées.
+  const WS_AUDIO_TARGET_AHEAD_S = 0.03;
+  const WS_AUDIO_AHEAD_DEADBAND_S = 0.006;
+  const WS_AUDIO_RATE_GAIN = 0.08;
+  const WS_AUDIO_RATE_MAX = 0.002;
   let wsAudioNodes = new Set();
   let wsAudioResyncs = 0;
   let wsAudioDropped = 0;
   let wsAudioAheadS = 0;
+  let wsAudioAheadSmoothS = 0;
+  let wsAudioRate = 1;
   let wsAudioMaxAheadS = 0;
   let wsVideoCodec = null;
   let wsVideoWidth = 0;
@@ -190,11 +207,17 @@
   let wsFrameSentMs = new Map();
   let wsLatencySamples = [];
   let wsLastLatencyMs = null;
+  let wsInputLatencySamples = [];
+  let wsInputProbeSeq = 0;
+  let wsInputProbePending = null;
+  let wsInputProbeLastAt = 0;
   let wsFrameDecodeAt = new Map();
   // Instant de réception WS par séquence d'image vidéo : distingue un trou
   // réseau/transport d'un ralentissement de décodage dans le journal STUTTER.
   let wsVideoArrivedAt = new Map();
   let wsPresentWaitSamples = [];
+  let wsTransportSamples = [];
+  let wsDecodeSamples = [];
   let wsPingPending = false;
   // Pings en vol (t0 client, instant d'envoi) : l'âge du plus ancien non
   // acquitté mesure la latence de file réelle pendant un gel, avant même le
@@ -234,14 +257,27 @@
   // attente réseau/tunnel ou pile navigateur avant le handler.
   let wsLoopLagMax = 0;
   let wsLoopLastTick = 0;
-  setInterval(() => {
-    const t = performance.now();
-    if (wsLoopLastTick > 0 && videoState === "playing") {
-      const lag = t - wsLoopLastTick - 50;
-      if (lag > 20) wsLoopLagMax = Math.max(wsLoopLagMax, Math.round(lag));
+  let wsLoopLagTimer = null;
+  function startWsLoopLagMonitor() {
+    if (wsLoopLagTimer != null) return;
+    wsLoopLastTick = 0;
+    wsLoopLagTimer = setInterval(() => {
+      const t = performance.now();
+      if (wsLoopLastTick > 0 && videoState === "playing") {
+        const lag = t - wsLoopLastTick - 50;
+        if (lag > 20) wsLoopLagMax = Math.max(wsLoopLagMax, Math.round(lag));
+      }
+      wsLoopLastTick = t;
+    }, 50);
+  }
+  function stopWsLoopLagMonitor() {
+    if (wsLoopLagTimer != null) {
+      clearInterval(wsLoopLagTimer);
+      wsLoopLagTimer = null;
     }
-    wsLoopLastTick = t;
-  }, 50);
+    wsLoopLagMax = 0;
+    wsLoopLastTick = 0;
+  }
   // WebSocket audio dédiée : l'audio ne partage plus le socket TCP de la vidéo
   // (une saturation vidéo ou un tunnel lent ne peut plus couper le son).
   let wsAudioSocket = null;
@@ -315,6 +351,9 @@
   let lastTouchPadSlot = null;
   let padStatusKey = "";
   let reconnectTimer = null;
+  let reconnectAttempts = 0;
+  let reconnectNoticeShown = false;
+  let tunnelEnded = false;
   let wantConnection = false;
   let pendingLaunch = null;
   let currentGame = null;
@@ -342,6 +381,9 @@
   let streamStatsEnabled = false;
   let streamStatsTimer = null;
   let streamStatsPrev = null;
+  let streamStatsHistory = [];
+  let streamStatsQueuePeak = 0;
+  let ssGraphCtx = null;
   try {
     if (localStorage.getItem("gshine.streamStats") === "1") streamStatsEnabled = true;
   } catch (_) {}
@@ -956,10 +998,10 @@
   function releaseAllInputs() {
     if (inputWsOpen()) {
       for (const code of heldKeys) {
-        ws.send(JSON.stringify({ t: "key", code, down: false }));
+        sendInputMsg({ t: "key", code, down: false });
       }
       for (const button of heldButtons) {
-        ws.send(JSON.stringify({ t: "mouse", kind: "button", button, down: false }));
+        sendInputMsg({ t: "mouse", kind: "button", button, down: false });
       }
       ws.send(JSON.stringify({ t: "input_reset" }));
     }
@@ -990,7 +1032,7 @@
     }
     const abs = pendingAbs;
     pendingAbs = null;
-    ws.send(JSON.stringify({ t: "mouse", kind: "move", abs }));
+    sendInputMsg({ t: "mouse", kind: "move", abs });
     lastMouseSent = { kind: "move", abs, ts: Date.now() };
   }
 
@@ -1020,7 +1062,7 @@
 
   function sendMouseButton(button, down) {
     if (!inputWsOpen()) return;
-    ws.send(JSON.stringify({ t: "mouse", kind: "button", button, down }));
+    sendInputMsg({ t: "mouse", kind: "button", button, down });
     lastMouseSent = { kind: "button", button, down, ts: Date.now() };
   }
 
@@ -1168,7 +1210,7 @@
         const dx = ev.deltaX === 0 ? 0 : Math.sign(ev.deltaX) * Math.max(1, Math.min(5, Math.round(Math.abs(ev.deltaX) / 100) || 1));
         if (!dx && !dy) return;
         if (inputWsOpen()) {
-          ws.send(JSON.stringify({ t: "mouse", kind: "wheel", dx, dy }));
+          sendInputMsg({ t: "mouse", kind: "wheel", dx, dy });
           lastMouseSent = { kind: "wheel", dx, dy, ts: Date.now() };
         }
       },
@@ -1191,7 +1233,7 @@
         return true;
       }
       if (inputWsOpen()) {
-        ws.send(JSON.stringify({ t: "mouse", kind: "move", rel: [dx, dy] }));
+        sendInputMsg({ t: "mouse", kind: "move", rel: [dx, dy] });
         lastMouseSent = { kind: "move", rel: [dx, dy], ts: Date.now() };
       }
       return true;
@@ -1235,7 +1277,7 @@
     ev.preventDefault();
     heldKeys.add(ev.code);
     lastKeySent = { code: ev.code, down: true, ts: Date.now() };
-    if (inputWsOpen()) ws.send(JSON.stringify({ t: "key", code: ev.code, down: true }));
+    if (inputWsOpen()) sendInputMsg({ t: "key", code: ev.code, down: true });
   });
 
   window.addEventListener("keyup", (ev) => {
@@ -1243,7 +1285,7 @@
     ev.preventDefault();
     heldKeys.delete(ev.code);
     lastKeySent = { code: ev.code, down: false, ts: Date.now() };
-    if (inputWsOpen()) ws.send(JSON.stringify({ t: "key", code: ev.code, down: false }));
+    if (inputWsOpen()) sendInputMsg({ t: "key", code: ev.code, down: false });
   });
 
   window.addEventListener("blur", () => releaseAllInputs());
@@ -1754,6 +1796,68 @@
     ws.send(JSON.stringify({ t: "stream_fps", fps: streamFpsChoice }));
     return true;
   }
+  function sendStreamStatsFlag() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify({ t: "stream_stats", enabled: !!streamStatsEnabled }));
+    return true;
+  }
+
+  // Mesure « Entrées » : une sonde par seconde maxi, uniquement quand les
+  // stats du flux sont affichées, glissée dans un vrai message d'entrée. Le
+  // serveur répond `input_ack` avec l'heure de réception et la durée
+  // d'injection ; on en déduit réseau aller + traitement serveur.
+  function maybeAttachInputProbe(msg) {
+    if (!streamStatsEnabled) return false;
+    const now = Date.now();
+    if (wsInputProbePending) {
+      if (now - wsInputProbePending.t0 > 2000) wsInputProbePending = null;
+      else return false;
+    }
+    if (now - wsInputProbeLastAt < 1000) return false;
+    wsInputProbeLastAt = now;
+    const id = ++wsInputProbeSeq;
+    msg._p = id;
+    wsInputProbePending = { id, t0: now };
+    return true;
+  }
+
+  function sendInputMsg(msg) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    maybeAttachInputProbe(msg);
+    ws.send(JSON.stringify(msg));
+    return true;
+  }
+
+  function sendInputString(raw) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    if (streamStatsEnabled && !wsInputProbePending) {
+      try {
+        const obj = JSON.parse(raw);
+        if (maybeAttachInputProbe(obj)) {
+          ws.send(JSON.stringify(obj));
+          return true;
+        }
+      } catch (_) {}
+    }
+    ws.send(raw);
+    return true;
+  }
+
+  function handleInputAck(msg) {
+    const id = Number(msg.p);
+    if (!wsInputProbePending || wsInputProbePending.id !== id) return;
+    const t0 = wsInputProbePending.t0;
+    wsInputProbePending = null;
+    if (wsClockOffsetMs == null) return;
+    const serverTs = Number(msg.ts);
+    const applyMs = Number(msg.apply_ms);
+    if (!Number.isFinite(serverTs)) return;
+    const oneWay = serverTs - (t0 + wsClockOffsetMs);
+    if (!Number.isFinite(oneWay) || oneWay < -50 || oneWay > 2000) return;
+    const total = Math.max(0, oneWay) + (Number.isFinite(applyMs) ? Math.max(0, applyMs) : 0);
+    wsInputLatencySamples.push(total);
+    if (wsInputLatencySamples.length > 30) wsInputLatencySamples.shift();
+  }
   function sendAudioEnabled() {
     const audioSock =
       wsAudioSocket && wsAudioSocket.readyState === WebSocket.OPEN ? wsAudioSocket : null;
@@ -1807,12 +1911,35 @@
     );
   }
 
+  let lastSettingsPatch = null;
   function sendSettingsPatch(patch) {
     saveClientSettings();
     clientSavedSettings = loadClientSettings();
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    lastSettingsPatch = Object.assign({}, patch);
     ws.send(JSON.stringify({ t: "settings", ...patch }));
     return true;
+  }
+
+  function settingsAppliedSummary(st, patch, active) {
+    const ql = QUALITY_LABELS[st.quality] || st.quality;
+    const p = patch && typeof patch === "object" ? patch : null;
+    const keys = p ? Object.keys(p) : [];
+    if (keys.length) {
+      const parts = [];
+      if (keys.includes("mangohud")) {
+        const on = active && active.mangohud != null ? !!active.mangohud : !!st.mangohud;
+        return {
+          title: "MangoHud",
+          text: on ? "Perfs du jeu affichées" : "Perfs du jeu masquées",
+        };
+      }
+      if (keys.includes("quality")) parts.push(`qualité ${ql}`);
+      if (keys.includes("fps")) parts.push(`${st.fps} fps`);
+      if (keys.includes("size") || keys.includes("max_size")) parts.push(st.size);
+      if (parts.length) return { title: "Réglages appliqués", text: parts.join(" · ") };
+    }
+    return { title: "Réglages appliqués", text: `${st.fps} fps · ${st.size} · qualité ${ql}` };
   }
 
   function pendingSummary(settings, active) {
@@ -1823,11 +1950,11 @@
     }
     if (!active || settings.size !== active.size) parts.push(settings.size);
     if (!active || !!settings.mangohud !== !!active.mangohud) {
-      parts.push(settings.mangohud ? "Stats en jeu activées" : "Stats en jeu désactivées");
+      parts.push(settings.mangohud ? "MangoHud activé" : "MangoHud désactivé");
     }
     if (!parts.length) {
       parts.push(`${settings.fps} fps`, settings.size);
-      if (settings.mangohud) parts.push("Stats en jeu");
+      if (settings.mangohud) parts.push("MangoHud");
     }
     return parts.join(" · ");
   }
@@ -1968,6 +2095,27 @@
     }
     return true;
   }
+
+  // Accès par tunnel public (quick tunnel Cloudflare/Pinggy/tunnl ou accès
+  // distant hors LAN/Tailscale) : si la reconnexion échoue après coupure, le
+  // lien public est mort (nouvelle URL à chaque tunnel) — inutile de boucler
+  // indéfiniment sur « Reconnexion au flux… ».
+  function isTunneledAccess() {
+    const h = (location.hostname || "").toLowerCase();
+    if (!h) return false;
+    if (
+      h.endsWith(".trycloudflare.com") ||
+      h.endsWith(".tunnl.gg") ||
+      h.endsWith(".pinggy.link") ||
+      h.endsWith(".pinggy-free.link") ||
+      h.endsWith(".pinggy.net") ||
+      h.endsWith(".pinggy.online") ||
+      h.endsWith(".pinggy.io")
+    ) {
+      return true;
+    }
+    return isRemoteAccess();
+  }
   adaptiveController = Adaptive
     ? Adaptive.createController(
         {
@@ -2052,9 +2200,9 @@
     });
   }
   if (mangoHudToggleEl) {
-    // TK-46 : MangoHud fait partie des options « à relancer » : pendant un
-    // jeu, le serveur le met en attente (active_settings inchangé) jusqu'au
-    // clic sur Relancer ; sans jeu, il règle le prochain lancement.
+    // MangoHud bascule à chaud (sans relance) : le serveur précharge la
+    // couche masquée/visible via no_display et injecte Shift_R+F12 (XTest)
+    // quand l'état change pendant un jeu ; sans jeu, règle le prochain lancement.
     mangoHudToggleEl.addEventListener("change", () => {
       sendSettingsPatch({ mangohud: !!mangoHudToggleEl.checked });
     });
@@ -2177,6 +2325,8 @@
       // Contexte suspendu/bloqué (politique autoplay) : la file planifiée
       // avant la pause est obsolète, on repart de la trame courante.
       wsAudioNextTime = 0;
+      wsAudioAheadSmoothS = 0;
+      wsAudioRate = 1;
       try {
         const p = wsAudioCtx.resume();
         if (p && typeof p.then === "function") {
@@ -2185,6 +2335,8 @@
       } catch (_) {}
     } else if (!hadCtx) {
       wsAudioNextTime = 0;
+      wsAudioAheadSmoothS = 0;
+      wsAudioRate = 1;
     }
     // Surtout ne pas remettre wsAudioNextTime à 0 quand le contexte tourne
     // déjà : markUserGesture appelle cette fonction à chaque pointerdown /
@@ -2337,6 +2489,7 @@
 
   function notifyToast(text, opts = {}) {
     if (!notificationsEnabled) return null;
+    if (streamStatsEnabled) syncStatsToastOffset();
     const options = opts && typeof opts === "object" ? opts : {};
     const label = String(text == null ? "" : text);
     if (!label) return null;
@@ -2424,7 +2577,7 @@
   // l'âge du plus ancien donne la latence de file en temps réel.
   function maybeSendWsPing(force = false) {
     if (!wsIsOpen()) return false;
-    if (!wsVideoDecoder && wsVideoRxBytes === 0) return false;
+    if (!wsVideoDecoder && wsVideoRxBytes === 0 && !streamStatsEnabled) return false;
     const now = Date.now();
     if (!force && now - wsLastPingSentAt < ADAPTIVE_SAMPLE_INTERVAL_MS) return false;
     wsLastPingSentAt = now;
@@ -2562,6 +2715,8 @@
     wsAudioResyncs = 0;
     wsAudioDropped = 0;
     wsAudioAheadS = 0;
+    wsAudioAheadSmoothS = 0;
+    wsAudioRate = 1;
     wsAudioMaxAheadS = 0;
     wsPingPending = false;
     wsPingOutstanding = [];
@@ -2586,6 +2741,13 @@
     wsVideoArrivedAt.clear();
     wsRecentStutterEvents = [];
     wsPresentWaitSamples = [];
+    wsTransportSamples = [];
+    wsDecodeSamples = [];
+    wsInputLatencySamples = [];
+    wsInputProbePending = null;
+    wsInputProbeLastAt = 0;
+    streamStatsHistory = [];
+    streamStatsQueuePeak = 0;
     wsAdaptivePrev = null;
     wsThroughputPrev = null;
     wsLastFrameAt = 0;
@@ -2686,8 +2848,18 @@
         const decodedAt = wsFrameDecodeAt.get(frameSeq);
         if (decodedAt != null) {
           wsFrameDecodeAt.delete(frameSeq);
-          wsPresentWaitSamples.push(Math.max(0, performance.now() - decodedAt));
+          const paintWait = Math.max(0, performance.now() - decodedAt);
+          wsPresentWaitSamples.push(paintWait);
           if (wsPresentWaitSamples.length > 30) wsPresentWaitSamples.shift();
+          const arrivedStats = wsVideoArrivedAt.get(frameSeq);
+          if (arrivedStats) {
+            if (arrivedStats.age != null) {
+              wsTransportSamples.push(Math.max(0, arrivedStats.age));
+              if (wsTransportSamples.length > 30) wsTransportSamples.shift();
+            }
+            wsDecodeSamples.push(Math.max(0, decodedAt - arrivedStats.t));
+            if (wsDecodeSamples.length > 30) wsDecodeSamples.shift();
+          }
         }
       }
       const w = frame.displayWidth;
@@ -2708,78 +2880,80 @@
       // frame, copie 1:1 sans passer par le chemin de mise à l'échelle.
       if (wsCtx && wsCanvas) wsCtx.drawImage(frame, 0, 0);
       wsDecodedFrames++;
-      // Télémétrie légère des micro-trous de présentation (>= 60 ms) pour
-      // corréler côté serveur avec les images clés / la pression de file.
-      const presentNow = performance.now();
-      const presentSeq = Math.round(frame.timestamp / 1000);
-      const arrived = wsVideoArrivedAt.get(presentSeq);
-      if (arrived != null) wsVideoArrivedAt.delete(presentSeq);
-      const transportMs = arrived != null ? Math.max(0, Math.round(presentNow - arrived.t)) : 0;
-      const eventLagMs = arrived != null && arrived.lag != null ? arrived.lag : 0;
-      const presentAgeMs =
-        arrived != null && arrived.age != null
-          ? Math.max(0, Math.round(arrived.age + (presentNow - arrived.t)))
-          : null;
-      const inStartup =
-        !wsPlaybackStartedAt || presentNow - wsPlaybackStartedAt < 7000;
-      if (
-        videoState === "playing" &&
-        !inStartup &&
-        wsDecodedFrames > 1 &&
-        wsLastPresentAt > 0 &&
-        !replaceSurfaceCleared
-      ) {
-        const gap = presentNow - wsLastPresentAt;
-        if (gap >= WS_STUTTER_EVENT_MS) {
-          wsRecentStutterEvents.push({
-            at: presentNow,
-            gap: Math.round(gap),
-            age: presentAgeMs,
-          });
-          while (
-            wsRecentStutterEvents.length &&
-            presentNow - wsRecentStutterEvents[0].at > 10000
-          ) {
-            wsRecentStutterEvents.shift();
+      // Télémétrie de saccades et latence : uniquement quand l'overlay de
+      // stats du flux est activé (aucun timer ni message STUTTER sinon).
+      if (streamStatsEnabled) {
+        const presentNow = performance.now();
+        const presentSeq = Math.round(frame.timestamp / 1000);
+        const arrived = wsVideoArrivedAt.get(presentSeq);
+        if (arrived != null) wsVideoArrivedAt.delete(presentSeq);
+        const transportMs = arrived != null ? Math.max(0, Math.round(presentNow - arrived.t)) : 0;
+        const eventLagMs = arrived != null && arrived.lag != null ? arrived.lag : 0;
+        const presentAgeMs =
+          arrived != null && arrived.age != null
+            ? Math.max(0, Math.round(arrived.age + (presentNow - arrived.t)))
+            : null;
+        const inStartup =
+          !wsPlaybackStartedAt || presentNow - wsPlaybackStartedAt < 7000;
+        if (
+          videoState === "playing" &&
+          !inStartup &&
+          wsDecodedFrames > 1 &&
+          wsLastPresentAt > 0 &&
+          !replaceSurfaceCleared
+        ) {
+          const gap = presentNow - wsLastPresentAt;
+          if (gap >= WS_STUTTER_EVENT_MS) {
+            wsRecentStutterEvents.push({
+              at: presentNow,
+              gap: Math.round(gap),
+              age: presentAgeMs,
+            });
+            while (
+              wsRecentStutterEvents.length &&
+              presentNow - wsRecentStutterEvents[0].at > 10000
+            ) {
+              wsRecentStutterEvents.shift();
+            }
+          }
+          if (gap >= WS_STUTTER_LOG_MS && presentNow - wsStutterReportAt >= 1000) {
+            wsStutterReportAt = presentNow;
+            const loopLag = wsLoopLagMax;
+            wsLoopLagMax = 0;
+            const pressureRecent =
+              wsServerPressureAt > 0 &&
+              presentNow - wsServerPressureAt <= WS_PRESSURE_RECENT_MS;
+            try {
+              if (wsIsOpen()) {
+                ws.send(
+                  JSON.stringify({
+                    t: "stutter",
+                    gap: Math.round(gap),
+                    transport_ms: transportMs,
+                    age_ms: presentAgeMs != null ? presentAgeMs : 0,
+                    event_lag_ms: eventLagMs,
+                    loop_lag_ms: loopLag,
+                    rtt_ms: Number.isFinite(wsRttMs) ? Math.round(wsRttMs) : 0,
+                    queue: wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0,
+                    pressure: pressureRecent ? 1 : 0,
+                    pressure_ms: pressureRecent ? wsServerPressureMs : 0,
+                    bitrate: lastServerQuality && lastServerQuality.bitrate
+                      ? lastServerQuality.bitrate
+                      : 0,
+                    throughput_bps:
+                      wsThroughputPrev && wsThroughputPrev.bps
+                        ? Math.round(wsThroughputPrev.bps)
+                        : 0,
+                    resyncs: wsResyncs,
+                  })
+                );
+              }
+            } catch (_) {}
           }
         }
-        if (gap >= WS_STUTTER_LOG_MS && presentNow - wsStutterReportAt >= 1000) {
-          wsStutterReportAt = presentNow;
-          const loopLag = wsLoopLagMax;
-          wsLoopLagMax = 0;
-          const pressureRecent =
-            wsServerPressureAt > 0 &&
-            presentNow - wsServerPressureAt <= WS_PRESSURE_RECENT_MS;
-          try {
-            if (wsIsOpen()) {
-              ws.send(
-                JSON.stringify({
-                  t: "stutter",
-                  gap: Math.round(gap),
-                  transport_ms: transportMs,
-                  age_ms: presentAgeMs != null ? presentAgeMs : 0,
-                  event_lag_ms: eventLagMs,
-                  loop_lag_ms: loopLag,
-                  rtt_ms: Number.isFinite(wsRttMs) ? Math.round(wsRttMs) : 0,
-                  queue: wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0,
-                  pressure: pressureRecent ? 1 : 0,
-                  pressure_ms: pressureRecent ? wsServerPressureMs : 0,
-                  bitrate: lastServerQuality && lastServerQuality.bitrate
-                    ? lastServerQuality.bitrate
-                    : 0,
-                  throughput_bps:
-                    wsThroughputPrev && wsThroughputPrev.bps
-                      ? Math.round(wsThroughputPrev.bps)
-                      : 0,
-                  resyncs: wsResyncs,
-                })
-              );
-            }
-          } catch (_) {}
-        }
+        wsLastPresentAt = presentNow;
+        recordWsLatencySample(frame);
       }
-      wsLastPresentAt = presentNow;
-      if (streamStatsEnabled) recordWsLatencySample(frame);
       wsVideoWidth = w;
       wsVideoHeight = h;
       if (wsDecodedFrames === 1) setStatus("média reçu");
@@ -2867,8 +3041,25 @@
         const ahead = Math.max(0, start - now);
         wsAudioAheadS = ahead;
         if (ahead > wsAudioMaxAheadS) wsAudioMaxAheadS = ahead;
+        // Lissage de l'avance (la gigue d'arrivée fait varier `now` de
+        // quelques ms) puis régulation douce du taux de lecture : on
+        // n'accélère que si l'avance dépasse la cible, jamais en dessous
+        // (le minimum reste WS_AUDIO_LEAD_S), pour ne pas ajouter de retard.
+        wsAudioAheadSmoothS =
+          wsAudioAheadSmoothS > 0
+            ? wsAudioAheadSmoothS * 0.9 + ahead * 0.1
+            : ahead;
+        const excess =
+          wsAudioAheadSmoothS -
+          (WS_AUDIO_TARGET_AHEAD_S + WS_AUDIO_AHEAD_DEADBAND_S);
+        const targetRate =
+          excess > 0
+            ? 1 + Math.min(WS_AUDIO_RATE_MAX, excess * WS_AUDIO_RATE_GAIN)
+            : 1;
+        wsAudioRate += (targetRate - wsAudioRate) * 0.1;
         const node = wsAudioCtx.createBufferSource();
         node.buffer = buf;
+        if (node.playbackRate) node.playbackRate.value = wsAudioRate;
         node.connect(wsAudioCtx.destination);
         node.onended = () => {
           wsAudioNodes.delete(node);
@@ -2876,7 +3067,7 @@
         };
         wsAudioNodes.add(node);
         node.start(start);
-        wsAudioNextTime = start + buf.duration;
+        wsAudioNextTime = start + buf.duration / wsAudioRate;
       } else {
         wsAudioDropped++;
       }
@@ -3031,17 +3222,19 @@
         }
       }
       wsLastFrameAt = now;
-      const arrivalAge =
-        wsClockOffsetMs != null && Number.isFinite(sentMs) && sentMs > 0
-          ? Math.max(0, Math.round(Date.now() - sentMs + wsClockOffsetMs))
-          : null;
-      const eventLag =
-        Number.isFinite(evTs) && evTs > 0 && evTs <= now + 1000
-          ? Math.max(0, Math.round(now - evTs))
-          : null;
-      wsVideoArrivedAt.set(seq, { t: now, age: arrivalAge, lag: eventLag });
-      while (wsVideoArrivedAt.size > 240) {
-        wsVideoArrivedAt.delete(wsVideoArrivedAt.keys().next().value);
+      if (streamStatsEnabled) {
+        const arrivalAge =
+          wsClockOffsetMs != null && Number.isFinite(sentMs) && sentMs > 0
+            ? Math.max(0, Math.round(Date.now() - sentMs + wsClockOffsetMs))
+            : null;
+        const eventLag =
+          Number.isFinite(evTs) && evTs > 0 && evTs <= now + 1000
+            ? Math.max(0, Math.round(now - evTs))
+            : null;
+        wsVideoArrivedAt.set(seq, { t: now, age: arrivalAge, lag: eventLag });
+        while (wsVideoArrivedAt.size > 240) {
+          wsVideoArrivedAt.delete(wsVideoArrivedAt.keys().next().value);
+        }
       }
       wsVideoRxBytes += buf.byteLength;
       if (wsVideoRxBytes - wsLastAckBytes >= WS_ACK_BYTES_STEP) sendWsAck(false);
@@ -3111,6 +3304,7 @@
         const q = wsVideoDecoder.decodeQueueSize;
         wsQueueMax = Math.max(wsQueueMax, q);
         wsQueuePeak = Math.max(wsQueuePeak, q);
+        if (streamStatsEnabled) streamStatsQueuePeak = Math.max(streamStatsQueuePeak, q);
       } catch (e) {
         wsErrors.push("decode: " + (e && e.message ? e.message : String(e)));
         wsAwaitKeyframe = true;
@@ -3202,21 +3396,23 @@
       wsLastFrameAt > 0 && (videoState === "playing" || wsDecodedFrames > 0)
         ? Math.max(0, nowMs - wsLastFrameAt)
         : 0;
-    while (
-      wsRecentStutterEvents.length &&
-      nowMs - wsRecentStutterEvents[0].at > WS_STUTTER_EVENT_WINDOW_MS
-    ) {
-      wsRecentStutterEvents.shift();
-    }
     let stutterCount = 0;
     let stutterMaxMs = 0;
     let stutterAgeMs = 0;
-    for (const ev of wsRecentStutterEvents) {
-      if (ev.age == null || ev.age < WS_STUTTER_EVENT_AGE_MS) continue;
-      stutterCount++;
-      if (ev.gap > stutterMaxMs) {
-        stutterMaxMs = ev.gap;
-        stutterAgeMs = ev.age;
+    if (streamStatsEnabled) {
+      while (
+        wsRecentStutterEvents.length &&
+        nowMs - wsRecentStutterEvents[0].at > WS_STUTTER_EVENT_WINDOW_MS
+      ) {
+        wsRecentStutterEvents.shift();
+      }
+      for (const ev of wsRecentStutterEvents) {
+        if (ev.age == null || ev.age < WS_STUTTER_EVENT_AGE_MS) continue;
+        stutterCount++;
+        if (ev.gap > stutterMaxMs) {
+          stutterMaxMs = ev.gap;
+          stutterAgeMs = ev.age;
+        }
       }
     }
     const pressureRecent =
@@ -3263,11 +3459,36 @@
     );
   }
 
+  // Les toasts sont fixés en haut à droite : quand les stats du flux sont
+  // visibles au même endroit, on les décale juste sous l'overlay des stats
+  // pour éviter que les notifications masquent les mesures.
+  function syncStatsToastOffset() {
+    if (!toastsEl) return;
+    const show =
+      !!streamStatsEnabled &&
+      !!streamStatsOverlayEl &&
+      !streamStatsOverlayEl.hidden &&
+      !streamStatsOverlayEl.closest("[hidden]");
+    document.body.classList.toggle("stream-stats-visible", show);
+    if (!show) {
+      toastsEl.style.removeProperty("--toasts-top-stats");
+      return;
+    }
+    const rect = streamStatsOverlayEl.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      toastsEl.style.setProperty(
+        "--toasts-top-stats",
+        Math.max(0, Math.round(rect.bottom + 8)) + "px"
+      );
+    }
+  }
+
   function updateStreamStatsVisibility() {
     if (!streamStatsOverlayEl) return;
     const show = !!streamStatsEnabled && streamStatsActive();
     streamStatsOverlayEl.hidden = !show;
     if (!show) streamStatsPrev = null;
+    syncStatsToastOffset();
   }
 
   function setStreamStatText(el, text) {
@@ -3278,6 +3499,12 @@
     return wsLatencySamples.slice(-30);
   }
 
+  function streamStatsSampleMedian(samples) {
+    if (!samples.length) return null;
+    const sorted = samples.slice(-30).sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  }
+
   function streamStatsLatencyMedian() {
     const win = streamStatsLatencyWindow();
     if (!win.length) return null;
@@ -3285,22 +3512,103 @@
     return sorted[Math.floor(sorted.length / 2)];
   }
 
+  function streamStatsAudioLatencyMs() {
+    if (!audioEnabled || !wsAudioCtx) return null;
+    const base = typeof wsAudioCtx.baseLatency === "number" ? wsAudioCtx.baseLatency : 0;
+    const output = typeof wsAudioCtx.outputLatency === "number" ? wsAudioCtx.outputLatency : 0;
+    const ms = (Math.max(0, wsAudioAheadS) + base + output) * 1000;
+    return Number.isFinite(ms) ? Math.max(0, ms) : null;
+  }
+
+  function resetStreamStatsGraph() {
+    streamStatsHistory = [];
+    streamStatsQueuePeak = 0;
+    if (!ssGraphCtx && ssGraphEl) {
+      try { ssGraphCtx = ssGraphEl.getContext("2d"); } catch (_) { ssGraphCtx = null; }
+    }
+    if (ssGraphCtx && ssGraphEl) {
+      ssGraphCtx.clearRect(0, 0, ssGraphEl.width, ssGraphEl.height);
+    }
+  }
+
+  function drawStreamStatsGraph() {
+    if (!ssGraphEl) return;
+    if (!ssGraphCtx) {
+      try { ssGraphCtx = ssGraphEl.getContext("2d"); } catch (_) { ssGraphCtx = null; }
+    }
+    const ctx = ssGraphCtx;
+    if (!ctx) return;
+    const w = ssGraphEl.width;
+    const h = ssGraphEl.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "rgba(255,255,255,.07)";
+    ctx.fillRect(0, h - 1, w, 1);
+    const pts = streamStatsHistory;
+    if (pts.length < 2) return;
+    const slots = 60;
+    const start = slots - pts.length;
+    const xAt = (i) => ((start + i) / (slots - 1)) * (w - 1);
+    let maxLat = 80;
+    for (const p of pts) {
+      if (p.lat != null && Number.isFinite(p.lat) && p.lat > maxLat) maxLat = p.lat;
+    }
+    maxLat *= 1.12;
+    // Courbe de latence image (50 ms de marge en bas pour les saccades).
+    const plotH = h - 14;
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < pts.length; i++) {
+      const lat = pts[i].lat;
+      if (lat == null || !Number.isFinite(lat)) {
+        started = false;
+        continue;
+      }
+      const x = xAt(i);
+      const y = h - 4 - Math.min(1, Math.max(0, lat) / maxLat) * (plotH - 2);
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.strokeStyle = "rgba(128,178,255,.95)";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    // Saccades (trous >= 80 ms) : bâtonnets rouges en bas, hauteur selon le trou.
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (!p.stutters && !p.maxGap) continue;
+      const x = xAt(i);
+      const bh = Math.min(plotH, 4 + Math.min(60, (p.maxGap || 80) - 60) * 0.5);
+      ctx.fillStyle = "rgba(255,105,105,.9)";
+      ctx.fillRect(Math.max(0, x - 1), h - bh, 2, bh);
+    }
+    // Resynchronisations décodeur : petits traits oranges en haut.
+    for (let i = 0; i < pts.length; i++) {
+      if (!pts[i].resyncs) continue;
+      const x = xAt(i);
+      ctx.fillStyle = "rgba(255,178,92,.9)";
+      ctx.fillRect(Math.max(0, x - 1), 0, 2, 3);
+    }
+  }
+
   function pollStreamStats() {
     if (!streamStatsEnabled || !streamStatsOverlayEl) return;
     updateStreamStatsVisibility();
     if (!streamStatsActive()) return;
     const nowMs = performance.now();
+    const prev = streamStatsPrev;
     const totalBytes = wsVideoBytes + wsAudioBytes;
     let fps = null;
     let bps = null;
-    if (streamStatsPrev) {
-      const dt = (nowMs - streamStatsPrev.nowMs) / 1000;
+    if (prev) {
+      const dt = (nowMs - prev.nowMs) / 1000;
       if (dt > 0) {
-        fps = Math.max(0, (wsDecodedFrames - streamStatsPrev.frames) / dt);
-        bps = Math.max(0, ((totalBytes - streamStatsPrev.bytes) * 8) / dt);
+        fps = Math.max(0, (wsDecodedFrames - prev.frames) / dt);
+        bps = Math.max(0, ((totalBytes - prev.bytes) * 8) / dt);
       }
     }
-    streamStatsPrev = { nowMs, frames: wsDecodedFrames, bytes: totalBytes };
     maybeSendWsPing(false);
     let qTxt = "—";
     const mode = (lastServerQuality && lastServerQuality.mode) || (qualitySelect && qualitySelect.value);
@@ -3333,17 +3641,15 @@
         ? Adaptive.formatBitrate(bps)
         : Math.round(bps / 1000) + " kbit/s"
     );
+    const msText = (v) => (v == null ? "—" : Math.max(0, Math.round(v)) + " ms");
     const latMed = streamStatsLatencyMedian();
-    setStreamStatText(
-      ssLatencyEl,
-      latMed == null ? "—" : Math.max(0, Math.round(latMed)) + " ms"
-    );
+    setStreamStatText(ssLatencyEl, msText(latMed));
     if (ssLatencyEl) {
       const win = streamStatsLatencyWindow();
       const maxLat = win.length ? Math.max.apply(null, win) : null;
       const title =
         latMed == null
-          ? "Latence image estimée (serveur → affichage)"
+          ? "Image totale : envoi serveur → affichage (hors rendu du jeu et synchro écran)"
           : "Médiane " +
             Math.round(latMed) +
             " ms" +
@@ -3354,21 +3660,65 @@
             " (hors rendu du jeu et synchro écran)";
       if (ssLatencyEl.title !== title) ssLatencyEl.title = title;
     }
+    setStreamStatText(ssTransportEl, msText(streamStatsSampleMedian(wsTransportSamples)));
+    setStreamStatText(ssDecodeEl, msText(streamStatsSampleMedian(wsDecodeSamples)));
+    const presentMed = streamStatsSampleMedian(wsPresentWaitSamples);
+    setStreamStatText(
+      ssPresentEl,
+      presentMed == null ? "—" : presentMed < 1 ? "<1 ms" : Math.round(presentMed) + " ms"
+    );
     setStreamStatText(
       ssRttEl,
       wsRttMs == null || !Number.isFinite(Number(wsRttMs))
         ? "—"
         : Math.max(0, Math.round(Number(wsRttMs))) + " ms"
     );
-    setStreamStatText(ssQueueEl, String(wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0));
+    setStreamStatText(ssAudioEl, msText(streamStatsAudioLatencyMs()));
+    setStreamStatText(ssInputEl, msText(streamStatsSampleMedian(wsInputLatencySamples)));
+    const queueNow = wsVideoDecoder ? wsVideoDecoder.decodeQueueSize : 0;
+    const queuePeak = Math.max(streamStatsQueuePeak, queueNow);
+    streamStatsQueuePeak = queueNow;
+    setStreamStatText(
+      ssQueueEl,
+      queuePeak > queueNow ? `${queueNow} · pic ${queuePeak}` : String(queueNow)
+    );
     setStreamStatText(
       ssSkippedEl,
       wsSkippedFrames + (wsResyncs > 0 ? ` · ${wsResyncs} resync` : "")
     );
+    let stutters = 0;
+    let stutterMaxGap = 0;
+    if (prev) {
+      for (const ev of wsRecentStutterEvents) {
+        if (ev.at <= prev.nowMs) continue;
+        stutters++;
+        if (ev.gap > stutterMaxGap) stutterMaxGap = ev.gap;
+      }
+    }
+    const resyncDelta = prev ? Math.max(0, wsResyncs - (prev.resyncs || 0)) : 0;
+    streamStatsHistory.push({
+      lat: latMed,
+      stutters,
+      maxGap: stutterMaxGap,
+      resyncs: resyncDelta,
+    });
+    if (streamStatsHistory.length > 60) streamStatsHistory.shift();
+    streamStatsPrev = {
+      nowMs,
+      frames: wsDecodedFrames,
+      bytes: totalBytes,
+      resyncs: wsResyncs,
+    };
+    drawStreamStatsGraph();
   }
+
+  window.addEventListener("resize", () => {
+    if (streamStatsEnabled) syncStatsToastOffset();
+  });
 
   function startStreamStatsLoop() {
     if (streamStatsTimer != null) return;
+    startWsLoopLagMonitor();
     streamStatsTimer = setInterval(pollStreamStats, 500);
   }
 
@@ -3377,7 +3727,9 @@
       clearInterval(streamStatsTimer);
       streamStatsTimer = null;
     }
+    stopWsLoopLagMonitor();
     streamStatsPrev = null;
+    resetStreamStatsGraph();
   }
 
   function setStreamStatsEnabled(enabled, opts = {}) {
@@ -3387,6 +3739,7 @@
       localStorage.setItem("gshine.streamStats", streamStatsEnabled ? "1" : "0");
     } catch (_) {}
     if (!opts.fromProfile) saveClientProfileStreamStats(streamStatsEnabled);
+    sendStreamStatsFlag();
     if (streamStatsEnabled) {
       startStreamStatsLoop();
       pollStreamStats();
@@ -3956,6 +4309,7 @@
       sendLaunch();
       return;
     }
+    resetReconnectState();
     wantConnection = true;
     connectBtn.disabled = true;
     if (!ws) connect();
@@ -4127,6 +4481,9 @@
     const socket = ws;
     ws.onopen = () => {
       if (ws !== socket) return;
+      reconnectAttempts = 0;
+      reconnectNoticeShown = false;
+      tunnelEnded = false;
       setStatus("connecté, attente de l'image…");
       if (recoveredAfterDrop) {
         recoveredAfterDrop = false;
@@ -4139,6 +4496,7 @@
       sendPadsRoster();
       sendStreamSize();
       sendStreamFps();
+      sendStreamStatsFlag();
       sendAudioEnabled();
       const saved = loadClientSettings();
       if (saved) {
@@ -4183,6 +4541,8 @@
       const typ = msg.type || msg.t;
       if (typ === "video_init") {
         handleWsVideoInit(msg);
+      } else if (typ === "input_ack") {
+        handleInputAck(msg);
       } else if (typ === "audio_init") {
         handleWsAudioInit(msg);
       } else if (typ === "ws_pong") {
@@ -4406,6 +4766,12 @@
           if (msg.changed !== false && !msg.error) {
             const st = msg.settings;
             const ql = QUALITY_LABELS[st.quality] || st.quality;
+            const patch =
+              msg.patch && typeof msg.patch === "object" && Object.keys(msg.patch).length
+                ? msg.patch
+                : lastSettingsPatch;
+            const applied = settingsAppliedSummary(st, patch, msg.active_settings);
+            lastSettingsPatch = null;
             if (msg.pending) {
               const pend = pendingSummary(st, msg.active_settings);
               notifyToast(
@@ -4418,8 +4784,8 @@
                 );
               }
             } else {
-              notifyToast(`${st.fps} fps · ${st.size} · qualité ${ql}`, {
-                title: msg.restart ? "Réglages appliqués — relance" : "Réglages appliqués",
+              notifyToast(applied.text, {
+                title: msg.restart ? "Réglages appliqués — relance" : applied.title,
                 kind: "info",
               });
               if (currentGame) {
@@ -4433,6 +4799,8 @@
                 );
               }
             }
+          } else if (msg.changed === false) {
+            lastSettingsPatch = null;
           }
         }
       } else if (typ === "quality") {
@@ -4499,19 +4867,61 @@
     };
   }
 
+  const TUNNEL_RECONNECT_MAX_ATTEMPTS = 2;
+  function resetReconnectState() {
+    if (reconnectTimer != null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectAttempts = 0;
+    reconnectNoticeShown = false;
+    tunnelEnded = false;
+  }
+
   function scheduleReconnect() {
-    if (!wantConnection || reconnectTimer) return;
+    if (!wantConnection || reconnectTimer || tunnelEnded) return;
+    const tunneled = isTunneledAccess();
+    if (tunneled && reconnectAttempts >= TUNNEL_RECONNECT_MAX_ATTEMPTS) {
+      tunnelEnded = true;
+      recoveredAfterDrop = false;
+      clearVideoFrame();
+      setVideoUi(
+        "stopped",
+        "Tunnel terminé",
+        "Le tunnel public a été coupé ou son lien a expiré. Demande un nouveau lien à l'hôte puis recharge la page."
+      );
+      notifyToast(
+        "Le tunnel public a été coupé ou son lien a expiré. Demande un nouveau lien à l'hôte.",
+        { title: "Tunnel terminé", kind: "error", duration: 8000 }
+      );
+      setStatus("tunnel terminé — demande un nouveau lien à l'hôte");
+      updateLaunchUi();
+      return;
+    }
     recoveredAfterDrop = true;
     clearVideoFrame();
-    setVideoUi("waiting", "Flux interrompu", "Reconnexion au flux en cours…");
-    notifyToast("Reconnexion au flux en cours…", {
-      title: "Connexion perdue",
-      kind: "warning",
-    });
+    if (!reconnectNoticeShown) {
+      reconnectNoticeShown = true;
+      if (tunneled) {
+        setVideoUi("waiting", "Tunnel interrompu", "Tentative de reconnexion au tunnel…");
+        notifyToast("Tentative de reconnexion au tunnel…", {
+          title: "Tunnel interrompu",
+          kind: "warning",
+        });
+      } else {
+        setVideoUi("waiting", "Flux interrompu", "Reconnexion au flux en cours…");
+        notifyToast("Reconnexion au flux en cours…", {
+          title: "Connexion perdue",
+          kind: "warning",
+        });
+      }
+    }
     armVideoFrameWatch();
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      if (wantConnection) connect();
+      if (!wantConnection || tunnelEnded) return;
+      reconnectAttempts++;
+      connect();
     }, 1500);
   }
 
@@ -4530,6 +4940,7 @@
       });
       setStatus("aucun jeu sélectionné");
     }
+    resetReconnectState();
     wantConnection = true;
     connectBtn.disabled = true;
     connect(!noGame);
@@ -4818,7 +5229,7 @@
   const virtualHeldKeys = new Set();
   function sendVirtualKey(code, down) {
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    ws.send(JSON.stringify({ t: "key", code, down: !!down }));
+    sendInputMsg({ t: "key", code, down: !!down });
     return true;
   }
   function releaseVirtualKeys() {
@@ -5261,13 +5672,13 @@
     }
     const slot = touchPadSlot();
     if (lastTouchPadSlot !== null && slot !== lastTouchPadSlot && inputWsOpen()) {
-      ws.send(neutralMessage(lastTouchPadSlot));
+      sendInputString(neutralMessage(lastTouchPadSlot));
     }
     const msg = touchPadMessage(slot);
     if (!force && msg === lastTouchPadMsg && slot === lastTouchPadSlot) return;
     lastTouchPadMsg = msg;
     lastTouchPadSlot = slot;
-    if (inputWsOpen()) ws.send(msg);
+    if (inputWsOpen()) sendInputString(msg);
   }
 
   function releaseTouchPadPointers(sendNeutral = true) {
@@ -5283,7 +5694,7 @@
     }
     const neutralMsg = lastTouchPadSlot !== null ? touchPadMessage(lastTouchPadSlot) : null;
     if (sendNeutral && lastTouchPadSlot !== null && inputWsOpen() && lastTouchPadMsg !== neutralMsg) {
-      ws.send(neutralMessage(lastTouchPadSlot));
+      sendInputString(neutralMessage(lastTouchPadSlot));
     }
     lastTouchPadMsg = neutralMsg;
   }
@@ -7186,7 +7597,7 @@
       if (changed || !lastPadMsgs.has(slot)) {
         const msg = readGamepad(gp, slot);
         if (lastPadMsgs.get(slot) !== msg) {
-          ws.send(msg);
+          sendInputString(msg);
           lastPadMsgs.set(slot, msg);
         }
       }
@@ -7214,7 +7625,7 @@
   // Hooks de test : injecter l'état d'une manette sans matériel, etc.
   window.__gshineSendPad = (pad) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ t: "pad", ...pad }));
+      sendInputMsg({ t: "pad", ...pad });
     }
   };
   window.__gshinePadOrder = () => padOrder.slice();
@@ -7312,6 +7723,8 @@
       resyncs: wsAudioResyncs,
       dropped: wsAudioDropped,
       aheadS: wsAudioAheadS,
+      aheadSmoothS: wsAudioAheadSmoothS,
+      rate: wsAudioRate,
       maxAheadS: wsAudioMaxAheadS,
       ctxState: wsAudioCtx ? wsAudioCtx.state : null,
     };
@@ -7486,12 +7899,12 @@
   });
   window.__gshineSendKey = (code, down) => {
     if (inputWsOpen()) {
-      ws.send(JSON.stringify({ t: "key", code, down: !!down }));
+      sendInputMsg({ t: "key", code, down: !!down });
     }
   };
   window.__gshineSendMouse = (payload) => {
     if (inputWsOpen()) {
-      ws.send(JSON.stringify({ t: "mouse", ...payload }));
+      sendInputMsg({ t: "mouse", ...payload });
     }
   };
   window.__gshineTogglePointerLock = () => {
@@ -7544,18 +7957,24 @@
     fps: ssFpsEl ? ssFpsEl.textContent : "",
     bitrate: ssBitrateEl ? ssBitrateEl.textContent : "",
     latency: ssLatencyEl ? ssLatencyEl.textContent : "",
+    transport: ssTransportEl ? ssTransportEl.textContent : "",
+    decode: ssDecodeEl ? ssDecodeEl.textContent : "",
+    present: ssPresentEl ? ssPresentEl.textContent : "",
     latencyMs: wsLastLatencyMs,
     latencyMedianMs: streamStatsLatencyMedian(),
-    presentWaitMedianMs: (() => {
-      const w = wsPresentWaitSamples.slice();
-      if (!w.length) return null;
-      w.sort((a, b) => a - b);
-      return w[Math.floor(w.length / 2)];
-    })(),
+    transportMedianMs: streamStatsSampleMedian(wsTransportSamples),
+    decodeMedianMs: streamStatsSampleMedian(wsDecodeSamples),
+    presentWaitMedianMs: streamStatsSampleMedian(wsPresentWaitSamples),
     latencyMaxMs: wsLatencySamples.length ? Math.max.apply(null, wsLatencySamples) : null,
     clockOffsetMs: wsClockOffsetMs,
     rtt: ssRttEl ? ssRttEl.textContent : "",
     rttMs: wsRttMs,
+    audio: ssAudioEl ? ssAudioEl.textContent : "",
+    audioLatencyMs: streamStatsAudioLatencyMs(),
+    input: ssInputEl ? ssInputEl.textContent : "",
+    inputLatencyMs: streamStatsSampleMedian(wsInputLatencySamples),
+    historyPoints: streamStatsHistory.length,
+    graphStutterPoints: streamStatsHistory.filter((p) => p.stutters || p.maxGap).length,
     queue: ssQueueEl ? ssQueueEl.textContent : "",
     skipped: ssSkippedEl ? ssSkippedEl.textContent : "",
   });
@@ -7604,6 +8023,8 @@
     audioResyncs: wsAudioResyncs,
     audioDropped: wsAudioDropped,
     audioAheadS: wsAudioAheadS,
+    audioAheadSmoothS: wsAudioAheadSmoothS,
+    audioRate: wsAudioRate,
     audioMaxAheadS: wsAudioMaxAheadS,
     audioBaseLatency:
       wsAudioCtx && typeof wsAudioCtx.baseLatency === "number" ? wsAudioCtx.baseLatency : null,

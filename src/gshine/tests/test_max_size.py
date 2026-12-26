@@ -56,7 +56,7 @@ class TestResolutionMax(unittest.TestCase):
 
     def test_changement_max_size_pendant_jeu_en_attente_puis_relance(self) -> None:
         # Comportement couvert par les tests unitaires Rust du Manager :
-        # résolution/fps/mangohud -> pending_settings puis plan de relance explicite.
+        # résolution/fps -> pending_settings puis plan de relance explicite.
         for needle in (
             "fn resolution_ou_fps_en_attente_puis_plan_de_relance",
             "fn reglages_sans_jeu_et_persistance",

@@ -1,5 +1,5 @@
 // Client Playwright de la preuve TK-21 : réglages en temps réel — qualité à
-// chaud, FPS/résolution/mangohud en attente avec bouton Relancer explicite.
+// chaud, FPS/résolution en attente avec bouton Relancer explicite, MangoHud à chaud.
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -318,64 +318,44 @@ try {
     gamePath,
   };
 
-  // 4 bis. MangoHud (TK-46) : option « à relancer » comme FPS/résolution.
+  // 4 bis. MangoHud : bascule à chaud (aucune relance, PID inchangé).
   const pidBeforeMango = stFps.pid;
   const framesBeforeMango = await page.evaluate(() => window.__gshineVideoUi().frames || 0);
   await page.click('#mangoHudToggle');
   await page.waitForFunction(
     () => {
       const p = window.__gshinePendingSettings();
-      return p.pending === true && p.buttonHidden === false && /stats/i.test(p.text || '');
+      return p.pending === false;
     },
     null,
     { timeout: 8000 }
   );
-  const stMangoPending = await waitStatus(
+  const stMangoHot = await waitStatus(
     (s) =>
       s.running === true &&
       s.pid === pidBeforeMango &&
-      s.pending_restart === true &&
-      s.settings &&
-      s.settings.mangohud === true &&
-      s.active_settings &&
-      s.active_settings.mangohud === false
-  );
-  await sleep(400);
-  out.steps.pendingMango = {
-    oldPid: pidBeforeMango,
-    pidAliveOld: pidAlive(pidBeforeMango),
-    status: stMangoPending,
-    pendingUi: await page.evaluate(() => window.__gshinePendingSettings()),
-    framesBefore: framesBeforeMango,
-    framesAfter: await page.evaluate(() => window.__gshineVideoUi().frames || 0),
-    toasts: await page.evaluate(() => window.__gshineToastsState().items),
-    wsCount: await page.evaluate(() => window.__wsCount),
-  };
-  await page.screenshot({ path: path.join(shotDir, 'tk46-mango-pending.png') });
-  out.shots.pendingMango = path.join(shotDir, 'tk46-mango-pending.png');
-  await page.click('#applyRestartBtn');
-  const stMango = await waitStatus(
-    (s) =>
-      s.running === true &&
-      s.pid != null &&
-      s.pid !== pidBeforeMango &&
       s.pending_restart === false &&
       s.settings &&
       s.settings.mangohud === true &&
       s.active_settings &&
       s.active_settings.mangohud === true
   );
-  out.steps.restartMango = {
+  await sleep(400);
+  out.steps.mangoHot = {
     oldPid: pidBeforeMango,
-    oldPidAlive: pidAlive(pidBeforeMango),
-    newPid: stMango.pid,
-    newPidAlive: pidAlive(stMango.pid),
-    status: stMango,
+    pidAliveOld: pidAlive(pidBeforeMango),
+    status: stMangoHot,
+    pendingUi: await page.evaluate(() => window.__gshinePendingSettings()),
+    framesBefore: framesBeforeMango,
+    framesAfter: await page.evaluate(() => window.__gshineVideoUi().frames || 0),
+    toasts: await page.evaluate(() => window.__gshineToastsState().items),
     wsCount: await page.evaluate(() => window.__wsCount),
   };
+  await page.screenshot({ path: path.join(shotDir, 'tk46-mango-hot.png') });
+  out.shots.mangoHot = path.join(shotDir, 'tk46-mango-hot.png');
   await waitPlayingFrames(page, 3);
   await sleep(200);
-  out.steps.restartMangoAfter = {
+  out.steps.mangoHotAfter = {
     video: await page.evaluate(() => window.__gshineVideoUi()),
     launchUi: await page.evaluate(() => window.__gshineLaunchUi()),
     pendingUi: await page.evaluate(() => window.__gshinePendingSettings()),

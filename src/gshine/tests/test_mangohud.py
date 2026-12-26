@@ -30,10 +30,14 @@ class TestCommandeEtEnvMangoHud(unittest.TestCase):
 
     def test_env_masque_le_jeu_et_signale_l_option(self) -> None:
         mgr = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
-        self.assertIn('command.env("MANGOHUD", if settings.mangohud { "1" } else { "0" });', mgr)
+        # MangoHud est toujours préchargé (masqué par no_display=1 si décoché)
+        # pour permettre la bascule dynamique Shift_R+F12 via XTest.
+        self.assertIn('command.env("MANGOHUD", "1");', mgr)
         self.assertIn('command.env("GSHINE_MANGOHUD", "1");', mgr)
-        self.assertIn('command.env_remove("GSHINE_MANGOHUD");', mgr)
-        self.assertIn('command.env_remove("MANGOHUD_CONFIG");', mgr)
+        self.assertIn('"no_display=0"', mgr)
+        self.assertIn('"no_display=1"', mgr)
+        self.assertIn('command.env("MANGOHUD_CONFIG", combined_cfg);', mgr)
+        self.assertIn('"read_cfg"', mgr)
 
     def test_defaut_desactive_et_cli(self) -> None:
         main = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
@@ -57,6 +61,8 @@ class TestFrontMangoHud(unittest.TestCase):
         main = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
         self.assertIn('id="mangoHudToggle"', html)
         self.assertIn('<input id="mangoHudToggle" type="checkbox">', html)
+        self.assertIn("Afficher les perfs du jeu (MangoHud)</label>", html)
+        self.assertNotIn("> Afficher les stats</label>", html)
         for needle in (
             "mangoHudToggleEl",
             "mangohud: !!(mangoHudToggleEl && mangoHudToggleEl.checked)",
@@ -67,6 +73,7 @@ class TestFrontMangoHud(unittest.TestCase):
         for needle in (
             "build_gamescope_command",
             'command.env("MANGOHUD"',
+            'command.env("MANGOHUD_CONFIG"',
             '"fps", "size", "max_size", "quality", "mangohud"',
         ):
             self.assertTrue(needle in mgr or needle in sinh, needle)

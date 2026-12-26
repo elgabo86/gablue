@@ -134,6 +134,8 @@ class TestFrontEtDocsTempsReel(unittest.TestCase):
             "Application des nouveaux réglages",
             "video.pause()",
             "Réglages appliqués — relance",
+            "settingsAppliedSummary",
+            "Perfs du jeu affichées",
             "Réglages refusés",
             "lastServerQuality",
         ):

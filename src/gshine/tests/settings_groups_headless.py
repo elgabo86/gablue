@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Preuve headless TK-46 (sans jeu/gamescope) : groupes de réglages.
 
-Vérifie la séparation visuelle « À chaud » (Qualité) / « À relancer » (FPS,
-Résolution, MangoHud, bandeau + Relancer), la bascule MangoHud envoyée en WS
+Vérifie la séparation visuelle « À chaud » (Qualité, MangoHud) / « À relancer »
+(FPS, Résolution, bandeau + Relancer), la bascule MangoHud envoyée en WS
 settings et le rendu desktop + mobile.
 
 Usage : .venv/bin/python tests/settings_groups_headless.py [--json-out fichier]

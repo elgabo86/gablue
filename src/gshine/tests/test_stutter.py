@@ -67,6 +67,32 @@ class TestEncodeurEtTransport(unittest.TestCase):
         for needle in ("decodeCeiling", "decodeQueueSize", "framesDropped", "decodeCongestionPersistMs"):
             self.assertIn(needle, adaptive)
 
+    def test_stats_serveur_desactivees_sans_overlay(self) -> None:
+        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        for needle in (
+            "stream_stats: AtomicBool",
+            "set_stream_stats",
+            "stream_stats_enabled",
+            '"stream_stats" =>',
+            "if sess.ctl.stream_stats_enabled()",
+            "if stats_enabled",
+            "send_input_probe_ack",
+            "input_ack",
+        ):
+            self.assertIn(needle, srv)
+        for needle in (
+            "sendStreamStatsFlag",
+            't: "stream_stats"',
+            "if (streamStatsEnabled)",
+            "startWsLoopLagMonitor",
+            "stopWsLoopLagMonitor",
+            "streamStatsHistory",
+        ):
+            self.assertIn(needle, APP)
+        # Par défaut décoché et persisté dans le cache local + profil serveur.
+        self.assertIn("let streamStatsEnabled = false;", APP)
+        self.assertIn('localStorage.setItem("gshine.streamStats"', APP)
+
     def test_audio_ws_file_bornee(self) -> None:
         for needle in (
             "WS_AUDIO_MAX_AHEAD_S = 0.15",

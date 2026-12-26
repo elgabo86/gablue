@@ -1,5 +1,6 @@
-// Client Playwright de la preuve TK-16 : MangoHud absent par défaut, visible
-// dans le flux quand l'option est cochée.
+// Client Playwright de la preuve TK-16 : MangoHud préchargé masqué par défaut
+// (no_display=1), visible à chaud pendant la partie via Shift_R+F12 (XTest)
+// sans relancer le jeu, puis masqué de nouveau.
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,11 +20,7 @@ async function status() {
 
 async function captureVideoFrame(page, file) {
   const dataUrl = await page.evaluate(() => {
-    const v = document.getElementById('video');
-    const c = document.createElement('canvas');
-    c.width = v.videoWidth;
-    c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+    const c = document.getElementById('wsCanvas');
     return c.toDataURL('image/png');
   });
   fs.writeFileSync(file, Buffer.from(dataUrl.split(',')[1], 'base64'));
@@ -89,18 +86,8 @@ try {
   out.statusOff = await status();
   out.shots.off = path.join(shotDir, 'tk16-off.png');
   await captureVideoFrame(page, out.shots.off);
-  await page.click('#stopBtn');
-  await page.waitForFunction(
-    () => {
-      const l = window.__gshineLaunchUi();
-      return l.currentGame === null && l.launchDisabled === false;
-    },
-    null,
-    { timeout: 15000 }
-  );
-  await sleep(150);
 
-  // Activer MangoHud et relancer.
+  // Activer MangoHud PENDANT la partie : bascule à chaud sans relance.
   await page.evaluate(() => { const b = document.getElementById('settingsSubmenuBtn'); if (b && b.getAttribute('aria-expanded') === 'false') b.click(); });
   await sleep(120);
   await page.click('#mangoHudToggle');
@@ -108,24 +95,38 @@ try {
     checked: document.getElementById('mangoHudToggle').checked,
     settings: window.__gshineSettings(),
   }));
-  await page.evaluate(() => {
-    const b = document.querySelector('.game-row.selected .game-launch-btn') || document.querySelector('.game-row .game-launch-btn');
-    if (!b) throw new Error('bouton de lancement introuvable');
-    b.click();
-  });
   await page.waitForFunction(
-    () => {
-      const v = window.__gshineVideoUi();
-      return v.state === 'playing' && v.overlayHidden === true && (v.frames || 0) > 5;
+    async () => {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      const s = await r.json();
+      return s.active_settings && s.active_settings.mangohud === true && s.pending_restart === false;
     },
     null,
-    { timeout: 30000 }
+    { timeout: 8000 }
   );
-  await sleep(3000);
+  await sleep(900);
   out.steps.on = await page.evaluate(() => window.__gshineVideoUi());
   out.statusOn = await status();
   out.shots.on = path.join(shotDir, 'tk16-on.png');
   await captureVideoFrame(page, out.shots.on);
+
+  // Masquer de nouveau à chaud.
+  await page.click('#mangoHudToggle');
+  await page.waitForFunction(
+    async () => {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      const s = await r.json();
+      return s.active_settings && s.active_settings.mangohud === false && s.pending_restart === false;
+    },
+    null,
+    { timeout: 8000 }
+  );
+  await sleep(900);
+  out.steps.off2 = await page.evaluate(() => window.__gshineVideoUi());
+  out.statusOff2 = await status();
+  out.shots.off2 = path.join(shotDir, 'tk16-off2.png');
+  await captureVideoFrame(page, out.shots.off2);
+
   out.launchLog = await page.evaluate(() => window.__launchLog);
   await page.click('#stopBtn');
   await page.waitForFunction(

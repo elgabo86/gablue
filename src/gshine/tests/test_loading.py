@@ -55,6 +55,50 @@ class TestOverlayStatic(unittest.TestCase):
         ):
             self.assertIn(needle, html)
 
+    def test_stats_flux_libelles_clairs(self) -> None:
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        js = (ROOT / "web/app.js").read_text(encoding="utf-8")
+        for needle in (
+            ">Image totale</span>",
+            'id="ssTransport"',
+            ">Réseau image</span>",
+            ">Décodage</span>",
+            ">Affichage</span>",
+            ">Réseau A/R</span>",
+            ">Audio</span>",
+            ">Entrées</span>",
+            ">File décodeur (img)</span>",
+            ">Images ignorées</span>",
+            'id="streamStatsGraph"',
+            ">30 s · image</span>",
+            "rouge = saccade",
+        ):
+            self.assertIn(needle, html)
+        for needle in (
+            "streamStatsSampleMedian",
+            "streamStatsAudioLatencyMs",
+            "ssTransportEl",
+            "ssDecodeEl",
+            "ssPresentEl",
+            "ssAudioEl",
+            "ssInputEl",
+            "wsTransportSamples",
+            "wsDecodeSamples",
+            "drawStreamStatsGraph",
+            "streamStatsHistory",
+            "stream_stats",
+            "input_ack",
+            "maybeAttachInputProbe",
+            "startWsLoopLagMonitor",
+            "stopWsLoopLagMonitor",
+            "WS_AUDIO_TARGET_AHEAD_S",
+            "WS_AUDIO_RATE_MAX",
+            "wsAudioAheadSmoothS",
+            "wsAudioRate",
+            "<1 ms",
+        ):
+            self.assertIn(needle, js)
+
     def test_js_etats_video(self) -> None:
         js = (ROOT / "web/app.js").read_text(encoding="utf-8")
         for needle in (

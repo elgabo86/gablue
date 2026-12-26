@@ -912,19 +912,31 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `{ latencyHint: "interactive" }`, file de planification bornée
   (`WS_AUDIO_MAX_AHEAD_S = 0.15`, `WS_AUDIO_LEAD_S = 0.02`) : quand
   `wsAudioNextTime - currentTime` dépasse 150 ms (rafale tunnel/TCP ou
-  décodeur qui rattrape), `stopWsAudioNodes()` coupe et déconnecte les
-  `AudioBufferSourceNode` en attente, `wsAudioResyncs`/`wsAudioDropped`
-  comptent, puis la trame courante repart à `now + 0.02` (au lieu d'empiler
-  les buffers et de dériver de plusieurs secondes) ; `onended` retire les
-  nœuds joués. Les trames reçues hors contexte `running` sont abandonnées
-  (`wsAudioDropped`). `__gshineTransport()` expose `audioResyncs`,
-  `audioDropped`, `audioAheadS`, `audioMaxAheadS`, `audioBaseLatency`,
-  `audioOutputLatency`, `audioDecoderQueue` ; `android_4g.mjs` les reporte
-  aussi. Hook de test `__gshineTestAudioChunk()`. Preuve headless (sans
-  gamescope) : `python3 tests/ws_audio_headless.py` (AudioContext
-  simulé horloge figée : 40 trames → 2 resyncs, 28 buffers abandonnés,
-  maxAhead 0,150 s ; temps réel 30 trames → 0 resync, maxAhead 0,020 s,
-  latencyHint interactive). Non-régression audio WS : `ws_transport_headless.py`.
+  décodeur qui rattrape), la trame entrante est abandonnée sans couper les
+  `AudioBufferSourceNode` déjà planifiés (`wsAudioResyncs`/`wsAudioDropped`
+  comptent), puis la trame suivante repart sous la borne ; `onended` retire
+  les nœuds joués. Les trames reçues hors contexte `running` sont abandonnées
+  (`wsAudioDropped`). **Régulation de dérive** : l'avance planifiée
+  (`wsAudioNextTime - currentTime`), qui ne redescendait jamais après une
+  rafale et dérivait avec l'horloge de sortie jusqu'au plafond de 150 ms, est
+  lissée (`wsAudioAheadSmoothS`, EMA 0,9/0,1) et une accélération douce
+  (`node.playbackRate`) est appliquée seulement au-delà de
+  `WS_AUDIO_TARGET_AHEAD_S + WS_AUDIO_AHEAD_DEADBAND_S` (30 + 6 ms), bornée à
+  `WS_AUDIO_RATE_MAX = 0.002` (+0,2 %, ~3,5 cents, inaudible) avec gain
+  `WS_AUDIO_RATE_GAIN = 0.08` et lissage `wsAudioRate` ; `wsAudioNextTime`
+  avance de `buf.duration / wsAudioRate`. Jamais de ralentissement sous
+  `WS_AUDIO_LEAD_S` ; uniquement le chemin audio (aucun effet sur la
+  vidéo/les entrées). `__gshineTransport()` expose `audioResyncs`,
+  `audioDropped`, `audioAheadS`, `audioAheadSmoothS`, `audioRate`,
+  `audioMaxAheadS`, `audioBaseLatency`, `audioOutputLatency`,
+  `audioDecoderQueue` ; `android_4g.mjs` les reporte aussi. Hook de test
+  `__gshineTestAudioChunk()`. Preuve headless (sans gamescope) :
+  `python3 tests/ws_audio_headless.py` (AudioContext simulé horloge figée :
+  rafale bornée sans `stop`, maxAhead 0,150 s ; temps réel 30 trames →
+  0 resync, maxAhead 0,020 s ; dérive : 8 trames d'avance ~0,09 s → file
+  vidée progressivement vers ~0,05 s en 20 s, taux max ≤ 1,002, 0 resync/0
+  perte ; `latencyHint` interactive). Non-régression audio WS :
+  `ws_transport_headless.py`.
 - **Tunnel Cloudflare sur demande (TK-38)** : au démarrage, `main_async`
   appelle `TunnelManager::init()` — état `idle`, **aucune requête réseau ni
   `cloudflared`** ; ce n'est que sur demande explicite (tray/page ou
@@ -1221,22 +1233,41 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   padding de lignes (largeurs non multiples de 4) compacté par `pack_i420` ;
   l'échelle de qualité par session (`video_scale`) est appliquée dans
   `GshineVp8Encoder.encode` (thread d'encodage), jamais sur la boucle asyncio.
-- **Option MangoHud (TK-16)** : case `#mangoHudToggle` dans l'en-tête
-  (décochée par défaut, non persistée), incluse dans `currentSettings()`
-  (`mangohud: bool`) et transmise au WS `launch` (`raw_settings` accepte
-  `mangohud`) ; `GET /api/status` l'expose dans `settings` ; CLI
-  `--mangohud` (défaut faux) alimente `GameManager.default_settings`.
-  `normalize_settings` valide `mangohud` strictement booléen.
-  `build_gamescope_command` n'ajoute **pas** `--mangoapp` : l'overlay passe
-  uniquement par la couche du jeu (`MANGOHUD=1` + `GSHINE_MANGOHUD=1` quand
-  activé ; `MANGOHUD=0` + retrait de `MANGOHUD_CONFIG` sinon). Un `--mangoapp`
-  en plus provoquait un **double overlay** sur les `.wgp` (gwine voit
-  `MANGOHUD=1` et enveloppe Wine avec `mangohud` en plus du MangoApp de
-  gamescope). En headless c'est de toute façon la couche MangoHud du jeu
-  (`MANGOHUD=1`, ex. Vulkan/vkcube) qui est capturée. Preuve headless :
-  `python3 tests/mangohud_headless.py` (vkcube, captures
-  `~/.cache/opencode/tk16-off.png` et `tk16-on.png`, zone haut-gauche sans pixels
-  clairs par défaut puis activée, log sans `--mangoapp`).
+- **Option MangoHud (TK-16, bascule à chaud 26/12)** : case
+  `#mangoHudToggle` libellée « Afficher les perfs du jeu (MangoHud) » (pour
+  ne pas la confondre avec « Afficher les stats du flux ») dans le groupe
+  « à chaud », décochée par défaut, incluse
+  dans `currentSettings()` (`mangohud: bool`) et transmise au WS `launch`
+  (`raw_settings` accepte `mangohud`) ; `GET /api/status` l'expose dans
+  `settings` ; CLI `--mangohud` (défaut faux) alimente
+  `GameManager.default_settings`. `normalize_settings` valide `mangohud`
+  strictement booléen. `build_gamescope_command` n'ajoute **pas**
+  `--mangoapp` : l'overlay passe uniquement par la couche du jeu. Un
+  `--mangoapp` en plus provoquait un **double overlay** sur les `.wgp` (gwine
+  voit `MANGOHUD=1` et enveloppe Wine avec `mangohud` en plus du MangoApp de
+  gamescope). **MangoHud est toujours préchargé** (`MANGOHUD=1` +
+  `GSHINE_MANGOHUD=1`) afin de pouvoir basculer sans relancer : une couche
+  Vulkan/OpenGL ne peut plus être ajoutée après le démarrage du processus.
+  `MANGOHUD_CONFIG` reçoit `read_cfg,no_display=0|1` (concaténé après
+  l'éventuel `MANGOHUD_CONFIG` hérité) : `read_cfg` est **obligatoire** pour
+  que `~/.config/MangoHud/MangoHud.conf` (config unique de gpad/Gablue
+  Manager : `horizontal`, `fps_limit`, couleurs, `toggle_hud=Shift_R+F12`…)
+  reste lu ; les clés passées dans `MANGOHUD_CONFIG` sont réappliquées après
+  le fichier et gagnent. **Gshine ne modifie jamais `MangoHud.conf`** ; seule
+  la visibilité (`no_display`) est surchargée le temps du processus Gshine,
+  donc pendant un flux la case Gshine décide de l'affichage même si gpad a
+  coché « Masqué » globalement (le reste de la config gpad s'applique). Limite
+  connue : des clés legacy `mangohud_layout`/`fps_limit` restantes dans les
+  options gwine/LGP réécriraient `MANGOHUD_CONFIG` sans `no_display`.
+  Pendant un jeu, changer `mangohud` dans `apply_settings` ne met plus en
+  attente : `GameManager.toggle_mangohud_hot()` injecte `Shift_R+F12` par une
+  connexion `XTestInput` dédiée (maintenu ~220 ms, `check_keybinds` de
+  MangoHud lit toutes les 100 ms), `active_settings.mangohud` est mis à jour,
+  log `MANGOHUD: stats en jeu affichées|masquées à chaud (sans relance)`.
+  Preuve headless : `python3 tests/mangohud_headless.py` (vkcube, un seul
+  lancement, captures `tk16-off.png` / `tk16-on.png` / `tk16-off2.png`, zone
+  haut-gauche sans pixels clairs puis activée puis masquée, même PID, logs
+  sans `--mangoapp`).
 - **Mode qualité auto (TK-17)** : option `"auto"` acceptée par
   `normalize_settings`/CLI (`--quality auto`) ; `auto` est désormais le défaut
   (`DEFAULT_QUALITY`), le preset fixe de repli reste `medium`.
@@ -1343,6 +1374,19 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `__gshineNotify/ToastsState/ClearToasts` (alias `__lgpWebstream*`). Preuve
   headless : `python3 tests/notifications_headless.py` (fake_game,
   capture `~/.cache/opencode/tk19-toast-launch.png`).
+  **Coupure de tunnel (26/12)** : sur un accès tunnel public
+  (`isTunneledAccess()` : `*.trycloudflare.com`, `*.tunnl.gg`, `*.pinggy.*`
+  ou accès distant hors LAN/Tailscale), une fermeture WS affiche « Tunnel
+  interrompu — tentative de reconnexion » **une seule fois** puis, après
+  `TUNNEL_RECONNECT_MAX_ATTEMPTS = 2` échecs (≈3 s), passe en état terminal
+  « Tunnel terminé » (overlay + toast, `tunnelEnded=true`) et **arrête la
+  boucle de reconnexion** (le quick tunnel mort ne revient jamais sans
+  nouvelle URL) ; le bouton ▶ ou un lancement réinitialise l'état
+  (`resetReconnectState()`). En local/LAN/Tailscale la reconnexion continue
+  sans re-spammer de toast (un seul « Connexion perdue », puis « Connexion
+  rétablie »). Preuve manuelle : serveur jetable + `MAP
+  dead.trycloudflare.com 127.0.0.1`, arrêt serveur → overlay « Tunnel
+  terminé », aucun toast répété.
 - **Manettes multi-PC, noms et glisser-déposer (TK-20)** : identité de poste
   serveur stable persistée dans `CACHE_DIR/station.json` (`station_identity()` :
   `id` `pc-…`, `hostname`, `default_name` = nom d'hôte court, surcharge
@@ -1454,12 +1498,14 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
 - **Réglages en temps réel (TK-21, révisé)** : les sélecteurs FPS/résolution/
   qualité et MangoHud envoient `{t:"settings", <clé>: valeur}` (patch) ; le
   serveur normalise avec `desired_settings()` et `GameManager.apply_settings` :
-  valeur identique → ack `changed:false` ; **qualité seule** → mise à jour à
-  chaud (`self.settings`, `_sync_source_quality`, `apply_run_quality` sur
-  toutes les sessions, `broadcast_quality_states`), aucun redémarrage ;
-  **FPS/résolution/MangoHud pendant un jeu ne relancent plus** : ils sont
-  mémorisés dans `pending_settings` (`pending:true`, `settings` = choisis,
-  `active_settings` = run courant) et `/api/status` expose `pending_restart`.
+  valeur identique → ack `changed:false` ; **qualité et MangoHud seuls** → mise
+  à jour à chaud (`quality` : `self.settings`, `_sync_source_quality`,
+  `apply_run_quality` sur toutes les sessions, `broadcast_quality_states` ;
+  `mangohud` : `toggle_mangohud_hot()` XTest `Shift_R+F12` + réglage actif
+  mis à jour), aucun redémarrage ; **FPS/résolution pendant un jeu ne
+  relancent plus** : ils sont mémorisés dans `pending_settings` (`pending:true`,
+  `settings` = choisis, `active_settings` = run courant) et `/api/status`
+  expose `pending_restart`.
   Côté page : bandeau `#pendingSettings` « En attente : … » + bouton
   `#applyRestartBtn` **Relancer** qui envoie `{t:"restart"}` ; le serveur
   (`restart_pending`) relance le même jeu via `_start_locked` (même chemin
@@ -1472,24 +1518,29 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   overlay « Relance de … » + pause/reprise vidéo, toast « Réglages en
   attente » ou « Réglages appliqués — relance », erreur → « Réglages
   refusés », hooks `__gshinePendingSettings()` ; `lastServerQuality` couvre
-  tous les modes. **Groupes visuels (TK-46)** : deux blocs `.settings` sans
-  libellé technique visible (retour utilisateur : « à chaud et à relancer
-  c'est moche / pas utile ») — `data-settings-group="live"` (Qualité +
-  `#qualityEffective`, `aria-label="Réglage immédiat"`) et
-  `data-settings-group="restart"` (FPS, Résolution, case `#mangoHudToggle`,
-  `#pendingSettings`, `#applyRestartBtn`, bordure/fond ambrés + liseré,
-  `aria-label="Réglage après relance"`). La case MangoHud a maintenant un
+  tous les modes. **Groupes visuels (TK-46, déplacé 26/12)** : deux blocs
+  `.settings` sans libellé technique visible — `data-settings-group="live"`
+  (Qualité + `#qualityEffective` + case `#mangoHudToggle`,
+  `aria-label="Réglage immédiat"`) et `data-settings-group="restart"` (FPS,
+  Résolution, `#pendingSettings`, `#applyRestartBtn`, bordure/fond ambrés +
+  liseré, `aria-label="Réglage après relance"`). La case MangoHud a un
   listener `change` → `sendSettingsPatch({mangohud})` : pendant un jeu le
-  serveur la met en `pending_settings` comme FPS/résolution
-  (`active_settings.mangohud` inchangé) jusqu'au clic Relancer ; sans jeu,
-  règle le prochain lancement. `pendingSummary(settings, active)` n'affiche
-  que les champs réellement différents (dont « MangoHud activé/désactivé »).
-  Preuves : `tests/settings_groups_headless.py` (sans jeu : groupes distincts
-  sans libellés, MangoHud → WS settings + `/api/status`, desktop/mobile) et
-  `python3 tests/live_settings_headless.py` (qualité low à chaud PID
-  inchangé, résolution/FPS/MangoHud en attente SANS relance puis clic
-  Relancer, 4 lancements, spectateur rejoint/rechargé ; à relancer quand aucun
-  jeu utilisateur n'est actif).
+  serveur bascule l'overlay à chaud (aucune relance, `pending:false`) et le
+  reflète dans `active_settings` ; sans jeu, règle le prochain lancement.
+  `pendingSummary(settings, active)` n'affiche que les champs réellement
+  différents (FPS/résolution ; la comparaison MangoHud reste en filet pour un
+  serveur plus ancien). Le toast « Réglages appliqués » n'affiche plus que les
+  champs du patch (`msg.patch` diffusé par le serveur, repli
+  `lastSettingsPatch` côté page) : MangoHud seul → titre « MangoHud » /
+  « Perfs du jeu affichées|masquées » sans rappeler résolution/qualité ;
+  qualité seule → « qualité Basse » ; FPS/résolution → leurs valeurs seules.
+  Preuves :
+  `tests/settings_groups_headless.py` (sans jeu : groupes distincts sans
+  libellés, MangoHud dans le groupe à chaud → WS settings + `/api/status`,
+  desktop/mobile) et `python3 tests/live_settings_headless.py` (qualité low à
+  chaud PID inchangé, résolution/FPS en attente SANS relance puis clic
+  Relancer, MangoHud à chaud PID inchangé, 3 lancements, spectateur
+  rejoint/rechargé ; à relancer quand aucun jeu utilisateur n'est actif).
 - **Résolution max du jeu et plafond gamescope (TK-22, renommé 23/12/2026)** :
   UI un sélecteur `#sizeSelect` « Résolution max du jeu »
   (480p/720p/1080p/1440p/2160p, défaut 1080p) qui envoie `{size, max_size}`
@@ -1772,15 +1823,49 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   écartées (pas de gain) : `vapostproc` GPU, caps NV12 précoces sans
   `videoconvert`, `use-bufferpool=false`/`max-buffers=2`, suppression de
   `h264parse`, `cpb-size`. Côté client, le canvas WS demande un contexte 2D
-  `desynchronized: true` (moins d'attente du compositeur sous Chromium) et
-  les stats du flux affichent une ligne **Latence image** = médiane mesurée
-  de l'âge de l'image entre son envoi serveur (`sent_ms` de l'en-tête WS) et
-  sa peinture canvas, horloge serveur calée via `ts` de `ws_pong` (~1–2 ms en
-  loopback ; hors rendu du jeu et synchro écran, donc plus bas que la mesure
-  glass-to-glass du banc) ; le ping RTT reste sur la ligne **RTT réseau**,
-  hooks `__gshineStreamStatsState()` (`latency`, `latencyMedianMs`,
-  `latencyMaxMs`, `clockOffsetMs`) et `__gshineTransport()` (`latencyMs`,
-  `latencyMedianMs`).
+  `desynchronized: true` (moins d'attente du compositeur sous Chromium).
+  Stats du flux clarifiées 26/12 (libellés explicites, unités) :
+  **Image totale** = médiane de l'âge de l'image entre son envoi serveur
+  (`sent_ms` de l'en-tête WS) et sa peinture canvas, horloge serveur calée via
+  `ts` de `ws_pong` (~1–2 ms en loopback ; hors rendu du jeu et synchro
+  écran, donc plus bas que la mesure glass-to-glass du banc), décomposée en
+  **Réseau image** = envoi serveur → réception WS, **Décodage** = réception →
+  sortie du décodeur, **Affichage** = sortie décodeur → dessin canvas ;
+  **Réseau A/R** = ping WebSocket (à ne pas confondre avec la latence image ni
+  une mesure de latence des entrées jusqu'au jeu) ; **Audio** = avance de
+  lecture planifiée (`wsAudioAheadS`) + `baseLatency`/`outputLatency` du
+  `AudioContext` (hors capture/encodage) ; **Entrées** = sonde `input_ack`
+  (une par seconde maxi, glissée dans un vrai message clavier/souris/manette
+  uniquement quand les stats sont affichées) : réseau aller (`ts` serveur −
+  `t0` − décalage d'horloge) + durée d'injection XTest/uinput côté serveur ;
+  hors moteur du jeu et affichage. **File décodeur (img)** affiche la file
+  courante et son pic sur 0,5 s (`0 · pic 2`) ; **Affichage** affiche `<1 ms`
+  car la peinture est immédiate (même callback WebCodecs, médiane sous la
+  milliseconde) ; **Images ignorées** en images. Un mini-graphique canvas
+  196×48 (`#streamStatsGraph`) montre les 30 dernières secondes (60 points à
+  0,5 s) : courbe bleue de l'image totale, bâtonnets rouges des saccades
+  (trous ≥ 80 ms, hauteur selon le trou) et traits oranges des
+  resynchronisations décodeur ; dessiné seulement à chaque poll quand
+  l'overlay est visible (aucun rAF/timer dédié). **Ressources** : stats
+  désactivées par défaut (`streamStatsEnabled=false`, préférence
+  `localStorage gshine.streamStats` + profil serveur `stream_stats`) ; hors
+  overlay aucun échantillon de latence, aucune carte
+  `wsFrameSentMs/wsFrameDecodeAt/wsVideoArrivedAt`, aucun timer 50 ms de loop
+  lag (`startWsLoopLagMonitor`/`stopWsLoopLagMonitor`), aucun message
+  `STUTTER` ni log serveur de tailles de trames. La page envoie
+  `{t:"stream_stats",enabled}` à l'ouverture/au toggle ; côté serveur
+  `VideoCtl.stream_stats` (par spectateur) autorise `VIDEO: tailles 5s`,
+  `trame non clé volumineuse` et `STUTTER` seulement s'il est actif. Hooks
+  `__gshineStreamStatsState()` (`latency`, `transport`, `decode`, `present`,
+  `audio`, `input`, `latencyMedianMs`, `transportMedianMs`,
+  `decodeMedianMs`, `presentWaitMedianMs`, `audioLatencyMs`,
+  `inputLatencyMs`, `historyPoints`, `graphStutterPoints`, `latencyMaxMs`,
+  `clockOffsetMs`) et `__gshineTransport()` (`latencyMs`,
+  `latencyMedianMs`). Les toasts
+  (`#toasts`) sont décalés sous l'overlay quand les stats sont visibles
+  (`body.stream-stats-visible`, variable `--toasts-top-stats` calculée depuis
+  `rect.bottom + 8` dans `syncStatsToastOffset()` appelée par la boucle,
+  `notifyToast` et `resize`) pour ne jamais recouvrir les mesures.
   **Décomposition 23/12/2026** : la lecture brute du nœud PipeWire de gamescope
   (sans encodeur ni client) donne déjà ~31 ms d'âge médian à 1280x720@60 et
   ~48 ms à 960x540@30 (cible de test qui se rend à 60 fps libre, phase
