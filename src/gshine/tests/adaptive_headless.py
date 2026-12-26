@@ -259,12 +259,12 @@ def main() -> int:
             errors,
         )
         check(
-            all(ch["bitrate"] <= 12000000 for ch in changes),
-            "jamais au-dessus du cran max (12 Mbit/s)",
+            all(ch["bitrate"] <= 16000000 for ch in changes),
+            "jamais au-dessus du cran max (16 Mbit/s)",
             errors,
         )
         check(
-            up["adaptive"]["controller"]["bitrate"] == 12000000
+            up["adaptive"]["controller"]["bitrate"] == 16000000
             and up["adaptive"]["controller"]["effective"] == "veryhigh",
             f"plafond max atteint : {up['adaptive']['controller']['bitrate']} {up['adaptive']['controller']['effective']}",
             errors,
@@ -274,7 +274,7 @@ def main() -> int:
         check(len(up_msgs) == len(changes), f"messages WS adaptive up : {len(up_msgs)}/{len(changes)}", errors)
         srv_up = after_up["adaptive"].get("serverQuality") or {}
         check(
-            srv_up.get("bitrate") == 12000000
+            srv_up.get("bitrate") == 16000000
             and srv_up.get("scale") == 1.0
             and srv_up.get("effective") == "veryhigh",
             f"serveur au cran haut : {srv_up}",
@@ -289,7 +289,7 @@ def main() -> int:
             and "échelle=0.75" in srv_text
             and "débit=1225000" in srv_text
             and "échelle=0.5" in srv_text
-            and "débit=12000000" in srv_text
+            and "débit=16000000" in srv_text
             and "échelle=1 " in srv_text,
             "logs serveur QUALITE avec débits/échelles attendus",
             errors,

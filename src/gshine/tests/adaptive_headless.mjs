@@ -165,7 +165,7 @@ try {
     });
   });
 
-  // Récupération progressive type CUBIC après ~1 s stable, plafonnée à 12 Mbit/s.
+  // Récupération progressive type CUBIC après ~1 s stable, plafonnée à 16 Mbit/s.
   out.steps.up = await page.evaluate(() => {
     const good = {
       lossRate: 0,

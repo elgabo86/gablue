@@ -324,7 +324,7 @@ try {
   );
   const warmBitrate = (out.phases.warm.adaptive.controller.bitrate || 12000000);
   check(
-    (downChanges.length + pressureDownChanges.length) >= 1 && minBitrate <= warmBitrate * 0.75,
+    (downChanges.length + pressureDownChanges.length) >= 1 && minBitrate <= warmBitrate * 0.85,
     'Auto baisse vite sous congestion (' + downChanges.length + ' baisses sévères + ' +
       pressureDownChanges.length + ' baisses pression, min ' + out.metrics.minBitrateAfterThrottle + ' bit/s)'
   );

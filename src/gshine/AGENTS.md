@@ -1239,8 +1239,8 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   (`DEFAULT_QUALITY`), le preset fixe de repli reste `medium`.
   Contrôleur client `web/adaptive.js` (UMD `GshineAdaptive`, testable sous Node)
   inspire RTT/MACCA : départ 2,5 Mbit/s (Moyenne, échelle 0,75), plafond
-  12 Mbit/s (débit du cran Haute fixe, échelle 1,0 ; « Très haute » à partir de
-  12 Mbit/s), plancher 400 kbit/s (Basse, 0,5), seuils de
+  16 Mbit/s (cran fixe Très haute, échelle 1,0), plancher 400 kbit/s
+  (Basse, 0,5), seuils de
   cran effectif 1,4 Mbit/s (Moyenne), 6,0 Mbit/s (Haute — auparavant 3,9 : le
   passage 0,75→1,0 y baissait le débit par pixel sous celui de la Moyenne,
   d'où une image High parfois moins bonne) et 12,0 Mbit/s (Très haute) ;
@@ -1251,7 +1251,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   au plus un changement par seconde. L'horloge CUBIC part de `lastDecreaseAt`
   s'il existe, sinon du début de session (`startedAt`) : sans baisse préalable
   le gain restait bloqué au minimum 5 %/s (≈29 s pour High) ; désormais High
-  en ~6 s et plafond 12 Mbit/s (Très haute) en ~9 s (toujours +25 %/s max, test
+  en ~6 s et plafond 16 Mbit/s (Très haute) en ~10–11 s (toujours +25 %/s max, test
   `adaptive_controller_test.cjs::testMonteeAutoRapideSansBaissePrealable`).
   **Démarrage sans détour par Basse** : la page marque les échantillons des
   7 premières secondes après la première image (`wsPlaybackStartedAt`,
@@ -1259,10 +1259,10 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   (`gel`, `jitter`, `jitter_buffer`, `pic`) dues au chargement du jeu, tout en
   gardant `rtt`, `pertes`, `serveur` et `decodeur`. Au lancement, Auto passe
   donc directement de Moyenne à Haute sans chute en Basse ni remontée de
-  20 s (`testDemarrageIgnoreCadence`). Une pression de file pendant ce
-  démarrage gèle seulement la montée (aucune baisse ni verrouillage de
-  plafond) : Auto ne grimpe plus à l'aveugle pendant 7 s pour redescendre
-  ensuite. `availableIncomingBitrate` est
+  20 s (`testDemarrageIgnoreCadence`). La pression de file serveur
+  (`serverPressure`/`pressure_ms`) reste une **télémétrie** (journal STUTTER)
+  et n'entre plus dans les décisions : elle ne baisse plus le débit et ne gèle
+  plus la montée (26/12/2026, cf. bloc dédié). `availableIncomingBitrate` est
   volontairement **ignoré** (19/12/2026) : selon le navigateur il reflète le
   débit réellement reçu et chute sur une scène calme/statique ou un
   chargement, ce qui déclenchait une cascade jusqu'à 400 kbit/s (image très
@@ -1282,7 +1282,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   toutes les sessions au lancement. Hooks `__gshineAdaptiveState/Feed/Pause/
   Reset` (alias `__lgpWebstream*`). Preuve headless :
   `python3 tests/adaptive_headless.py` (fake_game, congestion
-  simulée puis récupération jusqu'à 12 Mbit/s, capture
+  simulée puis récupération jusqu'à 16 Mbit/s, capture
   `~/.cache/opencode/tk17-auto.png`).
 - **Couper le son arrête l’envoi audio serveur (23/12/2026)** : le client
   envoie `{t:"audio", enabled:bool}` à l'ouverture WS et à chaque bascule 🔊/🔇 ;
@@ -2262,31 +2262,35 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `GSHINE_WEB_DIR=<repo>/web` par défaut : sans ça les harnais testaient la
   copie installée `/usr/share/gshine/web` (prioritaire dans `find_web_dir`)
   au lieu du client du dépôt.
-- **Plus de saccade Très haute → Haute et Très haute stable (26/12/2026)** :
-  constat dans `server.log` (tunnel Cloudflare, GoldenEye) : Auto grimpait
-  jusqu'à 16 Mbit/s pendant les 7 s de démarrage (pression ignorée par la
-  grâce `startup`), le changement de débit à 15,7 Mbit/s forçait une image clé
-  IDR de 206 Ko (≈150 ms sur un tunnel ~12–13 Mbit/s) puis la pression de
-  100 ms faisait chuter à 10,1 Mbit/s → passage « Très haute » → « Haute »
-  pile au moment de la saccade ; le plafond de pression verrouillé à 10,1 Mbit/s
-  (re-sondage +3 %/60 s) rendait ensuite « Très haute » (≥ 12 Mbit/s) rare.
-  Correctifs : **plafond Auto ramené à 12 Mbit/s** (`AUTO_MAX_BITRATE`,
-  `DEFAULT_CONFIG.maxBitrate = QUALITY_BITRATES.high`) — débit du cran Haute
-  fixe, sous la capacité du tunnel, plus d'image clé à 16 Mbit/s ni de chute
-  de pression à ~10 Mbit/s ; « Très haute » 16 Mbit/s reste un cran fixe
-  manuel ; **baisse de débit sous pression** : le serveur vide la file vidéo
-  des deltas de l'ancien débit (`VideoBacklog::resync_for_bitrate_drop`, sans
-  incrémenter `dropped_frames` pour ne pas déclencher de baisse sévère) et
-  laisse l'IDR du nouveau débit reprendre la file ; **pression de file
-  signalée dès 50 ms** par le serveur
-  (`PRESSURE_MIN_AGE_MS = 50`) mais baisse déclenchée par la page seulement
-  au-delà de 100 ms (`pressure_ms`), ce qui gèle la montée Auto sans image clé
-  IDR ni fausse baisse de gigue tunnel ; pression pendant la grâce de
-  démarrage : gèle la montée sans baisse ni horloge de persistance.
-  Preuves : `node tests/adaptive_controller_test.cjs` (dont
-  `testPressionCourteGeleMonteeSansBaisser`,
-  `testPressionDemarrageGeleSansBaisser`), `cargo test`, `./check.sh`,
-  `tests/adaptive_headless.py` (plafond 12 Mbit/s).
+- **Auto = Très haute sur tunnel, pression ignorée, pertes réelles seules (26/12/2026)** :
+  constats successifs dans `server.log` (tunnel Cloudflare) : l'ancien
+  contrôleur baissait le débit sur la pression de file serveur
+  (`serverPressure`/`pressure_ms`, trames en attente derrière la fenêtre
+  d'acquittement) en prenant 0,85 × le débit livré pendant la gigue : en
+  quelques secondes Auto tombait de 12 Mbit/s à 9,2 puis 5,7 Mbit/s (Moyenne),
+  alors que le **cran fixe Très haute 16 Mbit/s tenait sans aucune saccade**
+  (16 s consécutives sans STUTTER, bascule manuelle 05:23:47→05:24:03).
+  Autre bug : au retour Auto après un cran fixe, `resetAdaptiveController`
+  ne remettait pas `wsAdaptivePrev` à zéro ; le premier échantillon relisait
+  les compteurs cumulés `serverDropped` et déclenchait une baisse sévère
+  immédiate vers Basse/Moyenne. Et `resync_for_bitrate_drop` (purge des deltas
+  en file lors d'une baisse) incrémentait `dropped_frames` via l'état
+  `dropping`, ce qui relançait une baisse « serveur » en cascade.
+  État final : plafond Auto = **16 Mbit/s** (`AUTO_MAX_BITRATE`,
+  `QUALITY_BITRATES.veryhigh`) ; la pression de fenêtre est **ignorée** par
+  `web/adaptive.js` (télémétrie seule, `video_drop`/`pressure_ms` restent
+  journalisés) ; seules les vraies pertes serveur (`serverDropped`, purge de
+  file `spectateur en retard` loguée), le décodeur, le RTT/jitter/gel persistants
+  ou un pic sévère font baisser ; après une perte serveur la baisse sévère ×0,5
+  garde 6 s de prudence puis remonte (plus de plafond `pressureCeiling` ni de
+  re-sondage +3 %/60 s qui bloquaient Auto en Haute) ; `resetAdaptiveController`
+  remet `wsAdaptivePrev=null` et le premier échantillon repart à
+  `serverDropped=0` ; `VideoBacklog.resync_silent` distingue les abandons de
+  resync de baisse (silencieux, non comptés) des pertes de congestion réelles.
+  Preuves : `node tests/adaptive_controller_test.cjs` (pression ignorée,
+  pertes serveur → baisse puis remontée à 16 Mbit/s), `cargo test` (89),
+  `./check.sh`, `tests/adaptive_headless.py` (plafond 16 Mbit/s),
+  `tests/ws_congestion_headless.py`.
 - **Icônes des jeux dans la liste (TK-78)** : chaque ligne `.game-row`
   affiche l'icône du paquet `.lgp`/`.wgp` (`.icon.png` à la racine du squashfs)
   extraite comme Gablue/glauncher par `unsquashfs -no-progress -cat <paquet>

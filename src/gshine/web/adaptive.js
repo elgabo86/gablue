@@ -29,13 +29,10 @@
   };
   const DEFAULT_CONFIG = {
     floorBitrate: 400000,
-    // Plafond Auto = débit du cran Haute fixe (12 Mbit/s, échelle 1,0) :
-    // viser 16 Mbit/s sur un tunnel ~12-13 Mbit/s faisait grimper Auto
-    // pendant les 7 s de démarrage jusqu'à 16 Mbit/s, puis la saturation
-    // déclenchait une baisse de pression à ~10 Mbit/s (passage Très haute →
-    // Haute) accompagnée d'une image clé IDR de ~200 Ko : ~200 ms de gel.
-    // Le cran fixe « Très haute » (16 Mbit/s) reste disponible à la main.
-    maxBitrate: QUALITY_BITRATES.high,
+    // Même plafond que le cran fixe « Très haute » (16 Mbit/s) : en manuel
+    // Très haute tient très bien sur tunnel, Auto doit pouvoir l'atteindre et
+    // y rester (constat 26/12 sur Mario Kart : 16 Mbit/s fixe sans saccade).
+    maxBitrate: QUALITY_BITRATES.veryhigh,
     startBitrate: QUALITY_BITRATES.medium,
     decreaseFactor: 0.7,
     minChangeIntervalMs: 1000,
@@ -70,34 +67,6 @@
     // Pertes/ralentissement signalés par le serveur (fenêtre en vol pleine) :
     // mémorisés le temps que la baisse puisse s'appliquer.
     serverDropWindowMs: 2000,
-    // Pression soutenue de la fenêtre en vol (le serveur attend les
-    // acquittements, file vidéo qui se remplit) : signal précoce de saturation
-    // du lien (tunnel/4G) avant que la file ne jette des trames. Une pression
-    // très brève (image clé en vol) est ignorée ; au-delà du seuil, baisse
-    // modérée et convergence vers le débit réellement livré (0,9 × débit
-    // mesuré, la file pleine garantissant que ce débit est celui du lien).
-    pressurePersistMs: 100,
-    pressureDecreaseFactor: 0.85,
-    pressureTargetFactor: 0.85,
-    // Plafond mémorisé au niveau de la cible sous la capacité mesurée : après
-    // la baisse de pression, la remontée ne déclenche pas de nouveau
-    // changement de débit à l'encodeur (chaque commande `bitrate` fait émettre
-    // à vah264enc une grosse trame transitoire ; sur tunnel elle ajoute
-    // ~0,2 s de file). Une seule baisse par épisode (`pressureConsumed`,
-    // réarmée après 1,5 s sans pression) ; le plafond n'est re-sondé que très
-    // prudemment (+3 % après 60 s stables).
-    pressureCeilingFactor: 0.85,
-    pressureRelaxMs: 60000,
-    pressureRelaxStep: 0.03,
-    pressureRearmMs: 1500,
-    // Si la pression ne retombe pas après une baisse (débit encore supérieur
-    // à la capacité réelle du tunnel), on autorise une nouvelle baisse après
-    // ce délai : sans ça `pressureConsumed` restait vrai indéfiniment et la
-    // file stagnait à 100–300 ms (saccades continues, constaté Mario Kart
-    // 12:53 après une baisse 16→13 puis 13→9 Mbit/s).
-    pressureRetryMs: 2000,
-    pressureCooldownMs: 250,
-    pressureHoldMs: 3000,
     cubicGainMin: 0.05,
     cubicGainMax: 0.25,
     cubicGainK: 0.02,
@@ -219,13 +188,6 @@
       severeSince: null,
       lastSevereSpikeAt: null,
       lastServerDropAt: null,
-      pressureSince: null,
-      lastPressureAt: null,
-      pressureConsumed: false,
-      pressureConsumedAt: null,
-      pressureClearSince: null,
-      pressureCeiling: cfg.maxBitrate,
-      pressureRelaxAt: 0,
       holdUntil: 0,
     };
 
@@ -248,13 +210,6 @@
         severeSince: state.severeSince,
         lastSevereSpikeAt: state.lastSevereSpikeAt,
         lastServerDropAt: state.lastServerDropAt,
-        pressureSince: state.pressureSince,
-        lastPressureAt: state.lastPressureAt,
-        pressureConsumed: state.pressureConsumed,
-        pressureConsumedAt: state.pressureConsumedAt,
-        pressureClearSince: state.pressureClearSince,
-        pressureCeiling: state.pressureCeiling,
-        pressureRelaxAt: state.pressureRelaxAt,
         holdUntil: state.holdUntil,
         lastChangeAt: state.lastChangeAt,
         congestionSince: state.congestionSince,
@@ -299,56 +254,6 @@
       // Pertes/ralentissement serveur : mémorisés brièvement pour qu'une
       // baisse rapide (0,4 s) puisse s'appliquer même si l'incident est bref.
       const m = metrics || {};
-      // Pression de la fenêtre en vol : le serveur la signale dès 50 ms de
-      // file (`serverPressureMs`) ; elle gèle la montée dès le premier signal,
-      // mais ne déclenche une baisse (verrouillage du plafond) qu'à partir de
-      // `pressurePersistMs` (100 ms) et hors démarrage du jeu. Une pression
-      // courte (< 100 ms) ou de chargement ne baisse donc plus le débit ni
-      // n'émet d'image clé IDR ; elle empêche seulement Auto de pousser plus
-      // haut pendant que des trames attendent. Sans `pressureMs` (ancien
-      // serveur), on exige deux échantillons espacés.
-      const pressureNow = !!m.serverPressure;
-      const pressureMs = Number(m.serverPressureMs);
-      const pressureMsKnown = Number.isFinite(pressureMs) && pressureMs > 0;
-      const pressureOldEnough =
-        pressureNow &&
-        !inStartupGrace &&
-        ((pressureMsKnown && pressureMs >= cfg.pressurePersistMs) ||
-          (!pressureMsKnown &&
-            state.pressureSince != null &&
-            now - state.pressureSince >= cfg.pressurePersistMs));
-      if (pressureNow) {
-        if (!inStartupGrace) {
-          if (state.pressureSince == null) state.pressureSince = now;
-          if (
-            state.pressureConsumed &&
-            state.pressureConsumedAt != null &&
-            now - state.pressureConsumedAt >= cfg.pressureRetryMs
-          ) {
-            state.pressureConsumed = false;
-            state.pressureConsumedAt = null;
-          }
-          state.lastPressureAt = now;
-          state.pressureClearSince = null;
-        } else {
-          // Le chargement du jeu ne doit ni baisser le débit (verrouillage du
-          // plafond) ni servir d'horloge de persistance une fois le démarrage
-          // fini ; il gèle seulement la montée tant que la file attend.
-          state.pressureSince = null;
-        }
-        state.goodSince = null;
-      } else {
-        state.pressureSince = null;
-        if (state.pressureConsumed) {
-          if (state.pressureClearSince == null) state.pressureClearSince = now;
-          if (now - state.pressureClearSince >= cfg.pressureRearmMs) {
-            state.pressureConsumed = false;
-            state.pressureClearSince = null;
-          }
-        }
-      }
-      const pressureReady = pressureOldEnough && !state.pressureConsumed;
-      if (pressureReady && reasons.indexOf("pression") < 0) reasons.push("pression");
       const serverDropNow = Number(m.serverDropped) > 0;
       if (serverDropNow) {
         state.lastServerDropAt = now;
@@ -386,8 +291,7 @@
             r === "gel" ||
             r === "jitter" ||
             r === "jitter_buffer" ||
-            r === "pic" ||
-            r === "pression"
+            r === "pic"
           ) {
             reasons.splice(i, 1);
           }
@@ -409,42 +313,22 @@
         // pour le réseau (on veut repasser au plus vite sur une échelle que
         // l'appareil décode à la cadence), sans toucher aux seuils réseau.
         const decodeCongested = reasons.indexOf("decodeur") >= 0;
-        const pressureCongested =
-          !severeNow && !decodeCongested && reasons.indexOf("pression") >= 0;
         const severe = severeNow;
         const persistMs = severe
           ? cfg.severePersistMs
           : decodeCongested
           ? cfg.decodeCongestionPersistMs
-          : pressureCongested
-          ? cfg.pressurePersistMs
           : cfg.congestionPersistMs;
         const decreaseFactor = severe
           ? cfg.severeDecreaseFactor
           : decodeCongested
           ? cfg.decodeDecreaseFactor
-          : pressureCongested
-          ? cfg.pressureDecreaseFactor
           : cfg.decreaseFactor;
         const persisted = severe
           ? now - state.severeSince >= persistMs
-          : decodeCongested
-          ? now - state.congestionSince >= persistMs
-          : pressureCongested
-          ? pressureReady
           : now - state.congestionSince >= persistMs;
-        const canChange =
-          now - state.lastChangeAt >=
-          (pressureCongested ? cfg.pressureCooldownMs : cfg.minChangeIntervalMs);
+        const canChange = now - state.lastChangeAt >= cfg.minChangeIntervalMs;
         if (persisted && canChange) {
-          if (pressureCongested) {
-            // Une seule baisse par épisode : la file déjà en attente met
-            // plusieurs centaines de ms à se vider même après la baisse, et
-            // continuait à déclencher des baisses en cascade (16→13→10→6).
-            state.pressureConsumed = true;
-            state.pressureConsumedAt = now;
-            state.pressureClearSince = null;
-          }
           if (decodeCongested) {
             // Drop consommé par cette baisse : un resync isolé ne doit pas
             // provoquer plusieurs baisses successives, seuls de nouveaux
@@ -472,49 +356,6 @@
             cfg.floorBitrate,
             Math.min(ceilingCap, Math.floor(state.bitrate * decreaseFactor))
           );
-          if (pressureCongested) {
-            // File saturée : le débit reçu est le débit du lien (la scène
-            // n'est pas calme, des trames attendent). On vise 85 % de cette
-            // capacité pour vider la file au lieu de la laisser vieillir
-            // jusqu'à la purge (gel de 300 ms + image clé), et ce débit sert
-            // aussi de plafond jusqu'au prochain re-sondage.
-            const tp = Number(m.throughputBps);
-            if (Number.isFinite(tp) && tp > 0) {
-              const estimate = Math.max(
-                cfg.floorBitrate,
-                Math.floor(tp * cfg.pressureTargetFactor)
-              );
-              next = Math.max(
-                cfg.floorBitrate,
-                Math.min(ceilingCap, Math.min(next, estimate))
-              );
-              const ceilingEst = Math.max(
-                cfg.floorBitrate,
-                Math.floor(tp * cfg.pressureCeilingFactor)
-              );
-              state.pressureCeiling = Math.max(
-                cfg.floorBitrate,
-                Math.min(
-                  cfg.maxBitrate,
-                  Math.min(Math.max(cfg.floorBitrate, state.bitrate - 1), ceilingEst)
-                )
-              );
-            } else {
-              state.pressureCeiling = Math.min(
-                state.pressureCeiling,
-                Math.max(cfg.floorBitrate, next)
-              );
-            }
-            next = Math.max(
-              cfg.floorBitrate,
-              Math.min(ceilingCap, Math.min(next, state.pressureCeiling))
-            );
-            // Le plafond vaut exactement le débit retenu : plus de petite
-            // remontée quelques secondes après la baisse (chaque commande de
-            // débit à l'encodeur émet une image clé IDR volumineuse).
-            state.pressureCeiling = Math.max(cfg.floorBitrate, next);
-            state.pressureRelaxAt = now + cfg.pressureRelaxMs;
-          }
           if (next !== state.bitrate) {
             state.bitrate = next;
             state.effective = autoQualityForBitrate(next);
@@ -522,7 +363,6 @@
             state.lastDecreaseAt = now;
             state.lastDirection = "down";
             if (severe) state.holdUntil = now + cfg.severeHoldMs;
-            else if (pressureCongested) state.holdUntil = now + cfg.pressureHoldMs;
             state.changes.push({
               at: now,
               direction: "down",
@@ -559,33 +399,14 @@
 
       state.congestionSince = null;
       state.severeSince = null;
-      if (!pressureNow && state.goodSince == null) state.goodSince = now;
+      if (state.goodSince == null) state.goodSince = now;
       const stable =
         state.goodSince != null && now - state.goodSince >= cfg.stableRecoverMs;
       const canChange = now - state.lastChangeAt >= cfg.minChangeIntervalMs;
-      if (
-        state.pressureCeiling < cfg.maxBitrate &&
-        state.lastPressureAt != null &&
-        now >= state.pressureRelaxAt
-      ) {
-        state.pressureCeiling = Math.min(
-          cfg.maxBitrate,
-          Math.max(
-            state.pressureCeiling + 1,
-            Math.round(state.pressureCeiling * (1 + cfg.pressureRelaxStep))
-          )
-        );
-        state.pressureRelaxAt = now + cfg.pressureRelaxMs;
-      }
-      const recoveryCap = Math.min(
-        cfg.maxBitrate,
-        state.decodeCeiling,
-        state.pressureCeiling
-      );
+      const recoveryCap = Math.min(cfg.maxBitrate, state.decodeCeiling);
       if (
         stable &&
         canChange &&
-        !pressureNow &&
         now >= state.holdUntil &&
         state.bitrate < recoveryCap
       ) {
@@ -655,13 +476,6 @@
       state.severeSince = null;
       state.lastSevereSpikeAt = null;
       state.lastServerDropAt = null;
-      state.pressureSince = null;
-      state.lastPressureAt = null;
-      state.pressureConsumed = false;
-      state.pressureConsumedAt = null;
-      state.pressureClearSince = null;
-      state.pressureCeiling = cfg.maxBitrate;
-      state.pressureRelaxAt = 0;
       state.holdUntil = 0;
       return snapshot();
     }

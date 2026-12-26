@@ -12,12 +12,10 @@ pub const DEFAULT_QUALITY: &str = "auto";
 #[allow(dead_code)]
 pub const FALLBACK_FIXED_QUALITY: &str = "medium";
 pub const AUTO_FLOOR_BITRATE: u32 = 400_000;
-// Plafond Auto : 12 Mbit/s (débit du cran Haute fixe, même échelle 1,0 que
-// Très haute). Viser 16 Mbit/s sur un tunnel ~12 Mbit/s saturait le lien et
-// provoquait une image clé IDR de ~200 Ko (gel ~200 ms) puis une baisse de
-// pression à ~10 Mbit/s (Très haute → Haute). Le cran fixe Très haute à
-// 16 Mbit/s reste disponible à la main.
-pub const AUTO_MAX_BITRATE: u32 = 12_000_000;
+// Plafond Auto : 16 Mbit/s, comme le cran fixe Très haute (même échelle 1,0) :
+// en manuel Très haute tient sur tunnel, Auto doit pouvoir l'atteindre et y
+// rester.
+pub const AUTO_MAX_BITRATE: u32 = 16_000_000;
 pub const AUTO_START_BITRATE: u32 = 2_500_000;
 pub const AUTO_MEDIUM_THRESHOLD: f64 = 1_400_000.0;
 pub const AUTO_HIGH_THRESHOLD: f64 = 6_000_000.0;

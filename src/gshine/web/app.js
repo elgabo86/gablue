@@ -1929,6 +1929,11 @@
 
   function resetAdaptiveController() {
     adaptivePrevStats = null;
+    // Repartir d'une base d'échantillonnage propre : les compteurs cumulés
+    // (serverDropped, skippedFrames...) d'un passage précédent en Auto ne
+    // doivent pas être relus comme des pertes au retour en Auto après un cran
+    // fixe (sinon baisse sévère « serveur » immédiate vers Basse/Moyenne).
+    wsAdaptivePrev = null;
     if (adaptiveController) adaptiveController.reset();
     updateQualityEffectiveUi();
   }
@@ -3028,11 +3033,9 @@
       wsServerPressureAt = performance.now();
       const pms = Number(msg.pressure_ms);
       wsServerPressureMs = Number.isFinite(pms) && pms > 0 ? pms : 0;
-      // Pression soutenue (>= 100 ms de file, la gigue tunnel courte est
-      // ignorée) : échantillon adaptatif immédiat (au lieu du timer de 250 ms)
-      // pour baisser le débit avant que la file serveur n'atteigne 300 ms et
-      // ne jette des trames.
-      if (wsServerPressureMs >= 100) pollAdaptiveStats();
+      // La pression de fenêtre reste une télémétrie (journal STUTTER) : elle
+      // ne baisse plus le débit (le trafic en vol/ack tunnel la déclenchait à
+      // tort alors que le cran fixe Très haute tient très bien).
     } else {
       wsServerPressureMs = 0;
     }
@@ -3055,7 +3058,7 @@
         wsServerDropped - (wsAdaptivePrev.serverDropped || 0)
       );
     } else {
-      serverDropped = wsServerDropped;
+      serverDropped = 0;
     }
     // Débit livré lissé sur >= 250 ms : les échantillons immédiats pris sur
     // pression (toutes les 50 ms) tomberaient entre deux rafales de livraison

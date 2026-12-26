@@ -132,6 +132,10 @@ struct VideoBacklog {
     items: VecDeque<VideoItem>,
     pending_init: Option<String>,
     dropping: bool,
+    /// Abandons silencieux pendant un resync de baisse de débit : ce ne sont
+    /// pas des pertes de congestion à signaler à l'adaptatif (sinon la baisse
+    /// de débit déclenchait une baisse sévère « serveur » en cascade).
+    resync_silent: bool,
     dropped_frames: u64,
     key_requests: u64,
 }
@@ -142,6 +146,7 @@ impl VideoBacklog {
             items: VecDeque::new(),
             pending_init: None,
             dropping: false,
+            resync_silent: false,
             dropped_frames: 0,
             key_requests: 0,
         }
@@ -165,6 +170,7 @@ impl VideoBacklog {
         }
         self.items.clear();
         self.dropping = true;
+        self.resync_silent = true;
         self.key_requests += 1;
         dropped
     }
@@ -181,6 +187,7 @@ impl VideoBacklog {
             }
             self.items.clear();
             self.dropping = false;
+            self.resync_silent = false;
             self.items.push_back(VideoItem {
                 init: self.pending_init.take(),
                 packet,
@@ -190,7 +197,9 @@ impl VideoBacklog {
             return true;
         }
         if self.dropping {
-            self.dropped_frames += 1;
+            if !self.resync_silent {
+                self.dropped_frames += 1;
+            }
             return false;
         }
         let too_old = self
@@ -207,6 +216,7 @@ impl VideoBacklog {
             }
             self.items.clear();
             self.dropping = true;
+            self.resync_silent = false;
             self.dropped_frames += skipped;
             self.key_requests += 1;
             ctl.force_key.store(true, Ordering::SeqCst);

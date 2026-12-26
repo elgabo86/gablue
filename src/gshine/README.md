@@ -68,8 +68,9 @@ serveur) et à la charge du décodeur WS+WebCodecs
 sous le cran saturé) ; un pic sévère (RTT/gel ≥ 800 ms, saturation) déclenche
 une baisse ×0,5 en 0,4 s suivie de 6 s de prudence avant remontée, et le cran
 effectif s'affiche (« Auto : Moyenne · 2,5 Mbit/s ») ; Auto plafonne à
-12 Mbit/s (cran Haute fixe, même résolution 1,0), le cran fixe « Très haute »
-16 Mbit/s reste sélectionnable à la main. Le serveur borne la
+16 Mbit/s (même niveau que le cran fixe « Très haute », résolution 1,0). La
+pression de file serveur reste une télémétrie et ne fait plus baisser le débit
+(seules les vraies pertes serveur/décodeur/RTT/gel le font). Le serveur borne la
 file vidéo de chaque spectateur (6 images en attente : les deltas en retard
 sont abandonnés et une image clé remplace la file) et la **vidéo en vol** par
 une fenêtre acquittée par la page (`ws_ack` + RTT, ~RTT+50 ms du débit cible,
