@@ -2106,7 +2106,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   - **Contrôle de flux vidéo par fenêtre acquittée** : la page envoie
     `{t:"ws_ack", v:<octets vidéo reçus>, rtt:<ms>}` toutes les 10 ms (ou
     8 Ko, min 6 ms entre deux envois) ; le serveur borne la vidéo en vol à
-    `débit cible × (RTT + 35 ms)` borné [16 Ko, 128 Ko]
+    `débit cible × (RTT + 80 ms)` borné [16 Ko, 384 Ko]
     (`video_inflight_window`) et envoie l'audio avant chaque trame. Une image
     clé (`VideoItem.key`) passe même fenêtre pleine
     (`video_can_send`), mais les deltas suivants attendent la fenêtre de base :
@@ -2144,7 +2144,10 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
     sur `requestAnimationFrame` (`onWsVideoFrame` → `scheduleWsFramePresent`,
     première image immédiate, une image par rafraîchissement, la plus récente)
     au lieu de peindre hors vsync ; acquittements deux fois plus fins (10 ms /
-    8 Ko) et fenêtre resserrée (marge 35 ms, plafond 128 Ko) pour réduire les
+    8 Ko) puis fenêtre élargie 26/12 (marge 80 ms, plafond 384 Ko) contre les
+    arrêts-relances tunnel à 16 Mbit/s (l'ancienne 35 ms/128 Ko laissait la
+    fenêtre se vider pendant la gigue d'acquittements : `pression_ms` 50–116 et
+    STUTTERs 100–200 ms répétés en Très haute) ; pour réduire les
     rafales réseau quand le débit cible est au maximum. Coût mesuré : latence
     d'affichage 720p60 médiane 38,5 → 50 ms (`ws_slow_decoder_headless.py`,
     p95 61 ms, 0 resync) — échange fluidité/latence assumé, puis présentation

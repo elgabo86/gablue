@@ -85,17 +85,20 @@ fn stale_audio_packet(packet: &[u8], now: f64) -> bool {
 }
 
 /// Fenêtre d'octets vidéo en vol (envoyés non acquittés par la page) :
-/// débit cible × (RTT mesuré par la page + 50 ms pour l'acquittement et une
-/// trame), bornée [16 Ko, 192 Ko]. Empêche une rafale vidéo (image clé,
-/// saturation du lien) de remplir le socket TCP et de bloquer l'audio qui
-/// partage la même WebSocket : la page acquitte la réception (`ws_ack`, toutes
-/// les 20 ms) et l'audio, toujours prioritaire, n'attend plus des secondes
-/// derrière la vidéo. Le RTT évite de brider un lien à RTT élevé (tunnel/4G) ;
-/// la qualité Auto baisse le débit cible quand la fenêtre reste pleine.
-const VIDEO_INFLIGHT_MARGIN_MS: u64 = 35;
+/// débit cible × (RTT mesuré par la page + 80 ms pour l'acquittement, une
+/// trame et la gigue tunnel), bornée [16 Ko, 384 Ko]. Empêche une rafale
+/// vidéo (image clé, saturation du lien) de remplir le socket TCP et de
+/// bloquer l'audio qui partage la même WebSocket : la page acquitte la
+/// réception (`ws_ack`, toutes les 10 ms / 8 Ko) et l'audio, toujours
+/// prioritaire, n'attend plus des secondes derrière la vidéo. La marge et le
+/// plafond élargis (35 ms/128 Ko avant) évitent que le tunnel (RTT Cloudflare
+/// 40–120 ms) ne fasse des arrêts-relances : fenêtre pleine, attente des
+/// acquittements, rafale puis trou de 100–200 ms à 16 Mbit/s (constaté 26/12
+/// avec `pression_ms` 50–116 et STUTTERs répétés à 16 Mbit/s).
+const VIDEO_INFLIGHT_MARGIN_MS: u64 = 80;
 const VIDEO_INFLIGHT_DEFAULT_RTT_MS: u64 = 60;
 const VIDEO_INFLIGHT_MIN_BYTES: u64 = 16 * 1024;
-const VIDEO_INFLIGHT_MAX_BYTES: u64 = 128 * 1024;
+const VIDEO_INFLIGHT_MAX_BYTES: u64 = 384 * 1024;
 
 fn video_inflight_window(bitrate: u32, rtt_ms: Option<u64>) -> u64 {
     let target = bitrate.max(1) as u64;
@@ -2894,17 +2897,18 @@ mod tests {
 
     #[test]
     fn fenetre_en_vol_video_bornee_au_debit() {
-        // RTT inconnu → repli 60 ms + 35 ms de marge = 95 ms du débit cible.
-        assert_eq!(video_inflight_window(10_000_000, None), 118_750);
-        assert_eq!(video_inflight_window(2_500_000, None), 29_687);
-        assert_eq!(video_inflight_window(1_000_000, None), VIDEO_INFLIGHT_MIN_BYTES);
+        // RTT inconnu → repli 60 ms + 80 ms de marge = 140 ms du débit cible.
+        assert_eq!(video_inflight_window(10_000_000, None), 175_000);
+        assert_eq!(video_inflight_window(2_500_000, None), 43_750);
+        assert_eq!(video_inflight_window(1_000_000, None), 17_500);
         assert_eq!(video_inflight_window(400_000, None), VIDEO_INFLIGHT_MIN_BYTES);
         assert_eq!(video_inflight_window(u32::MAX, None), VIDEO_INFLIGHT_MAX_BYTES);
         // Un RTT local court réduit la fenêtre (latence et file audio minimales).
-        assert_eq!(video_inflight_window(10_000_000, Some(2)), 46_250);
-        assert_eq!(video_inflight_window(2_500_000, Some(2)), VIDEO_INFLIGHT_MIN_BYTES);
+        assert_eq!(video_inflight_window(10_000_000, Some(2)), 102_500);
+        assert_eq!(video_inflight_window(2_500_000, Some(2)), 25_625);
+        assert_eq!(video_inflight_window(400_000, Some(2)), VIDEO_INFLIGHT_MIN_BYTES);
         // Un RTT élevé (tunnel/4G) laisse une fenêtre suffisante, bornée.
-        assert_eq!(video_inflight_window(10_000_000, Some(60)), 118_750);
+        assert_eq!(video_inflight_window(10_000_000, Some(60)), 175_000);
         assert_eq!(video_inflight_window(10_000_000, Some(400)), VIDEO_INFLIGHT_MAX_BYTES);
         // Une image clé passe même fenêtre pleine, mais les deltas attendent
         // la fenêtre de base (pas de fenêtre élargie en permanence).
