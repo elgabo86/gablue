@@ -177,6 +177,42 @@ fn update(config: &config::Config, dates_only: bool) -> iced::Result {
     Ok(())
 }
 
+/// `--descriptions` : récupère les descriptions françaises manquantes de tous
+/// les jeux indexés (Steam FR puis Wikipédia FR), puis quitte.
+fn describe(config: &config::Config, steam_only: bool) -> iced::Result {
+    let index = match index::Index::open(&config.index_path()) {
+        Ok(index) => index,
+        Err(err) => {
+            eprintln!("glauncher : {err}");
+            std::process::exit(1);
+        }
+    };
+    let mut rows = match index.all() {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("glauncher : {err}");
+            std::process::exit(1);
+        }
+    };
+    rows.sort_by_cached_key(|row| row.name.to_lowercase());
+    let games: Vec<(String, String)> = rows
+        .iter()
+        .map(|row| (row.slug(), row.name.clone()))
+        .collect();
+    eprintln!("glauncher : {} jeux à décrire…", games.len());
+    let mut report = |line: String| println!("{line}");
+    let totals =
+        descriptions::update_all(&config.assets_dir(), &games, steam_only, &mut report);
+    println!(
+        "{} description(s) récupérée(s), {} déjà là, {} introuvable(s) — {}",
+        totals.scraped,
+        totals.skipped,
+        totals.missing,
+        descriptions::path(&config.assets_dir()).display()
+    );
+    Ok(())
+}
+
 /// `--list` : liste numérotée dans l'ordre du launcher (nom, sans extension).
 fn list(config: &config::Config) -> iced::Result {
     let index = match index::Index::open(&config.index_path()) {
@@ -321,6 +357,9 @@ fn main() -> iced::Result {
     }
     if options.update || options.dates {
         return update(&config, options.dates);
+    }
+    if options.descriptions || options.descriptions_steam {
+        return describe(&config, options.descriptions_steam);
     }
     if options.list {
         return list(&config);

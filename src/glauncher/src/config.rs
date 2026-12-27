@@ -458,6 +458,10 @@ pub struct Options {
     pub update: bool,
     /// Avec `--update` (ou seul) : n'apprend que les années de sortie.
     pub dates: bool,
+    /// Télécharge les descriptions françaises manquantes, puis sort.
+    pub descriptions: bool,
+    /// Avec `--descriptions` : passe Steam seule, sans Wikipédia.
+    pub descriptions_steam: bool,
     /// Liste numérotée des jeux indexés, puis sort.
     pub list: bool,
     /// Récupère le logo et l'icône d'UN paquet (overlay manette), puis sort.
@@ -493,6 +497,10 @@ Usage : glauncher [options]
                        logos, icônes) de TOUS les jeux, puis quitte
   --date               n'apprend que les années de sortie manquantes
                        (avec --update, ou seul), puis quitte
+  --descriptions       télécharge les descriptions françaises manquantes
+                       de TOUS les jeux, puis quitte
+  --descriptions-steam ne fait que la passe Steam des descriptions (sans
+                       Wikipédia), puis quitte
   --list               liste numérotée des jeux (pour --play), puis quitte
   --art <paquet>       récupère le logo et l'icône d'un seul paquet pour
                        l'overlay manette (PNG dans le cache), puis quitte
@@ -576,6 +584,8 @@ impl Options {
                 "--reindex" => opts.reindex = true,
                 "--update" => opts.update = true,
                 "--date" => opts.dates = true,
+                "--descriptions" => opts.descriptions = true,
+                "--descriptions-steam" => opts.descriptions_steam = true,
                 "--list" => opts.list = true,
                 "--shrink" => opts.shrink = true,
                 "--art" => {

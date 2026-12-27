@@ -11,13 +11,17 @@
 //! promotionnel. Wikipédia exige que le titre corresponde et que la première
 //! phrase dise « jeu » (pas une série, pas un homonyme).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::covers::{http_get_text, parse_json, urlencode, write_atomic};
+use crate::covers::{
+    http_get_text, key_of, load_identities, load_years, parse_json, save_years, urlencode,
+    write_atomic, years_path,
+};
 
 /// Longueur maximale d'une description (caractères).
 const MAX_LEN: usize = 1000;
@@ -83,6 +87,16 @@ pub struct Fetched {
 /// (SteamGridDB) puis nom du paquet — chacun décline ses variantes de suffixe
 /// (Recompiled, Remastered, HD, FR, parenthèses).
 pub fn fetch(noms: &[String], annee: Option<u32>) -> Option<Fetched> {
+    fetch_mode(noms, annee, true)
+}
+
+/// Passe Steam seule (sans Wikipédia) pour ne pas se faire limiter par le
+/// wiki pendant un bulk ; les jeux sans fiche Steam FR seront repris plus tard.
+pub fn fetch_steam(noms: &[String]) -> Option<Fetched> {
+    fetch_mode(noms, None, false)
+}
+
+fn fetch_mode(noms: &[String], annee: Option<u32>, wiki: bool) -> Option<Fetched> {
     let mut premier = true;
     for variant in variantes(noms) {
         if !premier {
@@ -96,7 +110,9 @@ pub fn fetch(noms: &[String], annee: Option<u32>) -> Option<Fetched> {
                 year,
             });
         }
-        if let Some((text, title)) = wiki_lookup(&variant, annee) {
+        if wiki
+            && let Some((text, title)) = wiki_lookup(&variant, annee)
+        {
             return Some(Fetched {
                 text,
                 source: format!("Wikipédia « {title} »"),
@@ -464,12 +480,106 @@ pub fn condense(text: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------- HTTP
+
+/// Prochaine requête autorisée, par hôte : Steam et Wikipédia ont des limites
+/// séparées. Wikipédia est le point sensible (429 dès qu'on va trop vite) ;
+/// Steam encaisse un rythme plus élevé.
+struct Hote {
+    porte: std::sync::OnceLock<Mutex<Option<std::time::Instant>>>,
+    minimum: Duration,
+}
+
+static STEAM: Hote = Hote {
+    porte: std::sync::OnceLock::new(),
+    minimum: Duration::from_millis(300),
+};
+static WIKIPEDIA: Hote = Hote {
+    porte: std::sync::OnceLock::new(),
+    minimum: Duration::from_millis(1500),
+};
+/// Disjoncteur Wikipédia : au premier 429 d'un run, on n'insiste plus sur le
+/// wiki (les workers finissent la passe Steam et un prochain run reprendra).
+static WIKIPEDIA_KO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn hote(url: &str) -> &'static Hote {
+    if url.contains("wikipedia.org") {
+        &WIKIPEDIA
+    } else {
+        &STEAM
+    }
+}
+
+fn pause_requete(url: &str) {
+    let hote = hote(url);
+    let m = hote.porte.get_or_init(|| Mutex::new(None));
+    if let Ok(mut prochaine) = m.lock() {
+        let maintenant = std::time::Instant::now();
+        if let Some(at) = *prochaine
+            && at > maintenant
+        {
+            std::thread::sleep(at - maintenant);
+        }
+        *prochaine = Some(std::time::Instant::now() + hote.minimum);
+    }
+}
+
+fn ralentir_hote(url: &str, attente: Duration) {
+    let hote = hote(url);
+    let m = hote.porte.get_or_init(|| Mutex::new(None));
+    if let Ok(mut prochaine) = m.lock() {
+        let jusqu = std::time::Instant::now() + attente;
+        if prochaine.is_none_or(|at| at < jusqu) {
+            *prochaine = Some(jusqu);
+        }
+    }
+}
+
+/// Requête JSON avec retry et backoff exponentiel (429/5xx/réseau/parse) :
+/// un échec transitoire ne doit pas graver « introuvable ». Un 429 met aussi
+/// l'hôte en pause pour tous les workers (pas de tempête de retries).
+fn get_json(url: &str) -> Option<Value> {
+    let wiki = url.contains("wikipedia.org");
+    if wiki && WIKIPEDIA_KO.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let mut attente = Duration::from_millis(500);
+    for essai in 0..5 {
+        pause_requete(url);
+        match http_get_text(url, &[]) {
+            Ok(body) if !body.trim().is_empty() => {
+                if let Ok(json) = parse_json(&body) {
+                    return Some(json);
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let bas = err.to_lowercase();
+                if bas.contains("429") || bas.contains("too many") {
+                    if wiki {
+                        WIKIPEDIA_KO.store(true, std::sync::atomic::Ordering::Relaxed);
+                        ralentir_hote(url, Duration::from_secs(60));
+                        return None;
+                    }
+                    let pause = Duration::from_secs(5 * (essai as u64 + 1));
+                    ralentir_hote(url, pause);
+                }
+            }
+        }
+        if essai < 4 {
+            ralentir_hote(url, attente);
+            std::thread::sleep(attente);
+            attente = (attente * 2).min(Duration::from_secs(8));
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------- Steam
 
 fn steam_appdetails(appid: u64, lang: &str) -> Option<Value> {
     let url = format!("https://store.steampowered.com/api/appdetails?appids={appid}&l={lang}");
-    let body = http_get_text(&url, &[]).ok()?;
-    let json = parse_json(&body).ok()?;
+    let json = get_json(&url)?;
     let entree = json.get(appid.to_string())?;
     if !entree.get("success").and_then(Value::as_bool).unwrap_or(false) {
         return None;
@@ -489,6 +599,39 @@ fn annee_steam(detail: &Value) -> Option<u32> {
         .find(|annee| (1950..=2100).contains(annee))
 }
 
+/// Suffixe normalisé d'une édition/version du même jeu (« Game of the Year
+/// Edition », « Deluxe »…) : accepté seulement pour ces formes connues, jamais
+/// pour un titre différent qui commencerait pareil (« Reigns Beyond »).
+fn suffixe_edition(reste: &str) -> bool {
+    reste.ends_with("edition")
+        || matches!(
+        reste,
+        "gameoftheyear"
+            | "goty"
+            | "gotyedition"
+            | "deluxeedition"
+            | "digitaldeluxeedition"
+            | "definitiveedition"
+            | "remastered"
+            | "remaster"
+            | "remasteredversion"
+            | "hdremaster"
+            | "hdremastered"
+            | "hd"
+            | "enhancededition"
+            | "specialedition"
+            | "completeedition"
+            | "ultimateedition"
+            | "collectorsedition"
+            | "collectoredition"
+            | "standardedition"
+            | "goldedition"
+            | "premiumedition"
+            | "anniversaryedition"
+            | "directorscut"
+    )
+}
+
 fn steam_lookup(terme: &str) -> Option<(String, String, Option<u32>)> {
     let norm = normalise(terme);
     if norm.is_empty() {
@@ -500,14 +643,24 @@ fn steam_lookup(terme: &str) -> Option<(String, String, Option<u32>)> {
         "https://store.steampowered.com/api/storesearch/?term={}&l=french&cc=CH",
         urlencode(terme)
     );
-    let body = http_get_text(&url, &[]).ok()?;
-    let found = parse_json(&body).ok()?;
+    let found = get_json(&url)?;
     let items = found.get("items").and_then(Value::as_array)?;
+    // exact d'abord, puis une édition/version du même titre (GOTY, Deluxe…)
+    let mut exacts = Vec::new();
+    let mut editions = Vec::new();
     for item in items {
         let nom = item.get("name").and_then(Value::as_str).unwrap_or("");
-        if normalise(nom) != norm {
-            continue;
+        let n = normalise(nom);
+        if n == norm {
+            exacts.push(item);
+        } else if let Some(reste) = n.strip_prefix(&norm)
+            && suffixe_edition(reste)
+        {
+            editions.push(item);
         }
+    }
+    for item in exacts.into_iter().chain(editions) {
+        let nom = item.get("name").and_then(Value::as_str).unwrap_or("");
         let Some(appid) = item.get("id").and_then(Value::as_u64) else {
             continue;
         };
@@ -613,8 +766,7 @@ fn wiki_lookup(terme: &str, annee: Option<u32>) -> Option<(String, String)> {
         "https://fr.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=6&format=json",
         urlencode(terme)
     );
-    let body = http_get_text(&url, &[]).ok()?;
-    let found = parse_json(&body).ok()?;
+    let found = get_json(&url)?;
     let hits = found
         .get("query")
         .and_then(|q| q.get("search"))
@@ -663,10 +815,7 @@ fn wiki_lookup(terme: &str, annee: Option<u32>) -> Option<(String, String)> {
     for (_, _, title) in scores.into_iter().take(3) {
         let page = urlencode(&title.replace(' ', "_"));
         let url = format!("https://fr.wikipedia.org/api/rest_v1/page/summary/{page}");
-        let Ok(body) = http_get_text(&url, &[]) else {
-            continue;
-        };
-        let Ok(summary) = parse_json(&body) else {
+        let Some(summary) = get_json(&url) else {
             continue;
         };
         if summary.get("type").and_then(Value::as_str) != Some("standard") {
@@ -705,6 +854,126 @@ fn wiki_lookup(terme: &str, annee: Option<u32>) -> Option<(String, String)> {
         }
     }
     None
+}
+
+/// Bilan d'un `--descriptions`.
+#[derive(Debug, Default)]
+pub struct UpdateReport {
+    pub scraped: usize,
+    pub skipped: usize,
+    pub missing: usize,
+}
+
+/// Téléchargements de front pour `--descriptions` (Steam/Wikipédia gratuits) :
+/// le pacing par hôte (voir [`STEAM`] / [`WIKIPEDIA`]) reste la vraie limite.
+const UPDATE_WORKERS: usize = 4;
+
+struct Job {
+    key: String,
+    noms: Vec<String>,
+    annee: Option<u32>,
+}
+
+/// Récupère les descriptions manquantes de tous les jeux listés (`slug`,
+/// nom du paquet), dans le fichier partagé `assets/descriptions.txt`.
+/// Même politique que l'interface : une description déjà là n'est jamais
+/// redemandée ; quatre workers au plus interrogent Steam/Wikipédia (ou Steam
+/// seul si `steam_only`), le fil principal écrit le fichier en fusion.
+pub fn update_all<F>(
+    assets: &Path,
+    games: &[(String, String)],
+    steam_only: bool,
+    report: &mut F,
+) -> UpdateReport
+where
+    F: FnMut(String),
+{
+    let path = self::path(assets);
+    let mut existing = load(&path);
+    let identities = load_identities(&crate::covers::identities_path(assets));
+    let years_file = years_path(assets);
+    let mut years = load_years(&years_file);
+    let mut jobs: VecDeque<Job> = VecDeque::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut totals = UpdateReport::default();
+
+    for (slug, nom_paquet) in games {
+        let key = key_of(&identities, slug);
+        if existing.contains_key(&key) || !seen.insert(key.clone()) {
+            totals.skipped += 1;
+            continue;
+        }
+        let mut noms = Vec::new();
+        if let Some(identity) = identities.get(slug)
+            && !identity.name.trim().is_empty()
+        {
+            noms.push(identity.name.trim().to_string());
+        }
+        let nom_paquet = nom_paquet.trim();
+        if !nom_paquet.is_empty() && !noms.iter().any(|nom| nom == nom_paquet) {
+            noms.push(nom_paquet.to_string());
+        }
+        if noms.is_empty() {
+            totals.missing += 1;
+            continue;
+        }
+        let annee = years.get(&key).copied().flatten();
+        jobs.push_back(Job { key, noms, annee });
+    }
+
+    if !jobs.is_empty() {
+        let queue = Mutex::new(jobs);
+        let (tx, rx) = std::sync::mpsc::channel::<(Job, Option<Fetched>)>();
+        let workers = UPDATE_WORKERS.min(games.len()).max(1);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let queue = &queue;
+                scope.spawn(move || {
+                    loop {
+                        let job = match queue.lock() {
+                            Ok(mut queue) => queue.pop_front(),
+                            Err(_) => None,
+                        };
+                        let Some(job) = job else {
+                            break;
+                        };
+                        let found = if steam_only {
+                            fetch_steam(&job.noms)
+                        } else {
+                            fetch(&job.noms, job.annee)
+                        };
+                        std::thread::sleep(PAUSE);
+                        if tx.send((job, found)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for (job, found) in rx {
+                match found {
+                    Some(trouve) => {
+                        store(&path, &job.key, &trouve.text);
+                        existing.insert(job.key.clone(), trouve.text);
+                        if let Some(year) = trouve.year
+                            && years.get(&job.key).and_then(|y| *y).is_none()
+                        {
+                            years.insert(job.key.clone(), Some(year));
+                            save_years(&years_file, &years);
+                        }
+                        totals.scraped += 1;
+                        report(format!("description « {} » via {}", job.key, trouve.source));
+                    }
+                    None => {
+                        totals.missing += 1;
+                        report(format!("description « {} » introuvable", job.key));
+                    }
+                }
+            }
+        });
+    }
+    totals
 }
 
 #[cfg(test)]

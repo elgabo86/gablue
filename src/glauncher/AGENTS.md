@@ -76,6 +76,7 @@ cargo run -- --windowed --simulate 5 --dir demo-games   # test rapide (idem ./te
 cargo test                  # tests unitaires (slug, extensions, troncature)
 cargo build --release
 glauncher --art "$HOME/Windows/Games/Jeu.wgp"   # logo + icône d'un paquet (overlay manette)
+glauncher --descriptions    # descriptions FR manquantes de toute la bibliothèque
 glauncher --shrink          # allège le cache existant (une passe après coup)
 ```
 
@@ -1276,7 +1277,20 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (`DescScroll`, `DescScrolled`). Une description existante se refait par
   **Options ▸ Rafraîchir la description**. Quand une description est affichée,
   la cover est plafonnée à 360 px et les pastilles sont un peu plus compactes
-  pour que la carte tienne en 720p.
+  pour que la carte tienne en 720p. **`glauncher --descriptions`** amorce tout
+  le cache sans ouvrir chaque page : `descriptions::update_all` saute les clés
+  déjà décrites (dédupliquées par clé de jeu), interroge Steam/Wikipédia avec
+  4 workers parallèles, et le fil principal écrit `descriptions.txt` en fusion
+  et complète `years.txt` quand Steam donne une année encore inconnue. Les
+  requêtes passent par `get_json` avec un **pacing par hôte** (`STEAM` 300 ms,
+  `WIKIPEDIA` 1500 ms) et **retry/backoff exponentiel** (5 essais, 0,5→8 s) sur
+  429/5xx/réponse vide ; un 429 **Wikipédia** active le disjoncteur
+  `WIKIPEDIA_KO` (plus aucune requête wiki pendant le run, 60 s de pause) et
+  un 429 Steam met l'hôte en pause pour tous les workers (5 s × essai).
+  `--descriptions-steam` ne fait que la passe Steam (sans Wikipédia) pour
+  amorcer sans se faire limiter ; Steam accepte aussi les éditions du même
+  titre (`suffixe_edition` : GOTY, Deluxe, Remastered…), jamais un titre
+  différent qui commence pareil.
 - **Jeu en cours publié pour l'overlay manette** : tant qu'un jeu tourne,
   `<cache>/running.txt` porte `slug=`, `nom=` (nom affiché du paquet), `pids=`,
   puis `logo=` et `icone=` — chemins absolus, **seulement s'ils existent**
