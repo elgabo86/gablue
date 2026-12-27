@@ -24,6 +24,16 @@ gshine-disable:
     #!/usr/bin/bash
     /usr/bin/gablue-gshine disable
 
+# Activer OpenCode au démarrage (même sans session ouverte)
+opencode-enable:
+    #!/usr/bin/bash
+    /usr/bin/gablue-opencode enable
+
+# Désactiver OpenCode au démarrage (ne coupe pas la session en cours)
+opencode-disable:
+    #!/usr/bin/bash
+    /usr/bin/gablue-opencode disable
+
 # Add dx-group to user
 dx-group:
     #!/usr/bin/env bash

@@ -8,9 +8,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..local import (
-    docker_available, gshine_available, local_variant, pad_available,
-    parse_gablue_progress, services_choices, services_helpers_available,
-    system_apply_script,
+    docker_available, gshine_available, local_variant, opencode_available,
+    opencode_installed, pad_available, parse_gablue_progress, services_choices,
+    services_helpers_available, system_apply_script,
 )
 from ..tasks import LocalTaskDialog, start_task
 from ..uiutil import recommendation_badge, set_recommendation
@@ -43,6 +43,12 @@ CHOICE_LABELS = {
         "au boot même sans session ouverte. Le groupe input (manettes "
         "virtuelles) est pris en compte au redémarrage.",
     ),
+    "opencode": (
+        "OpenCode",
+        "Serveur de fond des sessions et des automatisations ; démarre au "
+        "boot même sans session ouverte. Décocher ne coupe pas la session "
+        "en cours.",
+    ),
     "pad_menu": (
         "Menu Home",
         "Home ouvre le panneau de jeu et le menu système.",
@@ -65,6 +71,7 @@ CHOICE_STATE = {
     "broadcom_wl": {True: "activé", False: "désactivé"},
     "atuin": {True: "activée", False: "désactivée — historique conservé"},
     "gshine": {True: "activé", False: "désactivé"},
+    "opencode": {True: "activé", False: "désactivé"},
     "pad_menu": {True: "le menu : activé", False: "le menu : désactivé"},
     "pad_shortcuts": {
         True: "les raccourcis : activés", False: "les raccourcis : désactivés",
@@ -93,7 +100,7 @@ class ServicesDialog(QDialog):
 
     ROWS = (
         "displaylink", "docker", "low_latency", "broadcom_wl", "atuin",
-        "gshine", "pad_menu", "pad_shortcuts", "pad_inhibit",
+        "gshine", "opencode", "pad_menu", "pad_shortcuts", "pad_inhibit",
     )
 
     def __init__(self, parent=None):
@@ -123,9 +130,9 @@ class ServicesDialog(QDialog):
         self.rows_layout = QVBoxLayout(self.rows_widget)
         self.rows_layout.setContentsMargins(0, 0, 0, 0)
         self.rows_layout.setSpacing(8)
-        # Défilement : huit rangées mesuraient 739 px de haut, ça ne tient pas
-        # sur un écran 720p (Steam Deck exceptée, 800 px). Le dialogue garde sa
-        # hauteur naturelle quand le contenu est plus court que l'écran.
+        # Défilement : dix rangées ne tiennent pas sur un écran 720p (Steam
+        # Deck exceptée, 800 px). Le dialogue garde sa hauteur naturelle quand
+        # le contenu est plus court que l'écran.
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
@@ -226,11 +233,14 @@ class ServicesDialog(QDialog):
         variant = local_variant()
         pad = pad_available()
         gshine = gshine_available()
+        opencode = opencode_available()
+        opencode_bin = opencode_installed()
         self.state = {
             "ok": helpers,
             "variant": variant,
             "pad": pad,
             "gshine": gshine,
+            "opencode": opencode,
             "choices": services_choices() if helpers else {},
         }
         choices = self.state["choices"]
@@ -247,8 +257,10 @@ class ServicesDialog(QDialog):
             # condamner le reste.
             is_pad = key.startswith("pad_")
             is_gshine = key == "gshine"
+            is_opencode = key == "opencode"
             check.setEnabled(
                 helpers and (not is_pad or pad) and (not is_gshine or gshine)
+                and (not is_opencode or (opencode and opencode_bin))
             )
             if is_pad and helpers and not pad:
                 check.setToolTip(
@@ -258,6 +270,16 @@ class ServicesDialog(QDialog):
                 check.setToolTip(
                     "Helper absent de cette image — reconstruction requise."
                 )
+            if is_opencode and helpers:
+                if not opencode:
+                    check.setToolTip(
+                        "Helper absent de cette image — reconstruction requise."
+                    )
+                elif not opencode_bin:
+                    check.setToolTip(
+                        "OpenCode n'est pas installé sur ce poste "
+                        "(Applications → OpenCode 2)."
+                    )
         self._update_apply()
 
     def changed(self) -> list[str]:

@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenCode — serveur de fond (sessions et automatisations)
+Documentation=https://opencode.ai/docs/
+# Opt-in : activé par `/usr/bin/gablue-opencode enable` (ujust ou Gablue
+# Manager) avec `loginctl enable-linger` pour tourner sans session ouverte.
+# Ne pas dépendre de graphical-session.target : aucun compositeur requis.
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gablue-opencode serve
+# SIGTERM = arrêt demandé par `opencode service stop` (ou remplacement par un
+# autre serveur) : ne pas relancer, sinon l'unité retomberait en boucle sur le
+# port déjà pris. Un vrai plantage (autre signal ou code ≠ 0) relance.
+Restart=on-failure
+RestartPreventExitStatus=SIGTERM
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -60,7 +60,7 @@ from .local import (
     gablue_update_hint, hardware_summary, local_sshd_state,
     memory_modules_label,
     parse_flatpak_progress, parse_gablue_progress, privileged_prefix,
-    set_local_sshd_sudo,
+    services_recap, set_local_sshd_sudo,
 )
 from .ssh import (
     ask_remote_password, key_ready, remote_sudo_nopasswd, remote_sudo_prefix,
@@ -1050,6 +1050,8 @@ class MainWindow(QMainWindow):
         self.info_panel.set_temperatures(temperatures)
         # Ligne présente seulement si ce poste partage quelque chose.
         self.info_panel.set_optional("shares", shares)
+        # Récap des services Gablue : activés au démarrage et en cours.
+        self.info_panel.set_services(services_recap())
 
     def _load_hardware(self) -> None:
         """Charge barrettes et nom Vulkan du GPU hors thread GUI."""

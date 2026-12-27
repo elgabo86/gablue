@@ -3601,6 +3601,110 @@ class GlauncherConfigTest(unittest.TestCase):
         self.assertEqual(out, 'game_dirs = ["~/Jeux"]\n')
 
 
+class ServicesRecapTest(unittest.TestCase):
+    USER_SHOW = """\
+Id=opencode.service
+LoadState=loaded
+UnitFileState=enabled
+ActiveState=inactive
+
+Id=gshine.service
+LoadState=loaded
+UnitFileState=disabled
+ActiveState=inactive
+
+Id=gablue-share.service
+LoadState=loaded
+UnitFileState=enabled
+ActiveState=inactive
+
+Id=gablue-pad.service
+LoadState=loaded
+UnitFileState=enabled
+ActiveState=active
+"""
+
+    SYSTEM_SHOW = """\
+Id=sshd.service
+LoadState=loaded
+UnitFileState=enabled
+ActiveState=active
+
+Id=tailscaled.service
+LoadState=loaded
+UnitFileState=disabled
+ActiveState=active
+
+Id=docker.service
+LoadState=not-found
+UnitFileState=
+ActiveState=inactive
+"""
+
+    def test_parse_systemd_show(self):
+        entries = local.parse_systemd_show(self.USER_SHOW)
+        self.assertEqual(set(entries), {
+            "opencode.service", "gshine.service", "gablue-share.service",
+            "gablue-pad.service",
+        })
+        self.assertEqual(
+            entries["gablue-share.service"]["UnitFileState"], "enabled"
+        )
+
+    def test_libelles(self):
+        self.assertEqual(local.service_state_text(True, True), "activé · tourne")
+        self.assertEqual(local.service_state_text(True, False), "activé · arrêté")
+        self.assertEqual(
+            local.service_state_text(False, True), "désactivé · tourne"
+        )
+        self.assertEqual(
+            local.service_state_text(False, False), "désactivé · arrêté"
+        )
+
+    def test_recap_unite_detachee_et_service_absent(self):
+        rows = local.services_recap_from(
+            self.USER_SHOW, self.SYSTEM_SHOW,
+            opencode_running=True, opencode_installed=True,
+        )
+        by_key = {row["key"]: row for row in rows}
+        # OpenCode activé au boot mais unité inactive : instance détachée qui
+        # tourne quand même (lancée par un client CLI/TUI).
+        self.assertEqual(by_key["opencode"]["state"], "activé · tourne")
+        self.assertEqual(by_key["gshine"]["state"], "désactivé · arrêté")
+        self.assertEqual(by_key["share"]["state"], "activé · arrêté")
+        self.assertEqual(by_key["ssh"]["state"], "activé · tourne")
+        self.assertEqual(by_key["tailscale"]["state"], "désactivé · tourne")
+        self.assertEqual(by_key["pad"]["state"], "activé · tourne")
+        # docker absent de l'image : omis
+        self.assertNotIn("docker", by_key)
+        self.assertNotIn("avahi", by_key)
+
+    def test_opencode_non_installe(self):
+        rows = local.services_recap_from(
+            self.USER_SHOW, self.SYSTEM_SHOW,
+            opencode_running=False, opencode_installed=False,
+        )
+        by_key = {row["key"]: row for row in rows}
+        self.assertEqual(by_key["opencode"]["state"], "non installé")
+
+    def test_opencode_sans_unite_mais_installe(self):
+        rows = local.services_recap_from(
+            "", "",
+            opencode_running=True, opencode_installed=True,
+        )
+        by_key = {row["key"]: row for row in rows}
+        self.assertEqual(by_key["opencode"]["state"], "désactivé · tourne")
+        self.assertEqual(
+            set(by_key), {"opencode"}, "aucun autre service sans sortie"
+        )
+
+    def test_script_applique_opencode(self):
+        script = local.system_apply_script({"opencode": True})
+        self.assertIn("/usr/bin/gablue-opencode enable", script)
+        script = local.system_apply_script({"opencode": False})
+        self.assertIn("/usr/bin/gablue-opencode disable", script)
+
+
 
 if __name__ == "__main__":
     unittest.main()

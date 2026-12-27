@@ -1,0 +1,152 @@
+#!/usr/bin/bash
+
+# gablue-opencode — activer/désactiver le démarrage automatique du serveur
+# de fond OpenCode (sessions et automatisations).
+#
+#   gablue-opencode enable    linger + unité utilisateur activée (lancée si
+#                             aucun serveur ne tourne déjà)
+#   gablue-opencode disable   désactive le démarrage automatique ; ne coupe
+#                             PAS la session en cours
+#   gablue-opencode status    sort 0 si le démarrage automatique est en place
+#   gablue-opencode serve     lance le serveur de fond (appelé par l'unité
+#                             systemd opencode.service)
+#
+# Le serveur de fond porte toutes les sessions (CLI et desktop) : `disable`
+# ne l'arrête donc pas, sinon un simple décochage dans Gablue Manager couperait
+# la conversation en cours. Pour l'arrêter tout de suite : `opencode service
+# stop`.
+#
+# Appelé par `ujust opencode-enable/disable` et par Gablue Manager (case
+# OpenCode). Aucun privilège. Le linger n'est jamais retiré à la
+# désactivation : d'autres services utilisateur peuvent en dépendre.
+
+set -u
+
+UNIT="opencode.service"
+SYSTEMCTL="/usr/bin/systemctl"
+LOGINCTL="/usr/bin/loginctl"
+TIMEOUT="/usr/bin/timeout"
+USER_NAME="$(/usr/bin/id -un)"
+
+usage() {
+    echo "Usage : gablue-opencode enable|disable|status" >&2
+    exit 2
+}
+
+# Chemin du binaire OpenCode : symlink posé par opencode2-install d'abord, puis
+# le préfixe Homebrew de l'image (absent du PATH hors shell interactif), puis
+# le PATH. Rien n'est deviné côté appelant.
+find_opencode() {
+    local candidate
+    for candidate in \
+        "$HOME/.local/bin/opencode" \
+        /home/linuxbrew/.linuxbrew/bin/opencode \
+        /home/linuxbrew/.linuxbrew/bin/opencode2 \
+        /usr/local/bin/opencode \
+        /usr/bin/opencode; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    if command -v opencode >/dev/null 2>&1; then
+        command -v opencode
+        return 0
+    fi
+    return 1
+}
+
+linger_enabled() {
+    [ "$("$LOGINCTL" show-user "$USER_NAME" --property=Linger --value 2>/dev/null)" = "yes" ]
+}
+
+unit_enabled() {
+    "$SYSTEMCTL" --user is-enabled --quiet "$UNIT" 2>/dev/null
+}
+
+unit_active() {
+    "$SYSTEMCTL" --user is-active --quiet "$UNIT" 2>/dev/null
+}
+
+# Un serveur compatible tourne-t-il (unité systemd ou instance détachée) ?
+# `opencode service status` répond « stopped » ou une URL ; il ne démarre rien.
+opencode_running() {
+    local opencode output
+    opencode="$(find_opencode)" || return 1
+    output="$("$TIMEOUT" 5 "$opencode" service status 2>/dev/null | head -n 1)"
+    case "$output" in
+        http://*|https://*) return 0 ;;
+    esac
+    return 1
+}
+
+case "${1:-status}" in
+    enable)
+        if ! "$SYSTEMCTL" --user cat "$UNIT" >/dev/null 2>&1; then
+            echo "Échec : unité $UNIT absente de cette image (reconstruction requise)." >&2
+            exit 1
+        fi
+        if ! find_opencode >/dev/null; then
+            echo "Échec : OpenCode n'est pas installé sur ce poste (Applications → OpenCode 2)." >&2
+            exit 1
+        fi
+        if ! "$LOGINCTL" enable-linger "$USER_NAME"; then
+            echo "Échec : linger impossible pour $USER_NAME." >&2
+            exit 1
+        fi
+        if ! "$SYSTEMCTL" --user enable "$UNIT"; then
+            echo "Échec de l'activation de $UNIT." >&2
+            exit 1
+        fi
+        if unit_active || opencode_running; then
+            echo "OpenCode activé : démarre au boot (même sans session ouverte)."
+            echo "Le serveur déjà en cours n'est pas redémarré."
+            exit 0
+        fi
+        if ! "$SYSTEMCTL" --user start "$UNIT"; then
+            echo "Échec du démarrage de $UNIT." >&2
+            exit 1
+        fi
+        for _ in $(/usr/bin/seq 1 20); do
+            unit_active && break
+            /usr/bin/sleep 0.25
+        done
+        if ! unit_active; then
+            echo "Échec : $UNIT est activé mais ne tourne pas (journalctl --user -u $UNIT)." >&2
+            exit 1
+        fi
+        echo "OpenCode activé : serveur de fond lancé au boot même sans session ouverte."
+        ;;
+    disable)
+        if ! "$SYSTEMCTL" --user disable "$UNIT"; then
+            echo "Échec de la désactivation de $UNIT." >&2
+            exit 1
+        fi
+        echo "OpenCode désactivé : ne démarre plus au démarrage du poste."
+        echo "Le serveur en cours, s'il existe, continue de tourner (opencode service stop pour l'arrêter)."
+        ;;
+    status)
+        if unit_enabled && linger_enabled; then
+            echo enabled
+            exit 0
+        fi
+        echo disabled
+        exit 1
+        ;;
+    serve)
+        # Lancé par systemd (opencode.service). Si un serveur compatible tourne
+        # déjà, s'arrêter proprement au lieu de se battre pour le port.
+        opencode="$(find_opencode)" || {
+            echo "OpenCode introuvable : rien à lancer (Applications → OpenCode 2)." >&2
+            exit 0
+        }
+        if opencode_running; then
+            echo "Un serveur OpenCode tourne déjà : l'unité s'arrête."
+            exit 0
+        fi
+        exec "$opencode" serve --service
+        ;;
+    *)
+        usage
+        ;;
+esac

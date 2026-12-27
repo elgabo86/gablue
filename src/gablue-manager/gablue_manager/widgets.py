@@ -433,6 +433,29 @@ class InfoPanel(QFrame):
 
         layout.addLayout(bottom)
 
+        # Récap des services Gablue (activé au démarrage / tourne maintenant).
+        # Bloc entier masqué tant qu'aucun service n'est fourni (poste distant,
+        # qui n'a pas de récap).
+        self._services_block = QWidget(self)
+        services_layout = QVBoxLayout(self._services_block)
+        services_layout.setContentsMargins(0, 0, 0, 0)
+        services_layout.setSpacing(1)
+        self._services_title = QLabel("Services", self._services_block)
+        self._services_title.setObjectName("specLabel")
+        self._services_title.setToolTip(
+            "Activé : démarre avec la session ou au boot du poste.\n"
+            "Tourne : service en cours d'exécution."
+        )
+        services_layout.addWidget(self._services_title)
+        self._services_grid = QGridLayout()
+        self._services_grid.setContentsMargins(0, 0, 0, 0)
+        self._services_grid.setHorizontalSpacing(28)
+        self._services_grid.setVerticalSpacing(1)
+        services_layout.addLayout(self._services_grid)
+        self._services_lines: list[QWidget] = []
+        self._services_block.setVisible(False)
+        layout.addWidget(self._services_block)
+
     def _field_cell(self, key: str, label: str) -> QVBoxLayout:
         """Libellé au-dessus de sa valeur, avec un ressort qui les garde serrés."""
         cell = QVBoxLayout()
@@ -539,6 +562,50 @@ class InfoPanel(QFrame):
             "Températures et SMART" if verdict else "Températures"
         )
         self._temps_cell.setVisible(bool(rows))
+
+    def set_services(self, rows: list[dict]) -> None:
+        """Récap des services : point coloré, nom, « activé · tourne ».
+
+        Deux colonnes de lignes serrées, sur le modèle des températures et des
+        disques. `rows` vient de `local.services_recap()` : chaque entrée porte
+        `label`, `state`, `enabled` et `active` (le point : vert si le service
+        tourne, orange s'il est activé mais arrêté, gris sinon).
+        """
+        for line in self._services_lines:
+            self._services_grid.removeWidget(line)
+            line.deleteLater()
+        self._services_lines.clear()
+        rows = [row for row in (rows or []) if row]
+        for index, row in enumerate(rows):
+            line = QWidget(self._services_block)
+            line_layout = QHBoxLayout(line)
+            line_layout.setContentsMargins(0, 0, 0, 0)
+            line_layout.setSpacing(6)
+            active = bool(row.get("active"))
+            enabled = bool(row.get("enabled"))
+            color = (
+                COLOR_ONLINE if active
+                else COLOR_AUTH if enabled
+                else COLOR_OFFLINE
+            )
+            dot = QLabel("●", line)
+            dot.setStyleSheet(f"color: {color};")
+            name = QLabel(str(row.get("label") or ""), line)
+            name.setObjectName("specValue")
+            name.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            detail = QLabel(str(row.get("state") or ""), line)
+            detail.setObjectName("specLabel")
+            detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            line_layout.addWidget(dot)
+            line_layout.addWidget(name)
+            line_layout.addWidget(detail)
+            line_layout.addStretch(1)
+            line.setFixedHeight(detail.sizeHint().height())
+            self._services_grid.addWidget(line, index // 2, index % 2)
+            self._services_lines.append(line)
+        self._services_grid.setColumnStretch(0, 1)
+        self._services_grid.setColumnStretch(1, 1)
+        self._services_block.setVisible(bool(rows))
 
     def set_disks(self, rows: list[dict], links: bool = True) -> None:
         """Une ligne par disque : nom, tailles, pourcentage, Filelight.

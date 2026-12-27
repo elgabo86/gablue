@@ -1386,7 +1386,15 @@ command -v update-desktop-database &>/dev/null && update-desktop-database "$APPS
 # (CLI + desktop) même sans mise à jour (best-effort)
 if { [ -n "$CLI_VERSION_AFTER" ] && [ "$CLI_VERSION_BEFORE" != "$CLI_VERSION_AFTER" ]; } || [ "$MCP_UPDATED" = 1 ]; then
     echo "Version CLI changée ($CLI_VERSION_BEFORE -> $CLI_VERSION_AFTER) ou MCP mis à jour, redémarrage du service de fond..."
-    timeout 30 opencode service restart &>/dev/null || true
+    # Si l'unité utilisateur opencode.service porte le serveur (activé depuis
+    # Gablue Manager ou ujust opencode-enable), redémarrer par systemd : un
+    # `opencode service restart` lancerait une instance détachée hors unité.
+    if systemctl --user is-active --quiet opencode.service 2>/dev/null; then
+        timeout 30 systemctl --user restart opencode.service &>/dev/null \
+            || timeout 30 opencode service restart &>/dev/null || true
+    else
+        timeout 30 opencode service restart &>/dev/null || true
+    fi
 fi
 
 echo "Opération terminée. OpenCode 2 est disponible via 'opencode' et 'opencode2' (CLI),"

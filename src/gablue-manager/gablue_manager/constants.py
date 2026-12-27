@@ -168,6 +168,9 @@ PAD_HELPER = "/usr/bin/gablue-pad"
 # Service utilisateur Gshine + linger (sans session ouverte) : même helper
 # pour ujust et Gablue Manager.
 GSHINE_HELPER = "/usr/bin/gablue-gshine"
+# Démarrage automatique du serveur de fond OpenCode : même helper pour ujust
+# (opencode-enable/disable) et la case OpenCode de Gablue Manager.
+OPENCODE_HELPER = "/usr/bin/gablue-opencode"
 LOGIN_HELPER = "/usr/libexec/gablue-login"
 
 CLEAN_HELPER = "/usr/libexec/gablue-clean"

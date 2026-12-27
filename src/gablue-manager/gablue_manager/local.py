@@ -21,7 +21,7 @@ from .constants import (
     CPUID_EMU_BLACKLIST,
     CPUID_EMU_CONF, CPUID_EMU_HELPER, GRUB_HELPER,
     GSHINE_HELPER, GWINE_IMAGE_BINARY, HWINFO_HELPER,
-    NVME_THERMAL_HELPER, PAD_HELPER, RYZENADJ_BINARY, RYZENADJ_HELPER,
+    NVME_THERMAL_HELPER, OPENCODE_HELPER, PAD_HELPER, RYZENADJ_BINARY, RYZENADJ_HELPER,
     RYZENADJ_SERVICE,
     SECUREBOOT_HELPER,
     KARG_BT_ERTM, KARG_CLEARCPUID,
@@ -2392,6 +2392,208 @@ def gshine_enabled() -> bool:
     return result.returncode == 0
 
 
+# --- OpenCode : serveur de fond et démarrage automatique --------------------
+
+OPENCODE_BINARY_CANDIDATES = (
+    "/home/linuxbrew/.linuxbrew/bin/opencode",
+    "/home/linuxbrew/.linuxbrew/bin/opencode2",
+    "/usr/local/bin/opencode",
+    "/usr/bin/opencode",
+)
+
+
+def opencode_available() -> bool:
+    """Le helper gablue-opencode est-il installé (image à jour) ?"""
+    return Path(OPENCODE_HELPER).is_file()
+
+
+def opencode_binary() -> str:
+    """Chemin du binaire OpenCode (symlink utilisateur d'abord), "" si absent."""
+    home_bin = Path.home() / ".local" / "bin" / "opencode"
+    if home_bin.is_file() and os.access(home_bin, os.X_OK):
+        return str(home_bin)
+    for candidate in OPENCODE_BINARY_CANDIDATES:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which("opencode") or ""
+
+
+def opencode_installed() -> bool:
+    """OpenCode est-il installé sur ce poste ?"""
+    return bool(opencode_binary())
+
+
+def opencode_enabled() -> bool:
+    """Le démarrage automatique d'OpenCode est-il activé (unité + linger) ?"""
+    if not opencode_available():
+        return False
+    try:
+        result = subprocess.run(
+            [OPENCODE_HELPER, "status"], capture_output=True, text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def opencode_service_file() -> Path:
+    """Fichier d'enregistrement du serveur de fond OpenCode."""
+    state = os.environ.get("XDG_STATE_HOME") or (
+        Path.home() / ".local" / "state"
+    )
+    return Path(state) / "opencode" / "service.json"
+
+
+def opencode_service_running() -> bool:
+    """Un serveur de fond OpenCode tourne-t-il (unité ou instance détachée) ?
+
+    Lit le PID enregistré dans `service.json` et vérifie qu'il vit encore et
+    pointe bien sur OpenCode : pas de sous-processus ni de lancement de CLI.
+    Nécessaire car le serveur peut être lancé par un client (TUI, CLI) hors de
+    l'unité systemd.
+    """
+    try:
+        data = json.loads(opencode_service_file().read_text(encoding="utf-8"))
+        pid = int(data.get("pid") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+    return b"opencode" in cmdline
+
+
+# --- Récap des services du poste (section « Matériel et système ») ---------
+
+#: Services Gablue suivis, dans l'ordre affiché. `scope` = systemd utilisateur
+#: ou système. Les services absents de l'image (`LoadState=not-found`) sont
+#: omis ; OpenCode reste visible quand son binaire est installé.
+SERVICE_RECAP = (
+    ("opencode", "OpenCode", "opencode.service", "user"),
+    ("gshine", "Gshine", "gshine.service", "user"),
+    ("ssh", "Serveur SSH", "sshd.service", "system"),
+    ("share", "Partage local", "gablue-share.service", "user"),
+    ("tailscale", "Tailscale", "tailscaled.service", "system"),
+    ("docker", "Docker", "docker.service", "system"),
+    ("displaylink", "DisplayLink", "displaylink.service", "system"),
+    ("avahi", "Annonce locale (Avahi)", "avahi-daemon.service", "system"),
+    ("pad", "Manette Gablue", "gablue-pad.service", "user"),
+)
+
+SERVICE_ENABLED_STATES = frozenset({
+    "enabled", "enabled-runtime", "static", "indirect", "alias", "generated",
+})
+
+
+def parse_systemd_show(text: str) -> dict[str, dict[str, str]]:
+    """`systemctl show` multi-unités → {unité: {clé: valeur}}."""
+    entries: dict[str, dict[str, str]] = {}
+    current: dict[str, str] = {}
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            if current.get("Id"):
+                entries[current["Id"]] = current
+            current = {}
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            current[key.strip()] = value.strip()
+    if current.get("Id"):
+        entries[current["Id"]] = current
+    return entries
+
+
+def service_state_text(enabled: bool, active: bool) -> str:
+    """Libellé court du récap : activé au démarrage et tourne maintenant."""
+    if enabled and active:
+        return "activé · tourne"
+    if enabled:
+        return "activé · arrêté"
+    if active:
+        return "désactivé · tourne"
+    return "désactivé · arrêté"
+
+
+def services_recap_from(user_show: str, system_show: str,
+                        opencode_running: bool = False,
+                        opencode_installed: bool = False) -> list[dict]:
+    """Assemble le récap des services depuis les sorties `systemctl show`.
+
+    Fonction pure : les tests lui passent des sorties factices. Un service
+    absent de l'image (`LoadState=not-found`) est omis, sauf OpenCode quand
+    son binaire est installé (image antérieure à l'unité opencode.service).
+    """
+    user_units = parse_systemd_show(user_show)
+    system_units = parse_systemd_show(system_show)
+    rows: list[dict] = []
+    for key, label, unit, scope in SERVICE_RECAP:
+        info = (user_units if scope == "user" else system_units).get(unit, {})
+        load = info.get("LoadState", "")
+        installed = bool(info) and load not in ("", "not-found")
+        if key == "opencode":
+            if not installed and not opencode_installed:
+                continue
+            if not opencode_installed:
+                rows.append({
+                    "key": key, "label": label, "enabled": False,
+                    "active": False, "state": "non installé",
+                })
+                continue
+        elif not installed:
+            continue
+        enabled = info.get("UnitFileState", "") in SERVICE_ENABLED_STATES
+        active = info.get("ActiveState") == "active"
+        if key == "opencode" and opencode_running:
+            active = True
+        rows.append({
+            "key": key, "label": label, "enabled": enabled, "active": active,
+            "state": service_state_text(enabled, active),
+        })
+    return rows
+
+
+def _systemctl_show(units: tuple[str, ...], user: bool) -> str:
+    """Une seule invocation `systemctl show` pour tous les services du scope."""
+    command = ["systemctl"] + (["--user"] if user else []) + [
+        "show", "-p", "Id", "-p", "LoadState", "-p", "UnitFileState",
+        "-p", "ActiveState",
+    ] + list(units)
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout or ""
+
+
+def services_recap() -> list[dict]:
+    """Récap des services Gablue : activés au démarrage et en cours."""
+    user_units = tuple(
+        unit for _, _, unit, scope in SERVICE_RECAP if scope == "user"
+    )
+    system_units = tuple(
+        unit for _, _, unit, scope in SERVICE_RECAP if scope == "system"
+    )
+    return services_recap_from(
+        _systemctl_show(user_units, True),
+        _systemctl_show(system_units, False),
+        opencode_service_running(),
+        opencode_installed(),
+    )
+
+
 def pad_available() -> bool:
     """Le helper des options manette est-il installé (image à jour) ?"""
     return Path(PAD_HELPER).is_file()
@@ -3524,6 +3726,10 @@ def services_choices() -> dict:
         "broadcom_wl": BROADCOM_WL_FILE.is_file(),
         "atuin": atuin_active(),
         "gshine": gshine_enabled() if gshine_available() else False,
+        "opencode": (
+            opencode_enabled()
+            if opencode_available() and opencode_installed() else False
+        ),
         "pad_menu": pad_option_active("menu") if pad else False,
         "pad_shortcuts": pad_option_active("shortcuts") if pad else False,
         "pad_inhibit": pad_option_active("inhibit") if pad else False,
@@ -3567,6 +3773,13 @@ def system_apply_script(changes: dict[str, bool]) -> str:
         steps.append(("Gshine", [
             f"{GSHINE_HELPER} "
             + ("enable" if changes["gshine"] else "disable")
+        ]))
+    if "opencode" in changes:
+        # Service utilisateur + linger ; aucun privilège. `disable` ne coupe
+        # pas le serveur en cours (il porte les sessions OpenCode).
+        steps.append(("OpenCode", [
+            f"{OPENCODE_HELPER} "
+            + ("enable" if changes["opencode"] else "disable")
         ]))
     # Options du pad (service utilisateur de session) : fichiers de
     # l'utilisateur, aucun privilège, effet immédiat.
