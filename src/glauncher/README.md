@@ -46,9 +46,9 @@ Le menu **Tri** (`T` ou Carré/X) filtre aussi par **année de sortie** : chaque
 année connue y apparaît avec son nombre de jeux. Les années sont mémorisées dans
 `assets/years.txt` (dossier partagé, comme les visuels) et `glauncher --update`
 les apprend pour toute la bibliothèque — `glauncher --update --date` (ou
-`--date` seul) ne fait que ça, sans retélécharger un visuel.
-`glauncher --descriptions` remplit de la même façon les descriptions
-françaises manquantes (`assets/descriptions.txt`).
+`--date` seul) ne fait que ça, sans retélécharger un visuel. `--update` prend
+aussi les descriptions françaises manquantes (`assets/descriptions.txt`) dans
+la même passe ; `glauncher --descriptions` reste la passe dédiée.
 
 Trois vues, en cycle avec V / Tab ou Y : **grille** (`view = "grid"`),
 **liste** avec vignette et grand aperçu (`"list"`) et **mosaïque** façon Switch

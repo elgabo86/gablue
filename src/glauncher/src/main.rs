@@ -153,6 +153,21 @@ fn update(config: &config::Config, dates_only: bool) -> iced::Result {
         &mut report,
     );
 
+    // identification et visuels faits : les descriptions françaises
+    // manquantes suivent dans la même passe (identités et années sont déjà
+    // écrites dans le dossier partagé)
+    let noms: Vec<(String, String)> = games
+        .iter()
+        .map(|(slug, name, _)| (slug.clone(), name.clone()))
+        .collect();
+    let mut desc_report = |line: String| println!("{line}");
+    let desc = descriptions::update_all(
+        &config.assets_dir(),
+        &noms,
+        false,
+        &mut desc_report,
+    );
+
     // miniatures des covers : la grille s'en sert, autant les préparer ici
     let mut thumbs = 0;
     let identities = covers::load_identities(&covers::identities_path(&config.assets_dir()));
@@ -171,8 +186,15 @@ fn update(config: &config::Config, dates_only: bool) -> iced::Result {
     }
 
     println!(
-        "{} téléchargés, {} introuvables, {} erreurs, {} déjà là, {} années — {thumbs} miniatures",
-        totals.downloaded, totals.missing, totals.failed, totals.skipped, totals.years
+        "{} téléchargés, {} introuvables, {} erreurs, {} déjà là, {} années, {} descriptions ({} déjà là, {} introuvables) — {thumbs} miniatures",
+        totals.downloaded,
+        totals.missing,
+        totals.failed,
+        totals.skipped,
+        totals.years,
+        desc.scraped,
+        desc.skipped,
+        desc.missing
     );
     Ok(())
 }
@@ -278,6 +300,15 @@ fn art(config: &config::Config, pack: &std::path::Path) -> iced::Result {
         "glauncher : {slug} — {} téléchargé(s), {} introuvable(s), {} erreur(s), {} déjà là",
         totals.downloaded, totals.missing, totals.failed, totals.skipped
     );
+    // l'identification sert aussi à la description française du jeu
+    if let Some((cle, trouve)) =
+        descriptions::ensure_game(&config.assets_dir(), &slug, &stem)
+    {
+        eprintln!(
+            "glauncher : description « {cle} » via {}",
+            trouve.source
+        );
+    }
     Ok(())
 }
 

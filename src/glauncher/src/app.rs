@@ -2584,6 +2584,15 @@ impl App {
         // la clé du jeu
         let key = self.key_of(slug);
         self.remember_year(&key, game.year);
+        // nouvelle identification : la description du jeu choisi suit
+        let pack_name = self
+            .games
+            .iter()
+            .chain(self.all_games.iter())
+            .find(|g| g.slug == slug)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        self.request_description_for(slug, &pack_name, false);
 
         // les menus se referment : on revient à la page (ou à la liste)
         self.identify = None;
@@ -2951,10 +2960,19 @@ impl App {
                             }
                         }
                     }
-                    // nouvelle cover : sa miniature est à refaire
+                    // nouvelle cover : sa miniature est à refaire, et la
+                    // description française suit si elle manque
                     if kind == covers::ArtKind::Grid {
                         self.thumb_requested.remove(&slug);
                         self.request_thumb(&slug);
+                        let pack_name = self
+                            .games
+                            .iter()
+                            .chain(self.all_games.iter())
+                            .find(|game| game.slug == slug)
+                            .map(|game| game.name.clone())
+                            .unwrap_or_default();
+                        self.request_description_for(&slug, &pack_name, false);
                     }
                 }
                 // une image choisie efface le message d'attente
@@ -2986,6 +3004,15 @@ impl App {
                 );
                 self.identities.insert(slug.clone(), identity);
                 self.oublier_absent(&slug);
+                // l'identification sert aussi à la description française
+                let pack_name = self
+                    .games
+                    .iter()
+                    .chain(self.all_games.iter())
+                    .find(|game| game.slug == slug)
+                    .map(|game| game.name.clone())
+                    .unwrap_or_default();
+                self.request_description_for(&slug, &pack_name, false);
                 Task::none()
             }
             Message::Absent { slug, requete } => {
@@ -3378,6 +3405,7 @@ impl App {
                         self.renommer_jeu(&slug, &name);
                         let key = self.key_of(&slug);
                         self.remember_year(&key, game.year);
+                        self.request_description_for(&slug, &name, false);
                         if old_key == key {
                             // même jeu que l'auto : les visuels sont déjà les bons
                             let _ = std::fs::remove_file(covers::alias_mark(
@@ -6702,8 +6730,14 @@ impl App {
         let Some(game) = self.games.get(index) else {
             return;
         };
-        let slug = game.slug.clone();
-        let key = self.key_of(&slug);
+        let (slug, pack_name) = (game.slug.clone(), game.name.clone());
+        self.request_description_for(&slug, &pack_name, force);
+    }
+
+    /// Idem par slug, pour un jeu identifié ou dont les visuels viennent
+    /// d'arriver — même s'il n'est plus dans la liste filtrée courante.
+    fn request_description_for(&mut self, slug: &str, pack_name: &str, force: bool) {
+        let key = self.key_of(slug);
         let path = descriptions::path(&self.config.assets_dir());
         // relit le fichier partagé : une description arrivée d'un autre poste
         // par Syncthing apparaît sans redémarrer
@@ -6719,12 +6753,12 @@ impl App {
             eprintln!("glauncher : description « {key} » à rafraîchir");
         }
         self.desc_requested.insert(key.clone());
-        let (nom_affiche, _) = self.who(&slug, &game.name);
+        let (nom_affiche, _) = self.who(slug, pack_name);
         let mut noms = vec![nom_affiche];
-        if !game.name.is_empty() && game.name != noms[0] {
-            noms.push(game.name.clone());
+        if !pack_name.is_empty() && pack_name != noms[0] {
+            noms.push(pack_name.to_string());
         }
-        let annee = self.year_of(&slug);
+        let annee = self.year_of(slug);
         std::thread::spawn(move || {
             match descriptions::fetch(&noms, annee) {
                 Some(trouve) => {
@@ -8600,8 +8634,8 @@ impl App {
 
         // Description française : carte sur le côté droit de la page. La
         // hauteur suit le texte, plafonnée à la place libre sous la bande ;
-        // au-delà le texte défile (molette, flèches, croix haut/bas) avec une
-        // barre discrète et une consigne dans l'en-tête.
+        // au-delà le texte défile tout seul (pause haut, descente lente, pause
+        // bas, retour en haut avec easing), sans barre de défilement visible.
         let carte_description: Option<Element<'_, Message>> =
             description.map(|desc| {
                 let dispo_h = (self.viewport.1 - band_h * reveal - 20.0 * ech - 40.0)
@@ -8629,8 +8663,8 @@ impl App {
                     }),
                 )
                 .id(self.desc_scroll_id.clone())
+                .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
                 .width(Fill)
-                .style(desc_scroll_style)
                 .on_scroll(|viewport| Message::DescScrolled {
                     max: (viewport.content_bounds().height - viewport.bounds().height)
                         .max(0.0),
@@ -12688,20 +12722,41 @@ fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style 
 }
 
 /// Pauses (s) en haut et en bas, vitesse (px/s) du défilement automatique de
-/// la description.
+/// la description et du retour en haut.
 const DESC_PAUSE_HAUT: f32 = 2.0;
 const DESC_PAUSE_BAS: f32 = 2.5;
 const DESC_VITESSE: f32 = 28.0;
+const DESC_RETOUR_VITESSE: f32 = 140.0;
+const DESC_RETOUR_DUREE_MIN: f32 = 0.9;
+const DESC_RETOUR_DUREE_MAX: f32 = 2.4;
+
+/// Easing cubique entrée/sortie : vitesse nulle aux deux bouts, donc le
+/// retour en haut démarre et s'arrête sans à-coup.
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Durée du retour en haut : proportionnelle à la distance, bornée pour
+/// rester lisible sur un petit comme sur un très long texte.
+fn desc_retour_duree(max: f32) -> f32 {
+    (max / DESC_RETOUR_VITESSE).clamp(DESC_RETOUR_DUREE_MIN, DESC_RETOUR_DUREE_MAX)
+}
 
 /// Position de défilement de la description à `elapsed` secondes : pause en
 /// haut, descente à vitesse constante jusqu'au bas, pause, puis retour en haut
-/// pour le tour suivant.
+/// progressif (easing) avant le tour suivant.
 fn desc_auto_offset(elapsed: f32, max: f32) -> f32 {
     if max <= 0.5 {
         return 0.0;
     }
     let descente = max / DESC_VITESSE;
-    let cycle = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS;
+    let retour = desc_retour_duree(max);
+    let cycle = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS + retour;
     if cycle <= 0.0 {
         return 0.0;
     }
@@ -12710,8 +12765,11 @@ fn desc_auto_offset(elapsed: f32, max: f32) -> f32 {
         0.0
     } else if t < DESC_PAUSE_HAUT + descente {
         ((t - DESC_PAUSE_HAUT) * DESC_VITESSE).min(max)
-    } else {
+    } else if t < DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS {
         max
+    } else {
+        let u = (t - DESC_PAUSE_HAUT - descente - DESC_PAUSE_BAS) / retour;
+        max * (1.0 - ease_in_out_cubic(u))
     }
 }
 
@@ -12732,42 +12790,6 @@ fn desc_card_style() -> container::Style {
         },
         ..container::Style::default()
     }
-}
-
-/// Barre de défilement de la description : fine, discrète, toujours visible
-/// quand le texte déborde (rail transparent).
-fn desc_scroll_style(_theme: &Theme, status: scrollable::Status) -> scrollable::Style {
-    let mut style = scrollable::default(_theme, status);
-    let survole = matches!(
-        status,
-        scrollable::Status::Hovered {
-            is_vertical_scrollbar_hovered: true,
-            ..
-        } | scrollable::Status::Dragged {
-            is_vertical_scrollbar_dragged: true,
-            ..
-        }
-    );
-    style.vertical_rail = scrollable::Rail {
-        background: None,
-        border: Border {
-            radius: 4.0.into(),
-            ..Border::default()
-        },
-        scroller: scrollable::Scroller {
-            background: Background::Color(Color::from_rgba(
-                0.55,
-                0.66,
-                0.88,
-                if survole { 0.65 } else { 0.38 },
-            )),
-            border: Border {
-                radius: 4.0.into(),
-                ..Border::default()
-            },
-        },
-    };
-    style
 }
 
 /// Pastille d'action de la page d'un jeu.
@@ -13242,9 +13264,21 @@ mod desc_auto_tests {
         let milieu = desc_auto_offset(DESC_PAUSE_HAUT + 1.0, max);
         assert!((milieu - DESC_VITESSE).abs() < 0.01, "{milieu}");
         let descente = max / DESC_VITESSE;
-        assert_eq!(desc_auto_offset(DESC_PAUSE_HAUT + descente + 0.5, max), max);
+        let retour = desc_retour_duree(max);
+        let debut_retour = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS;
+        assert_eq!(desc_auto_offset(debut_retour - 0.5, max), max);
+        // retour progressif : plus jamais de saut sec, le milieu passe à max/2
+        let milieu_retour = debut_retour + retour / 2.0;
+        let milieu_valeur = desc_auto_offset(milieu_retour, max);
+        assert!((milieu_valeur - max / 2.0).abs() < 0.01, "{milieu_valeur}");
+        // la vitesse s'annule aux deux bouts du retour (pas d'à-coup)
+        let eps = 0.05;
+        let debut = desc_auto_offset(debut_retour + eps, max);
+        assert!(debut < max && max - debut < 0.1, "{debut}");
+        let fin = desc_auto_offset(debut_retour + retour - eps, max);
+        assert!(fin > 0.0 && fin < 0.1, "{fin}");
         // boucle : un cycle plus tard, même position
-        let cycle = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS;
+        let cycle = debut_retour + retour;
         let a = desc_auto_offset(DESC_PAUSE_HAUT + 2.0, max);
         let b = desc_auto_offset(DESC_PAUSE_HAUT + 2.0 + cycle, max);
         assert!((a - b).abs() < 0.01);

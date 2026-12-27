@@ -892,6 +892,44 @@ struct Job {
     annee: Option<u32>,
 }
 
+/// Récupère et range la description d'**un** jeu si elle manque (identité,
+/// année et fichier partagé relus du disque : utilisable depuis la CLI ou un
+/// fil de fond sans état de l'interface). Renvoie `None` si elle est déjà là
+/// ou introuvable.
+pub fn ensure_game(assets: &Path, slug: &str, pack_name: &str) -> Option<(String, Fetched)> {
+    let path = self::path(assets);
+    let identities = load_identities(&crate::covers::identities_path(assets));
+    let key = key_of(&identities, slug);
+    if load(&path).contains_key(&key) {
+        return None;
+    }
+    let mut noms = Vec::new();
+    if let Some(identity) = identities.get(slug)
+        && !identity.name.trim().is_empty()
+    {
+        noms.push(identity.name.trim().to_string());
+    }
+    let pack = pack_name.trim();
+    if !pack.is_empty() && !noms.iter().any(|nom| nom == pack) {
+        noms.push(pack.to_string());
+    }
+    if noms.is_empty() {
+        return None;
+    }
+    let years_file = years_path(assets);
+    let mut years = load_years(&years_file);
+    let annee = years.get(&key).copied().flatten();
+    let trouve = fetch(&noms, annee)?;
+    store(&path, &key, &trouve.text);
+    if let Some(year) = trouve.year
+        && years.get(&key).and_then(|y| *y).is_none()
+    {
+        years.insert(key.clone(), Some(year));
+        save_years(&years_file, &years);
+    }
+    Some((key, trouve))
+}
+
 /// Récupère les descriptions manquantes de tous les jeux listés (`slug`,
 /// nom du paquet), dans le fichier partagé `assets/descriptions.txt`.
 /// Même politique que l'interface : une description déjà là n'est jamais
@@ -1016,6 +1054,17 @@ mod tests {
         let map = load(&p);
         assert_eq!(map.get("portail").map(String::as_str), Some("Un jeu avec = dans le texte"));
         assert_eq!(map.get("zelda").map(String::as_str), Some("Une aventure en français."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_game_ne_redemande_pas_une_description_presente() {
+        let dir = std::env::temp_dir().join(format!("glauncher-desc-ensure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        store(&path(&dir), "zelda", "Une aventure déjà là.");
+        // déjà présente : aucune requête réseau
+        assert!(ensure_game(&dir, "zelda", "Zelda.lgp").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

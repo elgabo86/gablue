@@ -494,7 +494,8 @@ Usage : glauncher [options]
   --no-covers          ne télécharge aucune cover (mode hors ligne)
   --reindex            reconstruit l'index des dossiers puis quitte
   --update             télécharge les visuels manquants (covers, héros,
-                       logos, icônes) de TOUS les jeux, puis quitte
+                       logos, icônes) et les descriptions françaises
+                       manquantes de TOUS les jeux, puis quitte
   --date               n'apprend que les années de sortie manquantes
                        (avec --update, ou seul), puis quitte
   --descriptions       télécharge les descriptions françaises manquantes

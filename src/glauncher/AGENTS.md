@@ -1280,13 +1280,19 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   page.
 - **Description française sur la page d'un jeu** (27/12/2026) : récupérée
   **à la première ouverture** de la page (fil de fond, jamais l'UI bloquée),
-  Steam FR puis Wikipédia FR, rangée dans `assets/descriptions.txt` (partagé
+  et aussi dès qu'un jeu est **identifié** ou qu'une cover arrive en fond
+  (`Message::Identified`, `Message::Art` grid, `apply_identity`,
+  `ResetAutoResult` → `request_description_for`), ainsi que par `--update`
+  (`descriptions::update_all` après les visuels/années) et `--art`
+  (`descriptions::ensure_game`) ; la description vit dans
+  `assets/descriptions.txt` (partagé
   par Syncthing, même clé que `years.txt` ; les entrées promotionnelles sont
   ignorées à la lecture). Carte à droite : `DESCRIPTION`, hauteur adaptée au
   texte plafonnée à la place libre sous la bande ; si le texte déborde, il
   **défile tout seul** (pause en haut, descente lente, pause en bas, retour en
-  haut — `desc_auto_offset`, `DescScrolled { max }`), avec une barre fine et
-  aucun bouton/consigne manuel. Une description existante se refait par
+  haut avec easing cubique — `desc_auto_offset`, `DescScrolled { max }`), sans
+  barre de défilement visible (`Scrollbar::hidden()`) et aucun bouton/consigne
+  manuel. Une description existante se refait par
   **Options ▸ Rafraîchir la description**. Quand une description est affichée,
   la cover est plafonnée à 360 px et les pastilles sont un peu plus compactes
   pour que la carte tienne en 720p. **`glauncher --descriptions`** amorce tout
