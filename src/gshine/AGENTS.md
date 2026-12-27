@@ -2581,7 +2581,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   les deux types ; le compteur et `__gshineGames().total` restent les jeux
   (les tests headless comptent `.game-row`, les applis sont `.app-row`).
   Tests : `tests/test_gamelist.py` (`test_applis_dans_la_liste`, icônes SVG
-  servies) + test Rust `applis_listees_et_commandes`. Nécessite le binaire
+  servies) + test Rust `applis_listees_et_commandes`.
+  **Libellés appli/jeu (27/12/2026)** : quand l'élément courant a `kind ===
+  "app"`, la page dit « Appli » (lancée, en cours, terminée, arrêtée et
+  `describeExit` → « L'appli s'est terminée… ») au lieu de « Jeu » ; les jeux
+  gardent « Jeu » (chaînes littérales conservées pour les tests statiques). Nécessite le binaire
   Rust reconstruit et un redémarrage du serveur (le web seul sert les icônes
   mais l'ancien serveur n'a ni `apps` ni `app_command`).
   **Manette tactile avec les applis** : `touchPadAutoVisible()` renvoie faux

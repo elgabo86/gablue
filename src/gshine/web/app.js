@@ -2308,14 +2308,17 @@
         launchInProgress = false;
         gameStartedAtMs = typeof data.started_at === "number" ? data.started_at * 1000 : null;
         stopBtn.disabled = false;
-        setStatus("jeu en cours : " + data.game.name);
+        setStatus(
+          (itemIsApp(data.game) ? "appli en cours : " : "jeu en cours : ") + data.game.name
+        );
         setActiveQualityMode((data.settings || {}).quality, true);
         setPendingSettings(data.settings, !!data.pending_restart);
         if (videoState === "idle") {
           setVideoUi(
             "waiting",
             "Connexion au flux…",
-            "Jeu en cours : " + data.game.name
+            (itemIsApp(data.game) ? "Appli en cours : " : "Jeu en cours : ") +
+              data.game.name
           );
         }
         // Un jeu tourne déjà : connecter le flux automatiquement.
@@ -4207,11 +4210,20 @@
     setVideoUi(state, title, detail);
   }
 
-  function describeExit(code) {
-    if (typeof code !== "number") return "Le jeu s'est terminé.";
-    if (code === 0) return "Le jeu s'est terminé normalement.";
-    if (code < 0) return `Le jeu a été interrompu (signal ${Math.abs(code)}).`;
-    return `Le jeu s'est terminé (code ${code}).`;
+  function itemIsApp(item) {
+    return !!(item && item.kind === "app");
+  }
+
+  function describeExit(code, item) {
+    const app = itemIsApp(item);
+    const sujet = app ? "L'appli" : "Le jeu";
+    const fin = app ? "terminée" : "terminé";
+    if (typeof code !== "number") return `${sujet} s'est ${fin}.`;
+    if (code === 0) return `${sujet} s'est ${fin} normalement.`;
+    if (code < 0) {
+      return `${sujet} a été interrompu${app ? "e" : ""} (signal ${Math.abs(code)}).`;
+    }
+    return `${sujet} s'est ${fin} (code ${code}).`;
   }
 
   function setPadStatus(text) {
@@ -4981,7 +4993,8 @@
           } else if (!gameStartedAtMs) {
             gameStartedAtMs = Date.now();
           }
-          const nom = currentGame ? currentGame.name : "jeu";
+          const launchedApp = itemIsApp(currentGame);
+          const nom = currentGame ? currentGame.name : launchedApp ? "appli" : "jeu";
           const st = msg.settings || currentSettings();
           setActiveQualityMode(st.quality, true);
           let qualityTxt = QUALITY_LABELS[st.quality] || st.quality;
@@ -4990,15 +5003,15 @@
             qualityTxt = `Auto (${QUALITY_LABELS[ast.effective] || ast.effective}, ${Adaptive.formatBitrate(ast.bitrate)})`;
           }
           setStatus(
-            `jeu lancé : ${nom} · ${st.size} · ${st.fps} fps · qualité ${qualityTxt}`
+            `${launchedApp ? "appli lancée" : "jeu lancé"} : ${nom} · ${st.size} · ${st.fps} fps · qualité ${qualityTxt}`
           );
           notifyToast(`${nom} · ${st.size} · ${st.fps} fps · qualité ${qualityTxt}`, {
-            title: "Jeu lancé",
+            title: launchedApp ? "Appli lancée" : "Jeu lancé",
             kind: "success",
           });
           if (videoState !== "playing") {
             showVideoWaiting(
-              `Jeu lancé : ${nom}`,
+              `${launchedApp ? "Appli lancée" : "Jeu lancé"} : ${nom}`,
               "Démarrage de l'affichage…"
             );
           }
@@ -5006,7 +5019,10 @@
           updateLaunchUi();
         } else if (msg.state === "stopped") {
           const natural = msg.reason === "process_exit";
+          const endedItem = currentGame;
+          const endedApp = itemIsApp(endedItem);
           const endedName = currentGame ? currentGame.name : "jeu";
+          const exitText = describeExit(msg.returncode, endedItem);
           wantConnection = false;
           currentGame = null;
           activeGameSettings = null;
@@ -5024,12 +5040,14 @@
           if (natural) {
             resetVideoStopped(
               "ended",
-              "Jeu terminé",
-              describeExit(msg.returncode) + " Sélectionnez un jeu puis cliquez sur Lancer."
+              endedApp ? "Appli terminée" : "Jeu terminé",
+              exitText + " Sélectionnez un jeu puis cliquez sur Lancer."
             );
-            setStatus("jeu terminé — prêt à lancer un jeu");
-            notifyToast(describeExit(msg.returncode), {
-              title: "Jeu terminé : " + endedName,
+            setStatus(
+              endedApp ? "appli terminée — prêt à lancer un jeu" : "jeu terminé — prêt à lancer un jeu"
+            );
+            notifyToast(exitText, {
+              title: (endedApp ? "Appli terminée : " : "Jeu terminé : ") + endedName,
               kind: "info",
             });
           } else {
@@ -5039,7 +5057,10 @@
               "Sélectionnez un jeu puis cliquez sur Lancer."
             );
             setStatus("arrêté — prêt à lancer un jeu");
-            notifyToast(endedName, { title: "Jeu arrêté", kind: "info" });
+            notifyToast(endedName, {
+              title: endedApp ? "Appli arrêtée" : "Jeu arrêté",
+              kind: "info",
+            });
           }
           updateLaunchUi();
         } else if (msg.state === "error") {
