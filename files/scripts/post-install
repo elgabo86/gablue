@@ -38,6 +38,8 @@ chmod +x /usr/libexec/gablue-wifi-powersave
 chmod +x /usr/libexec/gablue-login
 chmod +x /usr/bin/gablue-atuin
 chmod +x /usr/bin/gablue-pad
+chmod +x /usr/bin/gablue-gshine
+chmod +x /usr/libexec/gablue-gshine
 chmod +x /usr/bin/gablue-dualsense
 chmod +x /usr/bin/lgp-thumbnailer
 chmod +x /usr/bin/wgp-thumbnailer

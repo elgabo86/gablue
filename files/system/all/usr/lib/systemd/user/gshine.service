@@ -1,0 +1,17 @@
+[Unit]
+Description=Gshine — jeu local streamé dans le navigateur
+Documentation=https://github.com/elgabo86/gablue
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+# Opt-in : activé par `/usr/bin/gablue-gshine enable` (ujust ou Gablue
+# Manager) avec `loginctl enable-linger` pour tourner sans session ouverte.
+# Ne pas dépendre de graphical-session.target : aucun compositeur hôte requis.
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/gshine --bind 0.0.0.0 --tls
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

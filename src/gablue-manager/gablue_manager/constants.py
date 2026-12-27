@@ -165,6 +165,9 @@ ATUIN_HELPER = "/usr/bin/gablue-atuin"
 GWINE_IMAGE_BINARY = "/usr/bin/gwine"
 
 PAD_HELPER = "/usr/bin/gablue-pad"
+# Service utilisateur Gshine + linger (sans session ouverte) : même helper
+# pour ujust et Gablue Manager.
+GSHINE_HELPER = "/usr/bin/gablue-gshine"
 LOGIN_HELPER = "/usr/libexec/gablue-login"
 
 CLEAN_HELPER = "/usr/libexec/gablue-clean"

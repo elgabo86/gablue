@@ -8,8 +8,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..local import (
-    docker_available, local_variant, pad_available, parse_gablue_progress,
-    services_choices, services_helpers_available, system_apply_script,
+    docker_available, gshine_available, local_variant, pad_available,
+    parse_gablue_progress, services_choices, services_helpers_available,
+    system_apply_script,
 )
 from ..tasks import LocalTaskDialog, start_task
 from ..uiutil import recommendation_badge, set_recommendation
@@ -36,6 +37,12 @@ CHOICE_LABELS = {
         "Historique atuin",
         "Historique commun à vos terminaux. Ctrl-R pour l'ouvrir.",
     ),
+    "gshine": (
+        "Gshine",
+        "Streaming de jeux local dans le navigateur (port 8090) ; démarre "
+        "au boot même sans session ouverte. Le groupe input (manettes "
+        "virtuelles) est pris en compte au redémarrage.",
+    ),
     "pad_menu": (
         "Menu Home",
         "Home ouvre le panneau de jeu et le menu système.",
@@ -57,6 +64,7 @@ CHOICE_STATE = {
     "low_latency": {True: "activée", False: "désactivée"},
     "broadcom_wl": {True: "activé", False: "désactivé"},
     "atuin": {True: "activée", False: "désactivée — historique conservé"},
+    "gshine": {True: "activé", False: "désactivé"},
     "pad_menu": {True: "le menu : activé", False: "le menu : désactivé"},
     "pad_shortcuts": {
         True: "les raccourcis : activés", False: "les raccourcis : désactivés",
@@ -85,7 +93,7 @@ class ServicesDialog(QDialog):
 
     ROWS = (
         "displaylink", "docker", "low_latency", "broadcom_wl", "atuin",
-        "pad_menu", "pad_shortcuts", "pad_inhibit",
+        "gshine", "pad_menu", "pad_shortcuts", "pad_inhibit",
     )
 
     def __init__(self, parent=None):
@@ -217,10 +225,12 @@ class ServicesDialog(QDialog):
         helpers = services_helpers_available()
         variant = local_variant()
         pad = pad_available()
+        gshine = gshine_available()
         self.state = {
             "ok": helpers,
             "variant": variant,
             "pad": pad,
+            "gshine": gshine,
             "choices": services_choices() if helpers else {},
         }
         choices = self.state["choices"]
@@ -236,8 +246,15 @@ class ServicesDialog(QDialog):
             # antérieure), les trois cases sont grisées ensemble sans
             # condamner le reste.
             is_pad = key.startswith("pad_")
-            check.setEnabled(helpers and (not is_pad or pad))
+            is_gshine = key == "gshine"
+            check.setEnabled(
+                helpers and (not is_pad or pad) and (not is_gshine or gshine)
+            )
             if is_pad and helpers and not pad:
+                check.setToolTip(
+                    "Helper absent de cette image — reconstruction requise."
+                )
+            if is_gshine and helpers and not gshine:
                 check.setToolTip(
                     "Helper absent de cette image — reconstruction requise."
                 )

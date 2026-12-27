@@ -22,6 +22,8 @@ headless (Playwright, `websockets`, `evdev`, PIL/Xlib).
 cd gablue/src/gshine
 
 # Installation Gablue : entrée .desktop « Gshine » ou /usr/bin/gshine --bind 0.0.0.0 --tls
+# Démarrage permanent même sans session ouverte : ujust gshine-enable
+# (ou case Gshine dans Gablue Manager ▸ Services et pilotes) ; ujust gshine-disable
 
 # Développement : serveur sans jeu (liste des jeux et lancement depuis le navigateur)
 python3 server.py --size 1920x1080 --fps 60
@@ -93,9 +95,12 @@ travers le tunnel Cloudflare HTTPS/WSS sans TURN ni ouverture de port.
 ### Accès extérieur avec le tunnel HTTPS/WSS (sans TURN)
 
 Au démarrage, le serveur **ne crée aucun tunnel** : le lien public est créé
-uniquement sur demande explicite depuis le tray (ou un script local via
-`POST /api/tunnel/provider?provider=…&confirm=1`, refusé hors boucle locale ;
-aucun contrôle tunnel dans la page client). Une fois Cloudflare
+uniquement sur demande explicite depuis le tray, depuis la page web ouverte
+en local/LAN/Tailscale (section « Options » : bouton **Créer un tunnel** /
+**Recréer le tunnel**, statut et lien courant) ou un script local
+(`POST /api/tunnel/provider?provider=…&confirm=1` ou
+`POST /api/tunnel/restart?confirm=1`, refusés en 403 depuis le tunnel public
+ou Internet). Une fois Cloudflare
 demandé, le serveur génère un lien quick tunnel `trycloudflare.com`, le logge
 et le copie dans le presse-papiers (`wl-copy` sous Wayland, sinon
 `xclip`/`xsel`). Avec un mot de passe actif, le lien contient `#token=…` pour
@@ -135,19 +140,23 @@ de suite, le tunnel est recréé automatiquement avec une nouvelle URL, loggée
 et copiée dans le presse-papiers. En cas d'échec de création (429 Cloudflare,
 DNS non publié, erreur cloudflared), le serveur **ne relance rien
 automatiquement** : l'état passe en échec et l'utilisateur redemande depuis le
-tray. Pendant une demande Cloudflare en cours, **Relancer la demande
-Cloudflare** est disponible dans le tray (annule l'ancienne requête et tue
-l'ancien `cloudflared`). Ne pas relancer de tests réels de quick tunnel en
+tray ou la page locale/Tailscale (bouton **Redemander un tunnel**). Pendant
+une demande Cloudflare en cours, **Relancer la demande Cloudflare** est
+disponible dans le tray (annule l'ancienne requête et tue l'ancien
+`cloudflared` ; côté page le bouton reste désactivé le temps de la demande).
+Ne pas relancer de tests réels de quick tunnel en
 boucle.
 
 **Relais de secours (Pinggy / tunnl.gg)** : le menu tray propose **Pinggy**
 (SSH `free.pinggy.io`, gratuit ~60 min) ou **tunnl.gg** (SSH
 `proxy.tunnl.gg output=json`, gratuit 5 Go/jour, 24 h max, page
 d'avertissement navigateur 1×/jour), y compris pour annuler une demande
-Cloudflare en cours. Aucun relais n'est activé automatiquement ; le client
-web ne peut pas basculer de tunnel. L'API locale exige
-`POST /api/tunnel/provider?provider=pinggy|tunnl|cloudflare&confirm=1`
-(sans `confirm=1` : 400 ; hors boucle locale : 403). Le lien public change
+Cloudflare en cours. Aucun relais n'est activé automatiquement ; la page
+web locale/Tailscale ne propose que créer/recréer le tunnel courant (pas de
+bascule de relais, réservée au tray). L'API exige
+`POST /api/tunnel/provider?provider=pinggy|tunnl|cloudflare&confirm=1` ou
+`POST /api/tunnel/restart?confirm=1` (sans `confirm=1` : 400 ; depuis le
+tunnel public ou Internet : 403). Le lien public change
 à chaque bascule ; l'ancien
 processus est arrêté proprement, le nouveau lien est copié dans le
 presse-papiers et recréé automatiquement s'il meurt ou si sa vérification

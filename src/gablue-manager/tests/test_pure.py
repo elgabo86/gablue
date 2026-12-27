@@ -10,6 +10,7 @@ jour, analyse des fichiers d'options, formats ssh). Lancer depuis la racine :
 import ipaddress
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -503,10 +504,55 @@ class SystemTest(unittest.TestCase):
         self.assertNotIn("gablue-pad shortcuts", single)
         self.assertIn("'::gablue:step 1 1 Blocage de la veille'", single)
 
+    def test_gshine_script_et_etat(self):
+        script = local.system_apply_script({"gshine": True})
+        self.assertIn("/usr/bin/gablue-gshine enable", script)
+        self.assertIn("'::gablue:step 1 1 Gshine'", script)
+        off = local.system_apply_script({"gshine": False})
+        self.assertIn("/usr/bin/gablue-gshine disable", off)
+        self.assertNotIn("gablue-gshine enable", off)
+        import unittest.mock as mock
+        with mock.patch.object(
+            local, "gshine_available", lambda: True
+        ), mock.patch.object(
+            local, "gshine_enabled", lambda: True
+        ), mock.patch.object(
+            local, "pad_available", lambda: False
+        ), mock.patch.object(
+            local, "service_enabled", lambda _unit: False
+        ), mock.patch.object(
+            local, "atuin_active", lambda: False
+        ):
+            choices = local.services_choices()
+        self.assertTrue(choices["gshine"])
+        with mock.patch.object(
+            local, "gshine_available", lambda: False
+        ), mock.patch.object(
+            local, "gshine_enabled",
+            lambda: self.fail("helper absent : rien à interroger"),
+        ), mock.patch.object(
+            local, "pad_available", lambda: False
+        ), mock.patch.object(
+            local, "service_enabled", lambda _unit: False
+        ), mock.patch.object(
+            local, "atuin_active", lambda: False
+        ):
+            absent = local.services_choices()
+        self.assertFalse(absent["gshine"])
+        # Le helper status 0 = activé, tout autre code = désactivé.
+        ok = subprocess.CompletedProcess(["gablue-gshine"], 0, "enabled\n", "")
+        ko = subprocess.CompletedProcess(["gablue-gshine"], 1, "disabled\n", "")
+        with mock.patch.object(local.subprocess, "run", lambda *a, **k: ok):
+            self.assertTrue(local.gshine_enabled())
+        with mock.patch.object(local.subprocess, "run", lambda *a, **k: ko):
+            self.assertFalse(local.gshine_enabled())
+
     def test_services_choices_pad(self):
         import unittest.mock as mock
         with mock.patch.object(
             local, "pad_available", lambda: True
+        ), mock.patch.object(
+            local, "gshine_available", lambda: False
         ), mock.patch.object(
             local, "pad_option_active",
             lambda option: option == "shortcuts",
@@ -522,6 +568,8 @@ class SystemTest(unittest.TestCase):
         # Helper absent : les trois options tombent à False, sans commande.
         with mock.patch.object(
             local, "pad_available", lambda: False
+        ), mock.patch.object(
+            local, "gshine_available", lambda: False
         ), mock.patch.object(
             local, "pad_option_active",
             lambda _option: self.fail("helper absent : rien à interroger"),

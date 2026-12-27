@@ -1247,6 +1247,14 @@
     .submenuBody[hidden] { display: none; }
     #notifyToggleBtn { flex: 1 1 auto; min-height: 30px; padding: 6px 10px; font-size: 12px; }
     #notifyToggleBtn.off { opacity: .65; }
+    .tunnelOptions { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .tunnelOptions[hidden] { display: none; }
+    .tunnelRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+    .tunnelStatus { flex: 1 1 120px; min-width: 0; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
+    #tunnelRestartBtn { flex: 0 1 auto; min-height: 30px; padding: 6px 10px; font-size: 12px; }
+    #tunnelRestartBtn[hidden] { display: none; }
+    .tunnelUrl { font-size: 11px; color: var(--accent); overflow-wrap: anywhere; word-break: break-all; }
+    .tunnelUrl[hidden] { display: none; }
     #padsPanel .padsRumbleOpt { margin-bottom: 4px; }
     .toasts {
       position: fixed;
@@ -2343,6 +2351,13 @@
         <div class="settingsSectionTitle">Options</div>
         <div class="headerGroup headerOptions">
           <button id="notifyToggleBtn" class="secondary" type="button" aria-pressed="true" aria-label="Désactiver les notifications" title="Désactiver les notifications">Désactiver les notifications</button>
+        </div>
+        <div id="tunnelOptions" class="tunnelOptions" hidden>
+          <div class="tunnelRow">
+            <span id="tunnelStatus" class="tunnelStatus" role="status">Tunnel public : inactif</span>
+            <button id="tunnelRestartBtn" class="secondary" type="button" title="Créer ou recréer un tunnel public Cloudflare">Créer un tunnel</button>
+          </div>
+          <a id="tunnelUrlLink" class="tunnelUrl" href="#" target="_blank" rel="noopener" hidden></a>
         </div>
       </div>
       <div id="padsPanel" class="padsPanel settingsSection" data-pc-name="">

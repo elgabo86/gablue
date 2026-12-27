@@ -113,8 +113,9 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
 - **Accès extérieur HTTPS/WSS (TK-27, tunnel sur demande)** : sans TURN ni
   ouverture de port sur la box, **aucune demande n'est faite au démarrage** :
   `TunnelManager::init()` laisse l'état `idle` (aucun `cloudflared`/SSH) ;
-  Cloudflare ne démarre que sur demande explicite (tray ou
-  `POST /api/tunnel/provider?provider=cloudflare&confirm=1` local), via un
+  Cloudflare ne démarre que sur demande explicite (tray, page locale/
+  Tailscale ou `POST /api/tunnel/provider?provider=cloudflare&confirm=1`
+  local/Tailscale), via un
   `AutoTunnel` (`tunnel.sh --port … --bin …`, `--https` si TLS) qui lit la sortie de
   `cloudflared` (stdout ET stderr fusionnés : cloudflared logue l'URL sur
   stderr), attend la **publication DNS publique** (`wait_for_public_dns`) :
@@ -191,13 +192,31 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   processus est arrêté/tué avant le nouveau. Pendant une demande Cloudflare
   (`starting`), `fallback_suggested` vaut vrai et le tray propose
   Pinggy/tunnl.gg : basculer annule la demande Cloudflare en cours et tue le
-  `cloudflared` en attente. **Le client (page web) ne peut pas piloter le
-  tunnel** : aucune barre/bouton ni hook de bascule dans `web/` ; l'API
-  `POST /api/tunnel/provider` est refusée en 403 hors boucle locale
-  (`tunnel_control_allowed`), seuls la machine serveur/tray (et les scripts
-  locaux) peuvent demander/basculer. `/api/status.tunnel` expose `provider`,
-  `state`, `url`, `detail`, `fallback_active`, `fallback_suggested`,
-  `needs_confirmation` (lecture seule côté client). Le tray
+  `cloudflared` en attente. **Pilotage depuis la page web (clients
+  locaux/Tailscale, 27/12/2026)** : la section « Options » de
+  `#settingsSubmenu` contient `#tunnelOptions` (masqué si accès public/tunnel
+  ou si `--no-tunnel`) avec statut `#tunnelStatus`, lien `#tunnelUrlLink`
+  quand actif et bouton `#tunnelRestartBtn` « Créer un tunnel » /
+  « Recréer le tunnel » / « Redemander un tunnel » (désactivé pendant
+  `starting` pour ne pas relancer la demande DNS en boucle) qui appelle
+  `POST /api/tunnel/restart?confirm=1` (relance le relais courant avec une
+  nouvelle URL via `TunnelManager::restart_current(true)`, couvre création
+  depuis `idle` et recréation depuis `active`). L'API
+  `POST /api/tunnel/provider` et `POST /api/tunnel/restart` sont autorisées
+  pour les clients locaux, LAN et Tailscale (`tunnel_control_allowed` :
+  boucle locale sans en-têtes de proxy type `cf-connecting-ip`/
+  `x-forwarded-for` et sans hôte public trycloudflare/tunnl/pinggy ; IP
+  privées/link-local/`100.64.0.0/10`/`fc00::/7`, IPv4 mappée) et **refusées
+  en 403 depuis le tunnel public** (Cloudflare/Pinggy/tunnl.gg ou Internet).
+  `/api/status.tunnel` expose `provider`, `state`, `url`, `detail`,
+  `fallback_active`, `fallback_suggested`, `needs_confirmation` et
+  `control_allowed` (calculé par requête, vrai pour un accès direct
+  local/LAN/Tailscale y compris MagicDNS `.ts.net`, faux via un relais
+  public) ; la page n'affiche les options tunnel que si `control_allowed`.
+  Hook `__gshineTunnelState()`. Preuves `tests/test_tunnel.py`
+  (`test_ui_tunnel_options_et_api_locale_tailscale`,
+  `test_restart_depuis_page_et_refus_relais_public`) et test Rust
+  `commande_tunnel_locale_ou_tailscale`. Le tray
   propose aussi « Relancer un nouveau tunnel »
   (`TunnelManager::restart_current(true)`) : arrête le relais courant et en
   démarre un nouveau avec une nouvelle URL (désactivé en `starting`/`--no-tunnel`).
@@ -226,8 +245,9 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   cliquable « Tunnel <relais> : actif/démarrage/échec — <raison> », entrées
   de bascule de secours quand Cloudflare est `rate_limited`/`failed` ou qu'un
   relais est actif, à l'état `idle` les trois demandes directes avec
-  **Cloudflare en première entrée** puis Pinggy/tunnl.gg (le client web ne
-  pilote pas le tunnel), « Relancer la demande Cloudflare » pendant
+  **Cloudflare en première entrée** puis Pinggy/tunnl.gg (la page locale/
+  Tailscale ne propose que créer/recréer le tunnel courant), « Relancer la
+  demande Cloudflare » pendant
   `starting`, « Redemander un tunnel Cloudflare » en échec ou
   « Relancer un nouveau tunnel » (sans suffixe « (confirmer) » : le clic tray est l'action
   explicite ; relais courant relancé avec une nouvelle URL ; l'échec est
@@ -2634,6 +2654,28 @@ l'image :
   de la copie installée — même piège que `find_web_dir()`, corrigé 26/12).
   En développement dans le dépôt, les chemins locaux continuent de marcher
   sans installation.
+- **Service utilisateur au démarrage sans session (27/12/2026)** :
+  `files/system/all/usr/lib/systemd/user/gshine.service`
+  (`ExecStart=/usr/bin/gshine --bind 0.0.0.0 --tls`, `Restart=on-failure`,
+  `WantedBy=default.target`, `Wants=pipewire.service pipewire-pulse.service
+  wireplumber.service`), livré **désactivé** (opt-in).
+  `/usr/bin/gablue-gshine enable|disable|status` : `enable` ajoute le compte
+  au groupe `input` via `/usr/libexec/gablue-gshine input` (helper root,
+  NOPASSWD exact, ajoute `SUDO_USER` — sans session logind active l'ACL
+  uaccess de `/dev/uinput` et `/dev/input/event*` disparaît ; effet au
+  redémarrage), active `loginctl enable-linger`, arrête un Gshine lancé hors
+  service (SIGTERM puis SIGKILL si nécessaire, sinon le port 8090 ferait
+  échouer/relancer l'unité en boucle) puis `systemctl --user enable --now
+  gshine.service` puis vérifie `is-active` ; `disable` fait `disable --now`
+  sans toucher au linger ; `status` sort 0 si l'unité est activée, **en
+  cours** et le linger actif (activé = lancé ; un service activé arrêté
+  repasse désactivé et le prochain `enable` le relance). Exposé par
+  `ujust gshine-enable` / `ujust gshine-disable` et par la case **Gshine**
+  du dialogue « Services et pilotes » de Gablue Manager
+  (`local.gshine_available`/`gshine_enabled`, étape `Gshine` de
+  `system_apply_script`, grisée si helper absent). Preuves :
+  `src/gablue-manager/tests/test_pure.py::test_gshine_script_et_etat`,
+  `bash -n` des deux helpers, recettes listées par `just --list`.
 - **Bureau** : `files/system/all/usr/share/applications/gshine.desktop`
   (`Exec=gshine --bind 0.0.0.0 --tls`, `Icon=gshine`, catégorie `Game`) et
   icônes hicolor `files/system/all/usr/share/icons/hicolor/{32..512,scalable}/apps/gshine.{png,svg}`

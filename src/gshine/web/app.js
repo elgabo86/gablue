@@ -52,6 +52,10 @@
   const pseudoFormEl = document.getElementById("pseudoForm");
   const pseudoInputEl = document.getElementById("pseudoInput");
   const notifyToggleBtnEl = document.getElementById("notifyToggleBtn");
+  const tunnelOptionsEl = document.getElementById("tunnelOptions");
+  const tunnelStatusEl = document.getElementById("tunnelStatus");
+  const tunnelRestartBtnEl = document.getElementById("tunnelRestartBtn");
+  const tunnelUrlLinkEl = document.getElementById("tunnelUrlLink");
   const audioBlockedHintEl = document.getElementById("audioBlockedHint");
   const settingsSubmenuBtn = document.getElementById("settingsSubmenuBtn");
   const settingsSubmenuBody = document.getElementById("settingsSubmenuBody");
@@ -2295,6 +2299,7 @@
         // Le `default_name` du serveur est le nom de l'hôte qui streame : ne
         // jamais écraser le nom propre du PC client avec.
       }
+      if (data.tunnel && typeof data.tunnel === "object") updateTunnelUi(data.tunnel);
       if (data.running && data.game) {
         currentGame = data.game;
         activeGameSettings = data.active_settings || null;
@@ -2513,6 +2518,130 @@
     });
   }
   updateNotifyToggleUi();
+
+  // ----- Tunnel public depuis les options (clients locaux/Tailscale) -----
+  let tunnelControlAllowed = false;
+  let tunnelSnapshot = null;
+  let tunnelRequestBusy = false;
+  function tunnelProviderLabel(provider) {
+    if (provider === "pinggy") return "Pinggy";
+    if (provider === "tunnl") return "tunnl.gg";
+    if (provider === "cloudflare") return "Cloudflare";
+    return "public";
+  }
+  function tunnelFailureLabel(detail) {
+    const d = String(detail || "").trim();
+    if (!d) return "raison inconnue";
+    const low = d.toLowerCase();
+    if (low.includes("dns public")) return "DNS public non publié";
+    if (low.includes("429") || low.includes("1015") || low.includes("too many requests")) {
+      return "limite Cloudflare (429)";
+    }
+    const first = d.split(" — ")[0].trim();
+    return first.length > 80 ? first.slice(0, 80) + "…" : first;
+  }
+  function updateTunnelUi(tunnel) {
+    if (tunnel && typeof tunnel === "object") {
+      tunnelSnapshot = tunnel;
+      if (typeof tunnel.control_allowed === "boolean") {
+        tunnelControlAllowed = tunnel.control_allowed;
+      }
+    }
+    if (!tunnelOptionsEl) return;
+    const allowed = tunnelControlAllowed;
+    tunnelOptionsEl.hidden = !allowed;
+    if (!allowed) return;
+    const st = tunnelSnapshot || {};
+    const state = String(st.state || "idle");
+    const provider = tunnelProviderLabel(String(st.provider || "cloudflare"));
+    let statusText = "Tunnel public : inactif";
+    let buttonText = "Créer un tunnel";
+    let buttonDisabled = tunnelRequestBusy;
+    let buttonHidden = false;
+    if (state === "disabled") {
+      statusText = "Tunnel public désactivé (--no-tunnel)";
+      buttonHidden = true;
+    } else if (state === "starting") {
+      statusText = "Tunnel " + provider + " : demande en cours…";
+      buttonText = "Création en cours…";
+      buttonDisabled = true;
+    } else if (state === "active") {
+      statusText = "Tunnel " + provider + " actif";
+      buttonText = "Recréer le tunnel";
+    } else if (state === "failed") {
+      statusText = "Tunnel " + provider + " : échec — " + tunnelFailureLabel(st.detail);
+      buttonText = "Redemander un tunnel";
+    } else if (state === "rate_limited") {
+      statusText = "Tunnel " + provider + " : échec — " + tunnelFailureLabel(st.detail);
+      buttonText = "Redemander un tunnel";
+    } else if (state === "stopped") {
+      statusText = "Tunnel public : arrêté";
+      buttonText = "Créer un tunnel";
+    }
+    if (tunnelRequestBusy && state !== "starting") buttonText = "Demande…";
+    if (tunnelStatusEl) tunnelStatusEl.textContent = statusText;
+    if (tunnelRestartBtnEl) {
+      tunnelRestartBtnEl.hidden = buttonHidden;
+      tunnelRestartBtnEl.textContent = buttonText;
+      tunnelRestartBtnEl.disabled = buttonDisabled;
+      tunnelRestartBtnEl.title =
+        state === "active"
+          ? "Recréer un tunnel public avec une nouvelle URL"
+          : "Créer un tunnel public Cloudflare";
+      tunnelRestartBtnEl.setAttribute("aria-label", buttonText);
+    }
+    if (tunnelUrlLinkEl) {
+      const url = state === "active" && typeof st.url === "string" ? st.url : "";
+      if (/^https?:\/\//.test(url)) {
+        tunnelUrlLinkEl.href = url;
+        tunnelUrlLinkEl.textContent = url;
+        tunnelUrlLinkEl.hidden = false;
+      } else {
+        tunnelUrlLinkEl.removeAttribute("href");
+        tunnelUrlLinkEl.textContent = "";
+        tunnelUrlLinkEl.hidden = true;
+      }
+    }
+  }
+  async function requestTunnelRestart() {
+    if (tunnelRequestBusy) return;
+    const wasActive = !!(tunnelSnapshot && tunnelSnapshot.state === "active");
+    tunnelRequestBusy = true;
+    updateTunnelUi();
+    try {
+      const resp = await fetch("/api/tunnel/restart?confirm=1", {
+        method: "POST",
+        cache: "no-store",
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (_) {}
+      if (!resp.ok) {
+        const err = String(data.error || "demande de tunnel refusée");
+        notifyToast(err, { title: "Tunnel", kind: "error", duration: 6000 });
+      } else {
+        tunnelRequestBusy = false;
+        if (data.tunnel) updateTunnelUi(data.tunnel);
+        notifyToast(
+          wasActive
+            ? "Nouveau tunnel demandé — nouvelle URL en préparation."
+            : "Création du tunnel demandée.",
+          { title: "Tunnel", kind: "info", duration: 5000 }
+        );
+        refreshOnlineCount();
+      }
+    } catch (_) {
+      notifyToast("Serveur injoignable.", { title: "Tunnel", kind: "error" });
+    } finally {
+      tunnelRequestBusy = false;
+      updateTunnelUi();
+    }
+  }
+  if (tunnelRestartBtnEl) {
+    tunnelRestartBtnEl.addEventListener("click", () => {
+      requestTunnelRestart();
+    });
+  }
+  updateTunnelUi();
 
   // ----- Notifications toast (TK-19) : empilées, animées, auto-effacées -----
   function dismissToast(id, immediate = false) {
@@ -4360,6 +4489,7 @@
       const d = await r.json();
       updateOnlineCount(d.viewers);
       updatePadCount(Array.isArray(d.pad_roster) ? d.pad_roster.length : 0);
+      if (d.tunnel && typeof d.tunnel === "object") updateTunnelUi(d.tunnel);
     } catch (_) {}
   }
   setInterval(refreshOnlineCount, 1500);
@@ -4388,6 +4518,26 @@
     };
   };
   window.__lgpWebstreamOnlineState = window.__gshineOnlineState;
+  window.__gshineTunnelState = () => {
+    const st = tunnelSnapshot || {};
+    const el = tunnelOptionsEl;
+    return {
+      controlAllowed: tunnelControlAllowed,
+      visible: !!el && !el.hidden,
+      provider: st.provider || null,
+      state: st.state || null,
+      url: st.url || null,
+      detail: st.detail || null,
+      statusText: tunnelStatusEl ? tunnelStatusEl.textContent : "",
+      buttonText: tunnelRestartBtnEl ? tunnelRestartBtnEl.textContent : "",
+      buttonDisabled: tunnelRestartBtnEl ? !!tunnelRestartBtnEl.disabled : null,
+      buttonVisible: tunnelRestartBtnEl ? !tunnelRestartBtnEl.hidden : null,
+      linkVisible: tunnelUrlLinkEl ? !tunnelUrlLinkEl.hidden : null,
+      linkHref: tunnelUrlLinkEl && !tunnelUrlLinkEl.hidden ? tunnelUrlLinkEl.href : "",
+      busy: tunnelRequestBusy,
+    };
+  };
+  window.__lgpWebstreamTunnelState = window.__gshineTunnelState;
 
   initGamesSort();
   gamesFilterEl.addEventListener("input", renderGames);

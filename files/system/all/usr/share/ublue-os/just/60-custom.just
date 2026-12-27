@@ -14,6 +14,16 @@ docker-disable:
     echo "Docker is now disabled" ||
     echo "Error..."
 
+# Activer Gshine au démarrage (même sans session ouverte)
+gshine-enable:
+    #!/usr/bin/bash
+    /usr/bin/gablue-gshine enable
+
+# Désactiver Gshine
+gshine-disable:
+    #!/usr/bin/bash
+    /usr/bin/gablue-gshine disable
+
 # Add dx-group to user
 dx-group:
     #!/usr/bin/env bash

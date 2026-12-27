@@ -1,0 +1,110 @@
+#!/usr/bin/bash
+
+# gablue-gshine — activer/désactiver Gshine au démarrage (sans session ouverte).
+#
+#   gablue-gshine enable    groupe input + linger + service activé ET lancé
+#   gablue-gshine disable   arrête le service et désactive son démarrage
+#   gablue-gshine status    sort 0 si activé, en cours et linger actif
+#
+# Il n'y a pas d'état « activé mais arrêté » : `enable` lance toujours le
+# service (`enable --now`), `disable` l'arrête, et `status` exige qu'il tourne.
+#
+# Appelé par `ujust gshine-enable/disable` et par Gablue Manager (case
+# Gshine). Aucun privilège sauf l'ajout au groupe input, délégué au helper
+# root /usr/libexec/gablue-gshine (règle sudoers exacte). Le linger n'est
+# jamais retiré à la désactivation : d'autres services utilisateur peuvent en
+# dépendre (même règle que le partage local).
+
+set -u
+
+UNIT="gshine.service"
+ROOT_HELPER="/usr/libexec/gablue-gshine"
+SYSTEMCTL="/usr/bin/systemctl"
+LOGINCTL="/usr/bin/loginctl"
+SUDO="/usr/bin/sudo"
+USER_NAME="$(/usr/bin/id -un)"
+
+usage() {
+    echo "Usage : gablue-gshine enable|disable|status" >&2
+    exit 2
+}
+
+in_input_group() {
+    /usr/bin/id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx input
+}
+
+linger_enabled() {
+    [ "$("$LOGINCTL" show-user "$USER_NAME" --property=Linger --value 2>/dev/null)" = "yes" ]
+}
+
+service_enabled() {
+    "$SYSTEMCTL" --user is-enabled --quiet "$UNIT" 2>/dev/null
+}
+
+service_active() {
+    "$SYSTEMCTL" --user is-active --quiet "$UNIT" 2>/dev/null
+}
+
+stop_manual_instance() {
+    # Un Gshine lancé à la main (entrée .desktop, serveur de développement)
+    # occupe déjà le port 8090 : le service échouerait et redémarrerait en
+    # boucle. On l'arrête proprement (SIGTERM : jeu, tunnel et sessions WS
+    # sont nettoyés) avant de démarrer l'unité.
+    /usr/bin/pgrep -u "$USER_NAME" -x gshine >/dev/null 2>&1 || return 0
+    "$SYSTEMCTL" --user is-active --quiet "$UNIT" && return 0
+    echo "Un Gshine tourne hors service : arrêt avant activation du service…"
+    /usr/bin/pkill -TERM -u "$USER_NAME" -x gshine 2>/dev/null || true
+    for _ in $(/usr/bin/seq 1 20); do
+        /usr/bin/pgrep -u "$USER_NAME" -x gshine >/dev/null 2>&1 || break
+        /usr/bin/sleep 0.25
+    done
+    if /usr/bin/pgrep -u "$USER_NAME" -x gshine >/dev/null 2>&1; then
+        echo "Gshine ne répond pas à SIGTERM : arrêt forcé."
+        /usr/bin/pkill -KILL -u "$USER_NAME" -x gshine 2>/dev/null || true
+        /usr/bin/sleep 0.5
+    fi
+}
+
+case "${1:-status}" in
+    enable)
+        if ! in_input_group; then
+            if ! "$SUDO" -n "$ROOT_HELPER" input; then
+                echo "Avertissement : ajout au groupe input impossible (sudo -n)." >&2
+                echo "Gshine démarre maintenant, mais les manettes virtuelles échoueront sans session ouverte." >&2
+            fi
+        fi
+        if ! "$LOGINCTL" enable-linger "$USER_NAME"; then
+            echo "Échec : linger impossible pour $USER_NAME." >&2
+            exit 1
+        fi
+        stop_manual_instance
+        if ! "$SYSTEMCTL" --user enable --now "$UNIT"; then
+            echo "Échec du démarrage de $UNIT." >&2
+            exit 1
+        fi
+        if ! service_active; then
+            echo "Échec : $UNIT est activé mais ne tourne pas." >&2
+            exit 1
+        fi
+        echo "Gshine activé : en cours, relancé au démarrage du poste même sans session ouverte."
+        echo "Web : https://<ip-du-poste>:8090/ (ou https://127.0.0.1:8090/ en local)."
+        ;;
+    disable)
+        if ! "$SYSTEMCTL" --user disable --now "$UNIT"; then
+            echo "Échec de la désactivation de $UNIT." >&2
+            exit 1
+        fi
+        echo "Gshine désactivé : arrêté et ne démarre plus au démarrage du poste."
+        ;;
+    status)
+        if service_enabled && service_active && linger_enabled; then
+            echo enabled
+            exit 0
+        fi
+        echo disabled
+        exit 1
+        ;;
+    *)
+        usage
+        ;;
+esac

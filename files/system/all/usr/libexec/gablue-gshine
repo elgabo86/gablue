@@ -1,0 +1,43 @@
+#!/usr/bin/bash
+
+# gablue-gshine — prérequis système de Gshine (helper privilégié).
+#
+# Appelé via sudo -n (règle NOPASSWD exacte) : seule action « input », qui
+# ajoute l'utilisateur appelant (SUDO_USER) au groupe input. Sans session
+# logind active, l'ACL uaccess de /dev/uinput et /dev/input/event* n'est plus
+# posée : Gshine a besoin du groupe input pour créer/lire ses manettes
+# virtuelles quand il tourne en linger sans personne connecté.
+# Jamais de `usermod` libre ni de groupe fourni par l'appelant.
+#
+# Usage : gablue-gshine input
+
+set -eu
+
+usage() {
+    echo "Usage : gablue-gshine input" >&2
+    exit 2
+}
+
+[ $# -eq 1 ] || usage
+[ "$1" = "input" ] || usage
+
+user="${SUDO_USER:-}"
+if [ -z "$user" ] || [ "$user" = "root" ]; then
+    echo "gablue-gshine input : à appeler via sudo par un utilisateur normal" >&2
+    exit 1
+fi
+if ! /usr/bin/id "$user" >/dev/null 2>&1; then
+    echo "gablue-gshine input : utilisateur inconnu : $user" >&2
+    exit 1
+fi
+if ! /usr/bin/getent group input >/dev/null 2>&1; then
+    echo "gablue-gshine input : groupe input introuvable" >&2
+    exit 1
+fi
+
+if /usr/bin/id -nG "$user" | tr ' ' '\n' | grep -qx input; then
+    echo "groupe input : déjà présent pour $user"
+else
+    /usr/sbin/usermod -aG input "$user"
+    echo "groupe input : $user ajouté (effectif à la prochaine session ou au redémarrage)"
+fi

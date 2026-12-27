@@ -20,7 +20,7 @@ from .constants import (
     BROADCOM_WL_FILE, BTRFS_HELPER, CLEAN_HELPER, CMDLINE,
     CPUID_EMU_BLACKLIST,
     CPUID_EMU_CONF, CPUID_EMU_HELPER, GRUB_HELPER,
-    GWINE_IMAGE_BINARY, HWINFO_HELPER,
+    GSHINE_HELPER, GWINE_IMAGE_BINARY, HWINFO_HELPER,
     NVME_THERMAL_HELPER, PAD_HELPER, RYZENADJ_BINARY, RYZENADJ_HELPER,
     RYZENADJ_SERVICE,
     SECUREBOOT_HELPER,
@@ -2375,6 +2375,23 @@ def atuin_available() -> bool:
     return Path(ATUIN_HELPER).is_file()
 
 
+def gshine_available() -> bool:
+    """Le helper du service Gshine est-il installé (image à jour) ?"""
+    return Path(GSHINE_HELPER).is_file()
+
+
+def gshine_enabled() -> bool:
+    """Gshine est-il activé au démarrage sans session (unité + linger) ?"""
+    try:
+        result = subprocess.run(
+            [GSHINE_HELPER, "status"], capture_output=True, text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def pad_available() -> bool:
     """Le helper des options manette est-il installé (image à jour) ?"""
     return Path(PAD_HELPER).is_file()
@@ -3506,6 +3523,7 @@ def services_choices() -> dict:
         "low_latency": LOW_LATENCY_FILE.is_file(),
         "broadcom_wl": BROADCOM_WL_FILE.is_file(),
         "atuin": atuin_active(),
+        "gshine": gshine_enabled() if gshine_available() else False,
         "pad_menu": pad_option_active("menu") if pad else False,
         "pad_shortcuts": pad_option_active("shortcuts") if pad else False,
         "pad_inhibit": pad_option_active("inhibit") if pad else False,
@@ -3542,6 +3560,13 @@ def system_apply_script(changes: dict[str, bool]) -> str:
         # Intégration du shell : fichiers de l'utilisateur, aucun privilège.
         steps.append(("Historique atuin", [
             f"{ATUIN_HELPER} " + ("on" if changes["atuin"] else "off")
+        ]))
+    if "gshine" in changes:
+        # Service utilisateur + linger ; le helper ne demande sudo que pour
+        # ajouter le compte au groupe input (règle sudoers exacte).
+        steps.append(("Gshine", [
+            f"{GSHINE_HELPER} "
+            + ("enable" if changes["gshine"] else "disable")
         ]))
     # Options du pad (service utilisateur de session) : fichiers de
     # l'utilisateur, aucun privilège, effet immédiat.

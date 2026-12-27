@@ -724,7 +724,16 @@ impl AppState {
         self.hub.close_sessions();
     }
 
-    pub fn status_json(&self) -> Value {
+    pub fn tunnel_json(&self, control_allowed: bool) -> Option<Value> {
+        let tunnel = self.tunnel.get()?;
+        let mut value = tunnel.status_json();
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("control_allowed".into(), json!(control_allowed));
+        }
+        Some(value)
+    }
+
+    pub fn status_json(&self, tunnel_control_allowed: bool) -> Value {
         let mut status = serde_json::Map::new();
         status.insert("running".into(), json!(false));
         status.insert("game".into(), Value::Null);
@@ -743,8 +752,8 @@ impl AppState {
             status.insert("pad_roster".into(), json!(gp.roster()));
             status.insert("station".into(), self.station.clone());
         }
-        if let Some(tunnel) = self.tunnel.get() {
-            status.insert("tunnel".into(), tunnel.status_json());
+        if let Some(tunnel) = self.tunnel_json(tunnel_control_allowed) {
+            status.insert("tunnel".into(), tunnel);
         }
         Value::Object(status)
     }
@@ -801,8 +810,83 @@ async fn ws_handler(
     })
 }
 
-fn tunnel_control_allowed(peer: IpAddr) -> bool {
-    peer.is_loopback()
+fn is_local_or_tailscale_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() || v4.is_private() || v4.is_link_local() {
+                return true;
+            }
+            // Plage Tailscale (CGNAT 100.64.0.0/10).
+            let o = v4.octets();
+            o[0] == 100 && (64..=127).contains(&o[1])
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local_or_tailscale_ip(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unique_local() // fc00::/7 (dont Tailscale fd7a:115c:a1e0::/48)
+                || v6.is_unicast_link_local()
+        }
+    }
+}
+
+fn host_is_public_tunnel(host: &str) -> bool {
+    let raw = host.trim().to_lowercase();
+    let without_bracket = raw.trim_start_matches('[');
+    let name = if raw.starts_with('[') {
+        without_bracket
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    } else {
+        raw.split(':').next().unwrap_or("").to_string()
+    };
+    let name = name.trim_end_matches('.');
+    [
+        ".trycloudflare.com",
+        ".tunnl.gg",
+        ".pinggy.link",
+        ".pinggy-free.link",
+        ".pinggy.net",
+        ".pinggy.online",
+        ".pinggy.io",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+}
+
+/// Autorise la création/relance d'un tunnel depuis une page locale/LAN/Tailscale,
+/// jamais depuis le tunnel public lui-même. Un accès direct LAN/Tailscale se
+/// reconnaît à l'IP source ; le relais tunnel arrive de la boucle locale et est
+/// repéré par ses en-têtes de proxy (Cloudflare) ou l'hôte public (Pinggy/tunnl).
+fn tunnel_control_allowed(peer: IpAddr, headers: &HeaderMap) -> bool {
+    if !is_local_or_tailscale_ip(peer) {
+        return false;
+    }
+    if !peer.is_loopback() {
+        return true;
+    }
+    for name in [
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-forwarded-for",
+        "forwarded",
+        "x-real-ip",
+        "true-client-ip",
+        "cdn-loop",
+    ] {
+        if headers.contains_key(name) {
+            return false;
+        }
+    }
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        if host_is_public_tunnel(host) {
+            return false;
+        }
+    }
+    true
 }
 
 async fn http_handler(
@@ -966,22 +1050,91 @@ async fn http_handler(
         }
         return (StatusCode::NOT_FOUND, "no icon").into_response();
     }
+    let can_control_tunnel = tunnel_control_allowed(peer.ip(), &headers);
     if path == "/api/status" {
-        return json_response(StatusCode::OK, &state.status_json(), &[]);
+        return json_response(StatusCode::OK, &state.status_json(can_control_tunnel), &[]);
     }
-    if path == "/api/tunnel/provider" {
-        if !tunnel_control_allowed(peer.ip()) {
+    if path == "/api/tunnel/restart" {
+        if !can_control_tunnel {
             log(
                 "TUNNEL",
                 &format!(
-                    "commande tunnel refusée depuis {} : réservée à la machine serveur/tray",
+                    "relance tunnel refusée depuis {} : réservée aux clients locaux/Tailscale",
                     peer.ip()
                 ),
             );
             return json_response(
                 StatusCode::FORBIDDEN,
                 &json!({
-                    "error": "changement de tunnel réservé à la machine serveur (tray)"
+                    "error": "changement de tunnel réservé aux clients locaux/Tailscale"
+                }),
+                &[],
+            );
+        }
+        if method != Method::POST {
+            return json_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &json!({"error": "POST requis"}),
+                &[],
+            );
+        }
+        let confirm_raw = query
+            .get("confirm")
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        let confirmed = matches!(confirm_raw.as_str(), "1" | "true" | "yes" | "oui");
+        if !confirmed {
+            log(
+                "TUNNEL",
+                "relance tunnel refusée : confirmation explicite requise",
+            );
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "error": "confirmation explicite requise (confirm=1)",
+                    "requires_confirmation": true
+                }),
+                &[],
+            );
+        }
+        let Some(tunnel) = state.tunnel.get() else {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error": "gestionnaire de tunnel indisponible"}),
+                &[],
+            );
+        };
+        match tunnel.restart_current(true) {
+            Ok(()) => {
+                return json_response(
+                    StatusCode::OK,
+                    &json!({"ok": true, "tunnel": state.tunnel_json(can_control_tunnel)}),
+                    &[],
+                );
+            }
+            Err(e) => {
+                log("TUNNEL", &format!("relance tunnel refusée : {}", e));
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": e}),
+                    &[],
+                );
+            }
+        }
+    }
+    if path == "/api/tunnel/provider" {
+        if !can_control_tunnel {
+            log(
+                "TUNNEL",
+                &format!(
+                    "commande tunnel refusée depuis {} : réservée aux clients locaux/Tailscale",
+                    peer.ip()
+                ),
+            );
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({
+                    "error": "changement de tunnel réservé aux clients locaux/Tailscale"
                 }),
                 &[],
             );
@@ -1030,7 +1183,7 @@ async fn http_handler(
             Ok(()) => {
                 return json_response(
                     StatusCode::OK,
-                    &json!({"ok": true, "tunnel": tunnel.status_json()}),
+                    &json!({"ok": true, "tunnel": state.tunnel_json(can_control_tunnel)}),
                     &[],
                 );
             }
@@ -2825,11 +2978,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn commande_tunnel_reservee_boucle_locale() {
-        assert!(tunnel_control_allowed("127.0.0.1".parse().unwrap()));
-        assert!(tunnel_control_allowed("::1".parse().unwrap()));
-        assert!(!tunnel_control_allowed("192.168.1.20".parse().unwrap()));
-        assert!(!tunnel_control_allowed("100.64.0.29".parse().unwrap()));
+    fn commande_tunnel_locale_ou_tailscale() {
+        let empty = HeaderMap::new();
+        assert!(tunnel_control_allowed("127.0.0.1".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("::1".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("::ffff:127.0.0.1".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("192.168.1.20".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("10.0.0.5".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("172.20.1.4".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("100.64.0.29".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("100.127.255.254".parse().unwrap(), &empty));
+        assert!(tunnel_control_allowed("fd7a:115c:a1e0::1".parse().unwrap(), &empty));
+        assert!(!tunnel_control_allowed("100.128.0.1".parse().unwrap(), &empty));
+        assert!(!tunnel_control_allowed("172.32.0.1".parse().unwrap(), &empty));
+        assert!(!tunnel_control_allowed("8.8.8.8".parse().unwrap(), &empty));
+
+        // Relais tunnel sur la boucle locale : en-têtes Cloudflare ou hôte public.
+        let mut cf = HeaderMap::new();
+        cf.insert("cf-connecting-ip", HeaderValue::from_static("203.0.113.9"));
+        assert!(!tunnel_control_allowed("127.0.0.1".parse().unwrap(), &cf));
+        let mut host = HeaderMap::new();
+        host.insert(header::HOST, HeaderValue::from_static("x.trycloudflare.com"));
+        assert!(!tunnel_control_allowed("127.0.0.1".parse().unwrap(), &host));
+        let mut host_pinggy = HeaderMap::new();
+        host_pinggy.insert(header::HOST, HeaderValue::from_static("abc.a.pinggy.link"));
+        assert!(!tunnel_control_allowed("127.0.0.1".parse().unwrap(), &host_pinggy));
+        let mut host_local = HeaderMap::new();
+        host_local.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8090"));
+        assert!(tunnel_control_allowed("127.0.0.1".parse().unwrap(), &host_local));
     }
 
     #[test]

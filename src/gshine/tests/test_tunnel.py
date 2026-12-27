@@ -456,40 +456,133 @@ class TestTunnel(unittest.TestCase):
         ):
             self.assertIn(needle, TUNNEL_RS)
 
-    def test_ui_tunnel_absente_et_api_locale(self) -> None:
+    def test_ui_tunnel_options_et_api_locale_tailscale(self) -> None:
         html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         app = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
         server = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
         for needle in (
-            'id="tunnelBar"',
-            'id="tunnelPinggyBtn"',
-            'id="tunnelTunnlBtn"',
-            'id="tunnelCloudflareBtn"',
-            "tunnelBar",
+            'id="tunnelOptions"',
+            'id="tunnelStatus"',
+            'id="tunnelRestartBtn"',
+            'id="tunnelUrlLink"',
+            "Créer un tunnel",
         ):
-            self.assertNotIn(needle, html, "aucun contrôle tunnel dans la page client")
+            self.assertIn(needle, html, "options tunnel absentes de la page")
+        self.assertLess(
+            html.index('id="tunnelOptions"'),
+            html.index('id="padsPanel"'),
+            "le bloc tunnel doit être dans la section Options des réglages",
+        )
         for needle in (
-            "TUNNEL_CONFIRM_TEXT",
-            "/api/tunnel/provider",
-            "confirm=1",
-            "window.__gshineTunnelState",
-            "window.__gshineRequestTunnelProvider",
+            "/api/tunnel/restart",
             "updateTunnelUi",
-            "annulera cette demande",
-            "Demande Cloudflare en cours",
+            "control_allowed",
+            "tunnelRestartBtn",
+            "Créer un tunnel",
+            "Recréer le tunnel",
+            "__gshineTunnelState",
         ):
-            self.assertNotIn(needle, app, "aucune bascule tunnel depuis le client")
+            self.assertIn(needle, app)
         for needle in (
             "/api/tunnel/provider",
+            "/api/tunnel/restart",
             "confirmation explicite requise",
             "request_provider",
+            "restart_current",
             "requires_confirmation",
             'status.insert("tunnel"',
+            "control_allowed",
             "tunnel_control_allowed",
-            "peer.is_loopback()",
+            "is_local_or_tailscale_ip",
+            "host_is_public_tunnel",
             "StatusCode::FORBIDDEN",
         ):
             self.assertIn(needle, server)
+
+    def test_restart_depuis_page_et_refus_relais_public(self) -> None:
+        with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:
+            root = Path(tmp)
+            starts = root / "starts.txt"
+            pids = root / "pids.txt"
+            fake = root / "cloudflared"
+            fake.write_text(
+                "#!/usr/bin/bash\n"
+                f"echo $$ >> \"{pids}\"\n"
+                f"echo start >> \"{starts}\"\n"
+                "printf 'INF |  https://fake-page-tunnel.trycloudflare.com  |\\n'\n"
+                "exec sleep 60\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            env = {
+                "GSHINE_NO_CLIPBOARD": "1",
+                "GSHINE_NO_TUNNEL": "",
+                "GSHINE_TUNNEL": "1",
+                "GSHINE_TUNNEL_CHECK_SECS": "3600",
+            }
+            with GshineServer(args=["--tunnel-bin", str(fake)], extra_env=env) as srv:
+                time.sleep(0.3)
+                # Accès loopback direct : la page peut piloter le tunnel.
+                code, status = http_json(srv.base + "/api/status")
+                self.assertEqual(code, 200)
+                self.assertTrue(status["tunnel"]["control_allowed"])
+                self.assertEqual(status["tunnel"]["state"], "idle")
+                # Requête relayée par le tunnel public (en-têtes Cloudflare) :
+                # lecture seule, jamais de contrôle.
+                code, status = srv.json(
+                    "/api/status",
+                    headers={"Cf-Connecting-Ip": "203.0.113.9"},
+                )
+                self.assertEqual(code, 200)
+                self.assertFalse(status["tunnel"]["control_allowed"])
+                code, _hdrs, _body = srv.request(
+                    "/api/tunnel/restart?confirm=1",
+                    method="POST",
+                    headers={"Cf-Connecting-Ip": "203.0.113.9"},
+                )
+                self.assertEqual(code, 403)
+                self.assertFalse(starts.exists())
+                # Sans confirmation explicite : refus.
+                code, data = http_json(
+                    srv.base + "/api/tunnel/restart", method="POST"
+                )
+                self.assertEqual(code, 400)
+                self.assertIn("confirmation explicite", data.get("error", ""))
+                # Création depuis la page locale.
+                code, data = http_json(
+                    srv.base + "/api/tunnel/restart?confirm=1", method="POST"
+                )
+                self.assertEqual(code, 200, data)
+                text = wait_log(srv, "lien Cloudflare : https://fake-page-tunnel.trycloudflare.com/")
+                self.assertIn("lien Cloudflare : https://fake-page-tunnel.trycloudflare.com/", text)
+                first_pid = int(pids.read_text(encoding="utf-8").splitlines()[0])
+                code, status = http_json(srv.base + "/api/status")
+                self.assertEqual(status["tunnel"]["state"], "active")
+                self.assertEqual(status["tunnel"]["url"], "https://fake-page-tunnel.trycloudflare.com/")
+                # Recréation : nouvel URL/processus, ancien tué.
+                code, data = http_json(
+                    srv.base + "/api/tunnel/restart?confirm=1", method="POST"
+                )
+                self.assertEqual(code, 200, data)
+                end = time.time() + 5
+                while time.time() < end:
+                    lines = pids.read_text(encoding="utf-8").splitlines() if pids.exists() else []
+                    if len(lines) >= 2:
+                        break
+                    time.sleep(0.05)
+                lines = pids.read_text(encoding="utf-8").splitlines()
+                self.assertGreaterEqual(len(lines), 2, "un nouveau cloudflared est lancé")
+                self.assertNotEqual(first_pid, int(lines[-1]))
+                self.assertTrue(wait_pid_dead(first_pid), "ancien tunnel arrêté à la recréation")
+                end = time.time() + 4
+                state = ""
+                while time.time() < end:
+                    code, status = http_json(srv.base + "/api/status")
+                    state = status["tunnel"]["state"]
+                    if state == "active":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(state, "active")
 
     def test_bascule_pendant_demande_cloudflare_annule_ancienne(self) -> None:
         with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:
