@@ -775,8 +775,24 @@ fn cacher_curseur() {
     ])
     .map(|reponse| est_vrai(&reponse))
     .unwrap_or(false);
-    // L'effet a lu le délai à sa construction : le fichier revient tout de
-    // suite à son état d'origine (la valeur reste en mémoire de KWin).
+    if charge {
+        // `loadEffect` ne relit pas `kwinrc` (vérifié dans le source de KWin
+        // 6.8.4 : EffectsHandler::loadEffect appelle seulement le chargeur
+        // d'effets, sans `reparseConfiguration`) : KWin garde en mémoire la
+        // valeur d'avant (clé absente → 0), l'effet se construit avec un délai
+        // nul et le pointeur ne se masque jamais. `reconfigureEffect` fait le
+        // `reparseConfiguration` puis `reconfigure()` de l'effet, qui relit
+        // alors notre valeur. À faire AVANT de restaurer le fichier.
+        let _ = dbus(&[
+            "org.kde.KWin",
+            "/Effects",
+            "org.kde.kwin.Effects.reconfigureEffect",
+            EFFET_CURSEUR,
+        ]);
+    }
+    // L'effet a lu le délai à sa construction/reconfiguration : le fichier
+    // revient tout de suite à son état d'origine (la valeur reste en mémoire
+    // de KWin).
     restaurer_delai_curseur(avant.as_deref());
     if charge {
         CURSEUR_CHARGE.store(true, Ordering::Relaxed);

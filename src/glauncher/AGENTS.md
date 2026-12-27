@@ -1011,10 +1011,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   bureau Plasma ne le charge pas, donc le pointeur restait affiché. Au
   lancement d'un jeu hors console, `kwin::watch` charge l'effet pour la durée
   de la partie (`isEffectLoaded` d'abord : un effet déjà chargé n'est jamais
-  touché ni déchargé ; `InactivityDuration=3` posé dans `kwinrc` puis remis
-  aussitôt après `loadEffect`, comme la session console — l'effet lit la
-  valeur à sa construction et la garde en mémoire), et `kwin::release` le
-  décharge au retour. L'effet est global à KWin : si on Alt-Tab vers le bureau
+  touché ni déchargé ; `InactivityDuration=3` posé dans `kwinrc`, puis
+  `loadEffect` **et** `reconfigureEffect` avant de remettre le fichier comme
+  avant — `loadEffect` ne relit pas `kwinrc` dans KWin 6.8.4 (il charge
+  l'effet avec la valeur en mémoire, `0` par défaut : le pointeur ne se
+  masquait jamais, constaté 27/12/2026), `reconfigureEffect` fait le
+  `reparseConfiguration` puis relit la valeur ; `kwin::release` décharge
+  l'effet au retour. L'effet est global à KWin : si on Alt-Tab vers le bureau
   pendant la partie, le pointeur disparaît aussi après 3 s sans mouvement.
 - **Wine daemonise : les PID du jeu ne sont pas tous des descendants.** Le
   processus qui porte la fenêtre est reparenté à `systemd --user` (constaté
