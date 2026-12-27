@@ -32,19 +32,18 @@ système au-delà de `unsquashfs` (icône dans un `.wgp`), `qdbus6`/`qdbus` (ple
   sans barre de titre (20/11). En plein écran KWin n'en dessine pas, donc le
   drapeau fixe convient aux deux modes ; `Message::ToggleFullscreen` ne fait
   que changer de `window::Mode`.
-- **Plein écran = session console, ou demande explicite** : `main.rs` ouvre la
-  fenêtre avec `plein_ecran(options.fullscreen, config.fullscreen,
-  session.is_console())`, et `App::fullscreen` est initialisé sur la fenêtre
-  RÉELLE (sinon le premier `F11` ne ferait rien). Sur le bureau, sans demande,
-  le launcher s'ouvre en **fenêtre** (1280×720, décorée) : plein écran, il
-  passait devant la barre des tâches et l'utilisateur ne pouvait plus rejoindre
-  ses autres fenêtres (constaté 29/11/2026, « basculer sur les autres
-  fenêtres »). `--fullscreen` est la demande inverse — c'est ce que passe
-  `toggle-glauncher`, donc l'entrée de l'**overlay manette** ouvre la
-  bibliothèque plein écran même au bureau ; `--windowed` et `F11` restent les
-  autres leviers. Vérifié sous un `kwin_wayland --virtual` (aucune fenêtre chez
-  l'utilisateur) : `fullScreen=false` en mode desktop sans drapeau, `true` en
-  mode console.
+- **Plein écran par défaut, partout** (27/12/2026) : `main.rs` ouvre la
+  fenêtre avec `plein_ecran(options.fullscreen, config.fullscreen)` =
+  `demande || config`, et `App::fullscreen` est initialisé sur la fenêtre
+  RÉELLE (sinon le premier `F11` ne ferait rien). La clé `fullscreen` vaut
+  `true` par défaut : le launcher s'ouvre donc plein écran au bureau Plasma
+  comme en console, y compris lancé nu depuis `glauncher.desktop`. `--windowed`
+  (met `config.fullscreen` à faux) et `F11` rendent la fenêtre ; `--fullscreen`
+  est la demande explicite, ce que passe `toggle-glauncher` (l'entrée de
+  l'overlay manette), qui prime sur une config passée en fenêtre. Avant le
+  27/12/2026, le bureau ouvrait une fenêtre 1280×720 sans drapeau (constaté le
+  29/11/2026 : plein écran enfermait l'utilisateur) ; la demande inverse a été
+  faite par l'utilisateur le 27/12/2026.
 - Réglages : le launcher lit `~/.config/glauncher/config.toml` et ne l'écrit
   **le launcher, lui, n'écrit QUE trois clés** — `game_dirs`, `music` et
   `music_volume` —, chacune en préservant commentaires, ordre et clés inconnues
@@ -620,9 +619,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `files/system/all/usr/share/wayland-sessions/gablue-gaming.desktop`, session
   KWin nue **sans plasmashell**) et `XDG_CURRENT_DESKTOP` en repli.
   `GLAUNCHER_MODE=console|desktop` ne sert qu'au banc d'essai. Aucun drapeau
-  de ligne de commande à écrire deux fois : le mode décide de la **fenêtre**
-  (plein écran en console, fenêtre ordinaire sur le bureau) et de la sortie
-  (Échap/retour fonctionnent sur le bureau, pas en console).
+  de ligne de commande à écrire deux fois : le mode décide de la **sortie**
+  (Échap/retour fonctionnent sur le bureau, pas en console) ; la fenêtre est
+  plein écran par défaut dans les deux modes depuis le 27/12/2026.
 - **En session console, le launcher ne se ferme pas** : « retour » (manette) et
   `Échap`/`q` sont **inertes** — le launcher EST la session, donc le fermer
   laisserait un écran noir. La sortie passe par le **menu système de `gpad`**
@@ -1697,8 +1696,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   traiter à part) et le canvas n'a plus qu'**une géométrie** — le cadre étant
   un tracé, il passe sous les particules (images), ordre voulu. Le cadre
   entoure la cover seule, pas le titre (demandé le 20/11). La respiration
-  s'arrête pour une vignette qui mord sur le pied de page ou sous le voile du
-  lancement (`VEIL_CLEAR`).
+  s'arrête hors de la bande visible ou sous le voile du lancement
+  (`VEIL_CLEAR`), et son facteur est **borné** par `breath_borne` à la bande
+  `[list_top, hauteur - FOOTER_BAND]` : comme elle grossit autour du centre du
+  titre, le bord haut remonte de `(facteur - 1) × distance au pivot` et sortait
+  de l'écran sur la première rangée avec de grandes covers en plein écran
+  (constaté le 27/12/2026) ; près des bords, l'amplitude se réduit au lieu de
+  déborder (même borne basse pour le pied de page).
   **Cadence : 60 Hz, pas le minuteur de particules** (retour du 22/11 : « pas
   assez fluide »). `App::breath_pulses` alimente `animating`, donc
   `window::frames` redessine à la fréquence de l'écran pendant que la sélection

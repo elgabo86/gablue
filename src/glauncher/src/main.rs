@@ -335,15 +335,14 @@ fn shrink(config: &config::Config) -> iced::Result {
 
 /// Plein écran à la création de la fenêtre.
 ///
-/// La session console l'a par défaut (clé `fullscreen` de la config). Sur le
-/// bureau Plasma, une fenêtre plein écran enferme l'utilisateur — barre des
-/// tâches derrière elle, plus de retour simple aux autres fenêtres (constaté
-/// le 29/11/2026) — **sauf demande explicite** (`--fullscreen`) : c'est ce que
-/// passe `toggle-glauncher`, l'entrée de l'overlay manette, qui rouvre la
-/// bibliothèque plein écran même depuis le bureau. `F11` bascule ensuite dans
-/// les deux sens.
-fn plein_ecran(demande: bool, config: bool, console: bool) -> bool {
-    demande || (config && console)
+/// Plein écran **par défaut** dans les deux modes (console et bureau Plasma) :
+/// la clé `fullscreen` de la config vaut `true` et `--windowed` la met à faux
+/// (`glauncher.desktop` lance le binaire nu, donc plein écran aussi au
+/// bureau — demandé le 27/12/2026). `--fullscreen` reste la demande explicite
+/// (ce que passe `toggle-glauncher`), `F11` bascule ensuite dans les deux sens,
+/// et la case du manager (même clé) permet de garder une fenêtre au bureau.
+fn plein_ecran(demande: bool, config: bool) -> bool {
+    demande || config
 }
 
 #[cfg(test)]
@@ -351,15 +350,16 @@ mod ecran_tests {
     use super::plein_ecran;
 
     #[test]
-    fn plein_ecran_console_ou_demande() {
-        // console : la config suffit
-        assert!(plein_ecran(false, true, true));
-        // bureau : la config ne suffit pas, la demande explicite oui
-        assert!(!plein_ecran(false, true, false));
-        assert!(plein_ecran(true, false, false), "overlay au bureau");
+    fn plein_ecran_par_defaut_partout() {
+        // config par défaut (`fullscreen = true`) : plein écran au bureau
+        // comme en console
+        assert!(plein_ecran(false, true));
         // `--windowed` (config plein écran forcée à faux) reste respecté
-        assert!(!plein_ecran(false, false, true));
-        assert!(plein_ecran(true, false, true));
+        assert!(!plein_ecran(false, false));
+        // demande explicite (`--fullscreen`, overlay manette) même si la
+        // config a été passée en fenêtre
+        assert!(plein_ecran(true, false));
+        assert!(plein_ecran(true, true));
     }
 }
 
@@ -421,16 +421,13 @@ fn main() -> iced::Result {
         return Ok(());
     }
 
-    // Plein écran = la session console, plus toute demande explicite
-    // (`--fullscreen`, ce que passe l'overlay manette pour ouvrir la
-    // bibliothèque plein écran depuis le bureau). Sans demande, le bureau
-    // Plasma garde une fenêtre : plein écran, elle enfermerait l'utilisateur,
-    // barre des tâches et autres fenêtres derrière elle (constaté 29/11/2026).
-    // `--windowed` reste la demande inverse, `F11` bascule à tout moment.
+    // Plein écran par défaut (config `fullscreen = true`), au bureau comme en
+    // console : `--windowed` ou la case du manager gardent une fenêtre, F11
+    // bascule à tout moment, et `--fullscreen` force la demande explicite.
     let session = mode::Mode::detect();
     let window = window::Settings {
         size: iced::Size::new(1280.0, 720.0),
-        fullscreen: plein_ecran(options.fullscreen, config.fullscreen, session.is_console()),
+        fullscreen: plein_ecran(options.fullscreen, config.fullscreen),
         // TOUJOURS décorées, même en plein écran : sous Wayland les
         // décorations sont négociées à la création (winit demande client-side
         // quand `decorations` est faux, et `toggle_decorations` ne peut plus

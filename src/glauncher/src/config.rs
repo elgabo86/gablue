@@ -442,8 +442,8 @@ pub fn expand(path: &str) -> PathBuf {
 pub struct Options {
     pub config: Option<PathBuf>,
     pub windowed: bool,
-    /// Plein écran **demandé explicitement**, même hors session console :
-    /// l'overlay manette ouvre ainsi la bibliothèque plein écran au bureau.
+    /// Plein écran **demandé explicitement** (prime sur `--windowed` et sur
+    /// la config) : l'overlay manette ouvre ainsi la bibliothèque plein écran.
     pub fullscreen: bool,
     pub dirs: Vec<PathBuf>,
     pub columns: Option<usize>,
@@ -486,8 +486,8 @@ Usage : glauncher [options]
   --dir <dossier>      dossier de jeux (répétable, remplace la config)
   --columns <n>        nombre de colonnes de la grille
   --cell <pixels>      largeur d'une vignette
-  --windowed           fenêtre au lieu du plein écran
-  --fullscreen         plein écran même hors session console (overlay manette)
+  --windowed           fenêtre au lieu du plein écran (défaut : plein écran)
+  --fullscreen         force le plein écran (prime sur --windowed)
   --simulate [secondes]
                        lance un faux jeu (sleep) pour tester l'écran noir
   --play <n>           lance le jeu n° n (1 = premier) dès le démarrage

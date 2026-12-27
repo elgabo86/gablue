@@ -162,6 +162,24 @@ fn caption_middle() -> f32 {
 /// En mosaïque, les vignettes sont plus petites que `cell_size` (densité façon
 /// Switch Online) ; le zoom agit sur cette taille comme sur la grille.
 const MOSAIC_SCALE: f32 = 0.55;
+
+/// Borne le facteur de respiration pour que le visuel (`art`) reste dans la
+/// bande `[top, bottom]` : la mise à l'échelle se fait autour de `pivot_y` (le
+/// centre du titre), donc le bord haut recule de `(facteur - 1) × (pivot_y -
+/// art.y)` et le bord bas avance d'autant sous le pivot. On rend le plus petit
+/// facteur qui tient, jamais sous `1.0` (au repos, on ne rétrécit pas).
+fn breath_borne(factor: f32, art: Rectangle, pivot_y: f32, top: f32, bottom: f32) -> f32 {
+    let mut borne = factor.max(1.0);
+    let haut = pivot_y - art.y;
+    if haut > 0.0 {
+        borne = borne.min(((pivot_y - top) / haut).max(1.0));
+    }
+    let bas = art.y + art.height - pivot_y;
+    if bas > 0.0 {
+        borne = borne.min(((bottom - pivot_y) / bas).max(1.0));
+    }
+    borne
+}
 /// Fenêtre de double appui sur « retour » pour quitter le launcher.
 const QUIT_WINDOW: Duration = Duration::from_millis(1500);
 /// Zoom des vignettes : pas, bornes (px de largeur).
@@ -5953,8 +5971,32 @@ impl App {
     /// Facteur de respiration de la vignette sélectionnée (`1.0` au repos).
     /// Calculé une seule fois par image et partagé par la carte (`Pose`) et par
     /// le cadre du canvas, qui doivent grossir **exactement** ensemble.
+    ///
+    /// Le facteur est **borné** à la bande visible de la liste (`list_top` en
+    /// haut, pied de page en bas) : la respiration grossit autour du centre du
+    /// titre, donc le bord haut de la vignette remonte de
+    /// `(facteur - 1) × distance au pivot`. Sur la première rangée avec de
+    /// grandes couvers, l'amplitude pleine (5 %) traversait la marge haute et
+    /// sortait de l'écran en plein écran (constaté le 27/12/2026) ; la vignette
+    /// respire donc moins fort (voire pas du tout) près des bords au lieu d'être
+    /// dessinée hors cadre. Même borne basse pour la dernière rangée, qui
+    /// mordait le pied de page.
     fn breath_factor(&self) -> f32 {
-        sparkles::breath_factor(self.sparkles.time(), self.breath_pulses())
+        let base = sparkles::breath_factor(self.sparkles.time(), self.breath_pulses());
+        if base <= 1.0 {
+            return base;
+        }
+        let Some((_, art)) = self.slot_rect(self.selected) else {
+            return 1.0;
+        };
+        let pivot_y = art.y + art.height + caption_middle();
+        breath_borne(
+            base,
+            art,
+            pivot_y,
+            self.list_top(),
+            self.viewport.1 - FOOTER_BAND,
+        )
     }
 
     /// Distance verticale entre le centre d'une vignette et celui de son titre,
@@ -5979,9 +6021,10 @@ impl App {
         let Some((_, art)) = self.slot_rect(self.selected) else {
             return false;
         };
-        // une respiration qui mord le pied de page reste moche : la vignette
-        // se pose alors sans bouger. Sous le voile du lancement, elle s'arrête
-        // aussi (la cover ne « flotte » pas dans un écran noir).
+        // hors de la bande visible (défilement, rangée coupée), pas de
+        // respiration : `breath_borne` rapproche déjà le facteur des bords
+        // quand la vignette y touche. Sous le voile du lancement, elle
+        // s'arrête aussi (la cover ne « flotte » pas dans un écran noir).
         art.y >= self.list_top() - 0.5
             && art.y + art.height <= self.viewport.1 - FOOTER_BAND
             && self.fade <= sparkles::VEIL_CLEAR
@@ -12958,6 +13001,44 @@ mod tests {
         assert_eq!(
             list_top(true, true),
             PAGE_PADDING_Y + SHARE_BANNER + SEARCH_BANNER
+        );
+    }
+
+    /// La respiration reste dans la bande visible : sur la première rangée,
+    /// le bord haut de la vignette ne passe jamais au-dessus de `list_top`,
+    /// même avec de grandes couvers où l'amplitude pleine le ferait sortir de
+    /// l'écran (constaté le 27/12/2026 en plein écran).
+    #[test]
+    fn respiration_bornee_a_la_bande_visible() {
+        // grande couver de 3 colonnes en 1080p : sans borne, 5 % de 852 px
+        // font 42 px pour une marge de 21 px au-dessus de l'image
+        let art = Rectangle::new(Point::new(26.0, 39.0), Size::new(562.0, 843.0));
+        let pivot = art.y + art.height + caption_middle();
+        let top = PAGE_PADDING_Y;
+        let bottom = 1080.0 - FOOTER_BAND;
+        let f = breath_borne(1.05, art, pivot, top, bottom);
+        assert!(f >= 1.0 && f < 1.05);
+        let haut = pivot + (art.y - pivot) * f;
+        assert!(haut >= top - 0.001, "bord haut : {haut} < {top}");
+        // rangée du milieu : aucune borne ne mord
+        let art_milieu = Rectangle::new(Point::new(26.0, 400.0), Size::new(562.0, 843.0));
+        let pivot_milieu = art_milieu.y + art_milieu.height + caption_middle();
+        assert_eq!(
+            breath_borne(1.05, art_milieu, pivot_milieu, 0.0, 2000.0),
+            1.05
+        );
+        // dernière rangée près du pied : le bord bas est borné aussi
+        let art_bas = Rectangle::new(Point::new(26.0, 100.0), Size::new(562.0, 843.0));
+        let pivot_bas = art_bas.y + art_bas.height + caption_middle();
+        let f = breath_borne(1.05, art_bas, pivot_bas, 0.0, 950.0);
+        let bas = pivot_bas + (art_bas.y + art_bas.height - pivot_bas) * f;
+        assert!(bas <= 950.0 + 0.001, "bord bas : {bas} > 950");
+        // au repos ou hors bande (facteur déjà 1.0), jamais sous 1.0
+        assert_eq!(breath_borne(1.0, art, pivot, top, bottom), 1.0);
+        let art_hors = Rectangle::new(Point::new(26.0, -50.0), Size::new(562.0, 843.0));
+        assert_eq!(
+            breath_borne(1.05, art_hors, art_hors.y + 852.0, top, bottom),
+            1.0
         );
     }
 
