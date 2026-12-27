@@ -866,7 +866,10 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   préservant commentaires et clés inconnues (même contrat que Gablue Manager,
   qui peut aussi l'écrire). Le veilleur inotify, lui, reste ici.
 - **Miniatures (grille)** : `assets/thumbs/<slug>.jpg` — 320 px de large, JPEG
-  qualité 80, générées par `src/thumbs.rs`. La grille, la mosaïque et les
+  qualité 80, générées par `src/thumbs.rs`. Au démarrage, une miniature plus
+  ancienne que sa cover (`thumbs::cached_fresh`) n'est **pas** servie : sans
+  ça, le cache existant masquait une cover remplacée et le worker ne la
+  refaisait jamais (constaté 27/12 après le re-téléchargement des visuels). La grille, la mosaïque et les
   vignettes de liste affichent la **miniature** tant que la largeur demandée
   tient dans 320 px, la **cover pleine** au-delà (zoom max : aucune image
   agrandie). Pourquoi : `iced_wgpu` décode sur **un seul thread**, une fois par
@@ -1037,17 +1040,25 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   par `evaluateScript` réécrirait `plasma-org.kde.plasma.desktop-appletsrc`
   (écarté le 22/11). Vérifié par capture de la bande du bas pendant le
   lancement : 0 image de barre sur 561.
-- **Focus rendu au jeu après un popup de lancement** (15/12/2026) : quand un jeu
-  ouvre d'abord un popup (confirmation/choix de gwine ou lgplaunch, dialogue du
-  jeu), l'écran noir du launcher peut redevenir la fenêtre active quand le popup
-  se ferme ; le jeu déjà plein écran restait alors derrière lui. `rendreFocus`
-  (appelée par le balayage, `windowAdded` et `surActivation`) rend le focus au
-  jeu plein écran non encore « rendu au bureau » **seulement** si la fenêtre
-  active est celle du launcher (ou aucune) : une app compagne ou un popup encore
-  ouvert ne sont jamais volés, et un jeu rendu au bureau (Alt-Tab) non plus. Le
-  garde-fou `MAX_AU_DESSUS` retire `keepAbove` sans marquer la fenêtre « rendue
-  au bureau » si elle n'a jamais été devant, pour qu'elle puisse encore reprendre
-  le focus après la fermeture du popup.
+- **Focus rendu au jeu après un popup de lancement** (15/12/2026, complété
+  27/12) : quand un jeu ouvre un popup (confirmation/choix de gwine ou lgplaunch,
+  dialogue du jeu) ou qu'une fenêtre helper Wine prend le focus, l'écran noir du
+  launcher ou le helper peuvent rester la fenêtre active alors que le jeu est
+  visible plein écran devant — la manette ne marche plus (Wine/XInput ne livre
+  qu'à la fenêtre active) jusqu'à un clic ou un passage par l'overlay.
+  `rendreFocus` (appelée par le balayage, `windowAdded` et `surActivation`) rend
+  le focus au jeu plein écran même après `rendues[k]` (le verrou de 400 ms
+  bloquait la reprise quand le popup se fermait plus tard) ; elle ne vole le
+  focus qu'au launcher **caché derrière** le jeu plein écran — en fenêtre sur le
+  bureau aussi (constaté 27/12) : `passeDevant` lit `stackingOrder`, un Alt-Tab
+  volontaire ayant remonté le launcher devant le jeu est respecté — ou à une
+  fenêtre du jeu **cachée** (hors `normalWindow`, `skipTaskbar` ou sans titre —
+  un dialogue visible du jeu garde le focus) ;
+  jamais à une app compagne. La reprise est tracée (`glauncher : focus rendu au
+  jeu « … »` dans le journal KWin). Le garde-fou `MAX_AU_DESSUS` retire
+  `keepAbove` sans marquer la fenêtre « rendue au bureau » si elle n'a jamais été
+  devant, pour qu'elle puisse encore reprendre le focus après la fermeture du
+  popup.
 - **Filet `uncurtain` en fin de partie** : si le jeu meurt avant que le script
   n'ait rendu la main, `kwin::release` charge un dernier script (nom unique par
   relève : KWin renvoie `-1` pour un nom déjà pris) qui retire `keepAbove` de la

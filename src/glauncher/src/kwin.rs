@@ -514,15 +514,49 @@ function rendreAuBureau(w, k) {{
 }}
 
 // L'écran noir du launcher a repris le focus (popup refermé, fenêtre du jeu
-// arrivée derrière lui) : rendre la main au jeu déjà plein écran, sinon on
-// reste bloqué sur l'écran noir. Jamais si une autre fenêtre est devant (app
-// compagne, popup encore ouvert) ni si le jeu a déjà été rendu au bureau.
-function rendreFocus(jeu, k) {{
-    if (!jeu || jeu.deleted || rendues[k] || !jeu.fullScreen) return;
+// arrivée derrière lui), ou une fenêtre cachée du jeu (helper Wine) l'a pris :
+// rendre la main au jeu déjà plein écran, sinon on reste bloqué avec la manette
+// morte (Wine/XInput ne livre qu'à la fenêtre active) alors que le jeu est
+// visible devant. Jamais si une app tierce est devant, ni si le launcher en
+// fenêtre sur le bureau est visé (Alt-Tab volontaire). Reste actif même après
+// `rendues[k]` : fermer un popup plus de 400 ms après le jeu redonne le focus
+// au launcher (constaté 15/12, verrou `rendues` qui empêchait la reprise).
+// Vaut aussi pour le launcher en fenêtre sur le bureau (constaté 27/12) : ce
+// qui distingue un Alt-Tab volontaire, c'est que le launcher est alors
+// AU-DESSUS du jeu dans la pile ; caché derrière le jeu plein écran, son focus
+// est un défaut.
+function passeDevant(devant, w) {{
+    const ordre = workspace.stackingOrder;
+    if (!ordre) return false;
+    let i = -1, j = -1;
+    for (let n = 0; n < ordre.length; n++) {{
+        if (ordre[n] === devant) i = n;
+        if (ordre[n] === w) j = n;
+    }}
+    return i !== -1 && j !== -1 && i > j;
+}}
+
+function rendreFocus(jeu) {{
+    if (!jeu || jeu.deleted || !jeu.fullScreen) return;
     const act = workspace.activeWindow;
     if (act === jeu) return;
-    if (act && Number(act.pid) !== LAUNCHER) return;
+    if (act) {{
+        const pid = Number(act.pid);
+        if (pid === LAUNCHER) {{
+            // launcher remonté devant le jeu (Alt-Tab volontaire) : ne pas voler
+            if (passeDevant(act, jeu)) return;
+        }} else if (PIDS.indexOf(pid) !== -1) {{
+            // autre fenêtre du jeu : ne lui laisser le focus que si c'est une
+            // vraie fenêtre visible (dialogue, autre fenêtre du jeu) ; un
+            // helper caché (sans titre, skipTaskbar, hors normalWindow) ne
+            // doit pas bloquer la fenêtre plein écran
+            if (act.normalWindow && !act.skipTaskbar && act.caption) return;
+        }} else {{
+            return;
+        }}
+    }}
     workspace.activeWindow = jeu;
+    console.info("glauncher : focus rendu au jeu « " + jeu.caption + " »");
 }}
 
 // Garde l'écran noir actif tant que la fenêtre du jeu n'est pas plein écran.
@@ -559,7 +593,7 @@ function traiter(w) {{
     }}
     if (!rendues[k] && !w.keepAbove) devantLaBarre(w, true);
     couvrir(w);
-    if (!rendues[k]) rendreFocus(w, k);
+    rendreFocus(w);
     if (rendues[k]) return;
     if (w.fullScreen && w === workspace.activeWindow) {{
         if (auDessus[k] === undefined) auDessus[k] = Date.now();
@@ -592,7 +626,7 @@ function surActivation(w) {{
     if (w && Number(w.pid) === LAUNCHER) {{
         const list = workspace.windowList ? workspace.windowList() : workspace.clientList();
         for (let i = 0; i < list.length; i++) {{
-            if (estJeu(list[i])) rendreFocus(list[i], cle(list[i]));
+            if (estJeu(list[i])) rendreFocus(list[i]);
         }}
         return;
     }}
@@ -872,8 +906,29 @@ mod tests {
         assert!(body.contains("workspace.activeWindow = launcher"), "l'écran noir couvre");
         assert!(body.contains("w.fullScreen = true"));
         assert!(
-            body.contains("function rendreFocus") && body.contains("Number(act.pid) !== LAUNCHER"),
+            body.contains("function rendreFocus") && body.contains("pid === LAUNCHER"),
             "le jeu reprend le focus quand l'écran noir du launcher l'a récupéré"
+        );
+        let focus = body
+            .split("function rendreFocus")
+            .nth(1)
+            .and_then(|reste| reste.split("// Garde l'écran noir").next())
+            .unwrap_or("");
+        assert!(
+            !focus.contains("rendues"),
+            "la reprise du focus ne s'arrête pas après le rendu au bureau (popup tardif)"
+        );
+        assert!(
+            focus.contains("passeDevant(act, jeu)") && focus.contains("!act.skipTaskbar"),
+            "Alt-Tab volontaire (launcher devant) respecté, helper caché du jeu non"
+        );
+        assert!(
+            body.contains("workspace.stackingOrder") && body.contains("function passeDevant"),
+            "le launcher caché derrière le jeu plein écran reprend le focus, même en fenêtre"
+        );
+        assert!(
+            body.contains("console.info(\"glauncher : focus rendu au jeu"),
+            "trace du focus rendu pour le diagnostic"
         );
         assert!(
             body.contains("function surActivation") && body.contains("activated.connect(surActivation)"),
@@ -886,6 +941,10 @@ mod tests {
         );
         assert!(body.contains("timer.interval = 200"), "relance périodique");
         assert!(body.contains("timer.start()"), "la relance est armée");
+        assert!(
+            body.contains("rendreFocus(w);"),
+            "le balayage reprend le focus même après le rendu au bureau"
+        );
     }
 
     #[test]
