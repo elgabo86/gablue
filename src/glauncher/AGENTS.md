@@ -1452,6 +1452,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   **et présélectionné** avec l'identification courante ou le nom du paquet.
   Entrée cherche, puis une **liste** des jeux que SteamGridDB propose (nom et
   année) s'ouvre : Entrée/A retient le jeu, `R` corrige le nom, Échap annule.
+  La liste **défile avec la sélection** (flèches/manette) par `snap_to`
+  (`IDENTIFY_SCROLL`), même mécanique que le menu d'images : sur une longue
+  liste, la sélection ne sort plus du panneau (signalé le 27/12/2026).
   C'est la réponse au jeu mal reconnu : « Marsupilami 2 Salsa Palombia » tombait
   sur « Marsupilami: Hoobadventure », d'où une cover, une icône et une date
   d'un autre jeu (constaté 20/11). Le choix est écrit dans

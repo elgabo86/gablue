@@ -128,6 +128,10 @@ const PICKER_COLUMNS: usize = 5;
 /// manette change la sélection sans que le `scrollable` suive, donc les
 /// dernières lignes restaient sous le panneau (signalé le 23/11).
 const PICKER_SCROLL: &str = "glauncher-picker";
+/// Identifiant du défilement de la liste d'identification : la navigation
+/// change la sélection sans que le `scrollable` suive, donc les derniers jeux
+/// restaient sous le panneau (signalé le 27/12/2026).
+const IDENTIFY_SCROLL: &str = "glauncher-identify";
 const PADDING: f32 = 12.0;
 /// Marge horizontale du launcher (padding de la vue), à gauche. À droite on
 /// ajoute `SCROLLBAR_GUTTER` : la barre de défilement d'iced est une
@@ -3277,6 +3281,22 @@ impl App {
                 {
                     let last = menu.games.len() - 1;
                     menu.index = (menu.index as i32 + delta).clamp(0, last as i32) as usize;
+                    // La liste défile avec la sélection : `RelativeOffset`
+                    // borne de lui-même, donc la dernière ligne arrive en bas
+                    // du panneau au lieu de rester dessous.
+                    let lignes = menu.games.len();
+                    let y = if lignes > 1 {
+                        menu.index as f32 / (lignes - 1) as f32
+                    } else {
+                        0.0
+                    };
+                    return operation::snap_to(
+                        Id::new(IDENTIFY_SCROLL),
+                        RelativeOffset {
+                            x: None,
+                            y: Some(y),
+                        },
+                    );
                 }
                 Task::none()
             }
@@ -9232,6 +9252,7 @@ impl App {
                 rows = rows.push(mouse_area(line).on_press(Message::IdentifyChoose(index)));
             }
             scrollable(rows)
+                .id(Id::new(IDENTIFY_SCROLL))
                 .style(barre_style(self.barre))
                 .height(Length::Fixed(320.0))
                 .into()
