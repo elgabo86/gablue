@@ -400,7 +400,7 @@ jobs:
             # un run et un diagnostic. NE PAS « corriger » ça avec
             # --skip-unavailable : c'est ce qui a masqué la disparition de
             # zenergy/nct6687d pendant 10 jours.
-            if grep -qiE '(TLS handshake timeout|i/o timeout|connection refused|connection reset|no route to host|could not resolve|Temporary failure in name resolution|request canceled while waiting for connection|dial tcp|net/http: request canceled|unexpected EOF|read: connection reset by peer|curl error.*Timeout|No match for argument|Cannot download|Failed to download metadata|checksum (doesn.t match|mismatch))' "$BUILD_LOG"; then
+            if grep -qiE '(TLS handshake timeout|i/o timeout|connection refused|connection reset|no route to host|could not resolve|Temporary failure in name resolution|request canceled while waiting for connection|dial tcp|net/http: request canceled|unexpected EOF|read: connection reset by peer|curl error.*Timeout|Failed to connect|Could not connect to server|No match for argument|Cannot download|Failed to download metadata|checksum (doesn.t match|mismatch))' "$BUILD_LOG"; then
               echo "::warning::Erreur réseau détectée, retry dans 20s..."
               rm -f "$BUILD_LOG"
               exit 1
