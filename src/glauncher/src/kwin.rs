@@ -43,7 +43,21 @@ static CURRENT: Mutex<Option<String>> = Mutex::new(None);
 /// Surveille le jeu `root_pid` et force le plein écran de ses fenêtres.
 /// Publie aussi le jeu en cours pour l'overlay manette (voir [`running_body`]).
 /// Renvoie le drapeau d'arrêt (armé par l'appelant quand le jeu se termine).
-pub fn watch(root_pid: u32, cache: &Path, slug: &str, key: &str, nom: &str) -> Arc<AtomicBool> {
+///
+/// `masquer_curseur` : en session bureau, charge l'effet KWin `hidecursor`
+/// pour la durée de la partie (la session console le charge déjà elle-même,
+/// voir `gablue-gaming-session` : inutile d'y toucher).
+pub fn watch(
+    root_pid: u32,
+    cache: &Path,
+    slug: &str,
+    key: &str,
+    nom: &str,
+    masquer_curseur: bool,
+) -> Arc<AtomicBool> {
+    if masquer_curseur {
+        cacher_curseur();
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let cache = cache.to_path_buf();
@@ -226,6 +240,7 @@ pub fn release(cache: &Path) {
     // relève d'une version précédente : le nom sans numéro est resté chargé
     // si le launcher a été mis à jour pendant une partie
     unload(PLUGIN_PREFIX);
+    rendre_curseur();
     if let Err(error) = uncurtain(cache) {
         eprintln!("glauncher : nettoyage KWin impossible : {error}");
     }
@@ -702,6 +717,154 @@ for (let i = 0; i < list.length; i++) {{
     )
 }
 
+/* ---------- pointeur masqué pendant une partie (session bureau) ---------- */
+
+/// Effet KWin qui masque le pointeur au repos.
+const EFFET_CURSEUR: &str = "hidecursor";
+/// Délai d'inactivité en secondes : même valeur que la session console
+/// (`gablue-gaming-session`), assez long pour ne pas gêner un geste de souris.
+const DELAI_CURSEUR: &str = "3";
+/// Groupe et clé de `kwinrc` lus par l'effet à sa CONSTRUCTION : la valeur doit
+/// être posée dans le fichier avant `loadEffect`, puis le fichier est remis
+/// dans son état d'origine tout de suite — la valeur vit en mémoire de KWin.
+const GROUPE_CURSEUR: &str = "Effect-hidecursor";
+const CLE_CURSEUR: &str = "InactivityDuration";
+
+/// Vrai si CE launcher a chargé l'effet pour la partie en cours (il doit alors
+/// le décharger à la fin). Un effet déjà chargé par l'utilisateur ou par la
+/// session console n'est jamais touché.
+static CURSEUR_CHARGE: AtomicBool = AtomicBool::new(false);
+
+/// Charge l'effet `hidecursor` pour la durée de la partie, si KWin ne l'a pas
+/// déjà chargé.
+///
+/// En session console, `gablue-gaming-session` l'a chargé au démarrage (et
+/// l'a laissé en place) : on le détecte et on ne fait rien. En session
+/// bureau, Plasma ne le charge pas par défaut, d'où le pointeur qui restait
+/// affiché dans les jeux lancés depuis le launcher.
+fn cacher_curseur() {
+    match dbus(&[
+        "org.kde.KWin",
+        "/Effects",
+        "org.kde.kwin.Effects.isEffectLoaded",
+        EFFET_CURSEUR,
+    ]) {
+        Ok(reponse) if est_vrai(&reponse) => {
+            eprintln!("glauncher : effet KWin hidecursor déjà chargé, laissé tel quel");
+            return;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            eprintln!("glauncher : KWin injoignable pour le curseur : {error}");
+            return;
+        }
+    }
+    let Some(avant) = lire_delai_curseur() else {
+        eprintln!("glauncher : curseur non masqué (kreadconfig6 absent)");
+        return;
+    };
+    if !ecrire_delai_curseur(Some(DELAI_CURSEUR)) {
+        eprintln!("glauncher : curseur non masqué (kwriteconfig6 absent)");
+        return;
+    }
+    let charge = dbus(&[
+        "org.kde.KWin",
+        "/Effects",
+        "org.kde.kwin.Effects.loadEffect",
+        EFFET_CURSEUR,
+    ])
+    .map(|reponse| est_vrai(&reponse))
+    .unwrap_or(false);
+    // L'effet a lu le délai à sa construction : le fichier revient tout de
+    // suite à son état d'origine (la valeur reste en mémoire de KWin).
+    restaurer_delai_curseur(avant.as_deref());
+    if charge {
+        CURSEUR_CHARGE.store(true, Ordering::Relaxed);
+        eprintln!("glauncher : effet KWin hidecursor chargé pour la partie");
+    } else {
+        eprintln!("glauncher : effet KWin hidecursor non chargé (curseur visible au repos)");
+    }
+}
+
+/// Décharge l'effet chargé par [`cacher_curseur`] en fin de partie.
+fn rendre_curseur() {
+    if !CURSEUR_CHARGE.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    match dbus(&[
+        "org.kde.KWin",
+        "/Effects",
+        "org.kde.kwin.Effects.unloadEffect",
+        EFFET_CURSEUR,
+    ]) {
+        Ok(_) => eprintln!("glauncher : effet KWin hidecursor déchargé"),
+        Err(error) => eprintln!("glauncher : déchargement de hidecursor impossible : {error}"),
+    }
+}
+
+/// Réponse booléenne de `qdbus6` (`true` / `false`).
+fn est_vrai(reponse: &str) -> bool {
+    reponse.trim() == "true"
+}
+
+/// Lit `InactivityDuration` dans `kwinrc`.
+///
+/// `None` = outil absent ou illisible ; `Some(None)` = clé absente ;
+/// `Some(Some(valeur))` = valeur trouvée.
+fn lire_delai_curseur() -> Option<Option<String>> {
+    let sortie = Command::new("kreadconfig6")
+        .args([
+            "--file",
+            "kwinrc",
+            "--group",
+            GROUPE_CURSEUR,
+            "--key",
+            CLE_CURSEUR,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !sortie.status.success() {
+        return None;
+    }
+    let valeur = String::from_utf8_lossy(&sortie.stdout).trim().to_string();
+    Some((!valeur.is_empty()).then_some(valeur))
+}
+
+/// Écrit (ou retire avec `None`) `InactivityDuration` dans `kwinrc`.
+fn ecrire_delai_curseur(valeur: Option<&str>) -> bool {
+    let mut commande = Command::new("kwriteconfig6");
+    commande.args([
+        "--file",
+        "kwinrc",
+        "--group",
+        GROUPE_CURSEUR,
+        "--key",
+        CLE_CURSEUR,
+    ]);
+    match valeur {
+        Some(valeur) => {
+            commande.arg(valeur);
+        }
+        None => {
+            commande.arg("--delete");
+        }
+    }
+    commande
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|sortie| sortie.status.success())
+}
+
+/// Remet le fichier comme il était, seulement s'il porte ENCORE notre valeur :
+/// un réglage repris entre-temps par l'utilisateur n'est jamais écrasé.
+fn restaurer_delai_curseur(avant: Option<&str>) {
+    if lire_delai_curseur() != Some(Some(DELAI_CURSEUR.to_string())) {
+        return;
+    }
+    ecrire_delai_curseur(avant);
+}
+
 /// Appelle une méthode D-Bus de KWin (`qdbus6`, puis `qdbus`).
 fn dbus(args: &[&str]) -> Result<String, String> {
     let mut last = String::from("qdbus introuvable");
@@ -971,6 +1134,13 @@ mod tests {
         assert!(body.contains("const LAUNCHER = 4242;"));
         assert!(body.contains("w.keepAbove = false"));
         assert!(body.contains("Number(w.pid) === LAUNCHER"));
+    }
+
+    #[test]
+    fn reponse_bool_de_qdbus() {
+        assert!(est_vrai("true\n"));
+        assert!(!est_vrai("false\n"));
+        assert!(!est_vrai(""));
     }
 
     #[test]

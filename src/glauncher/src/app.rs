@@ -403,11 +403,18 @@ fn cover_message(event: covers::CoverEvent) -> Message {
 }
 
 /// Lance le jeu et attend sa fin, puis renvoie le résultat par le bus.
-fn spawn_launch(name: String, command: launch::Launch, cache: PathBuf, slug: String, key: String) {
+fn spawn_launch(
+    name: String,
+    command: launch::Launch,
+    cache: PathBuf,
+    slug: String,
+    key: String,
+    masquer_curseur: bool,
+) {
     let _ = std::thread::Builder::new()
         .name(format!("glauncher-run:{name}"))
         .spawn(move || {
-            let result = launch::run(&command, &cache, &slug, &key, &name);
+            let result = launch::run(&command, &cache, &slug, &key, &name, masquer_curseur);
             post(Message::Launched { name, result });
         });
 }
@@ -5704,7 +5711,17 @@ impl App {
                     std::time::Instant::now(),
                 ))
             };
-            spawn_launch(name, command, self.config.cache_dir(), slug, key);
+            // En session console, `gablue-gaming-session` a déjà chargé l'effet
+            // `hidecursor` ; sur le bureau, le launcher le charge le temps de
+            // la partie pour que le pointeur disparaisse comme en console.
+            spawn_launch(
+                name,
+                command,
+                self.config.cache_dir(),
+                slug,
+                key,
+                !self.mode.is_console(),
+            );
         }
 
         // lecture d'un film : lancement IMMÉDIAT (plus de montée en fondu de

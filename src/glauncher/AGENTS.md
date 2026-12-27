@@ -65,6 +65,7 @@ système au-delà de `unsquashfs` (icône dans un `.wgp`), `qdbus6`/`qdbus` (ple
 
 ```bash
 cargo run -- --windowed --simulate 5 --dir demo-games   # test rapide (idem ./test.sh)
+./run.sh                    # version du dépôt avec TA config réelle (~/.config/glauncher)
 ./test.sh                   # TES jeux, plein écran, lancement réel
 ./test.sh windowed          # TES jeux, en fenêtre
 ./test.sh pads              # manettes détectées + axes et bornes (diagnostic)
@@ -1005,6 +1006,16 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   bureau. Le script est rechargé quand la liste de PID change (forks de wine,
   script lgplaunch) et **déchargé à la fin du jeu** ; dialogues et launcher ne
   sont pas touchés.
+- **Curseur masqué pendant un jeu, aussi en session bureau** : en console,
+  `gablue-gaming-session` charge déjà l'effet KWin `hidecursor` ; sur le
+  bureau Plasma ne le charge pas, donc le pointeur restait affiché. Au
+  lancement d'un jeu hors console, `kwin::watch` charge l'effet pour la durée
+  de la partie (`isEffectLoaded` d'abord : un effet déjà chargé n'est jamais
+  touché ni déchargé ; `InactivityDuration=3` posé dans `kwinrc` puis remis
+  aussitôt après `loadEffect`, comme la session console — l'effet lit la
+  valeur à sa construction et la garde en mémoire), et `kwin::release` le
+  décharge au retour. L'effet est global à KWin : si on Alt-Tab vers le bureau
+  pendant la partie, le pointeur disparaît aussi après 3 s sans mouvement.
 - **Wine daemonise : les PID du jeu ne sont pas tous des descendants.** Le
   processus qui porte la fenêtre est reparenté à `systemd --user` (constaté
   18/11 : `Antonblast.exe`, et `notepad.exe` en test — aucun plein écran alors
