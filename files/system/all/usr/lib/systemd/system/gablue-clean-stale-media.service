@@ -1,0 +1,11 @@
+[Unit]
+Description=Nettoyage des montages morts sous /run/media
+# Déclenché par la règle udev 99-gablue-stale-media.rules (TAG systemd,
+# SYSTEMD_WANTS). Jamais activé par défaut. Le helper DOIT tourner dans le
+# namespace de montage de l'hôte : systemd-udevd a PrivateMounts=yes, un RUN+=
+# direct exécuterait umount -l dans un namespace privé sans toucher /run/media
+# (constaté le 27/12/2026 : « démontage impossible » en boucle sur t5).
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/gablue-clean-stale-media

@@ -10,11 +10,13 @@
 # config.toml. Un montage mort laissé en place casserait tous les jeux du
 # disque.
 #
-# Appelé par la règle udev 99-gablue-stale-media.rules à chaque add/remove de
-# périphérique bloc. Tourne en root (udev) : un utilisateur ne peut pas
-# démonter un montage dont la source a disparu. On ne touche qu'aux montages
-# dont la source est absente (ou « missing disk ») : démontage paresseux puis
-# rmdir du dossier vide — jamais de rm -rf.
+# Appelé par l'unité gablue-clean-stale-media.service, déclenchée par la règle
+# udev 99-gablue-stale-media.rules à chaque add/remove de périphérique bloc.
+# Tourne en root dans le namespace de l'hôte (jamais en RUN+= : systemd-udevd
+# a PrivateMounts=yes) : un utilisateur ne peut pas démonter un montage dont la
+# source a disparu. On ne touche qu'aux montages dont la source est absente
+# (ou « missing disk ») : démontage paresseux puis rmdir du dossier vide —
+# jamais de rm -rf.
 
 set -uo pipefail
 

@@ -4,9 +4,12 @@
 # ne peut pas le démonter, et au rebranchement le disque prend un autre nom
 # (t51 au lieu de t5), donc un autre chemin que celui de config.toml.
 #
-# Le helper tourne en root (udev) : seul root peut démonter un montage dont la
-# source a disparu. Sur remove, pas de filtre ID_FS_USAGE : la base udev peut
-# être incomplète au retrait d'un périphérique ; sur add, on cible les systèmes
-# de fichiers pour ne pas lancer le script à chaque événement bloc inutile.
-ACTION=="remove", SUBSYSTEM=="block", RUN+="/usr/libexec/gablue-clean-stale-media"
-ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/libexec/gablue-clean-stale-media"
+# On passe par une unité systemd (SYSTEMD_WANTS), jamais par RUN+= : systemd-
+# udevd a PrivateMounts=yes, donc un RUN+= s'exécute dans un namespace privé
+# où umount -l ne détache pas le montage de l'hôte (constaté le 27/12/2026).
+# Le helper tourne en root (service système) : seul root peut démonter un
+# montage dont la source a disparu. Sur remove, pas de filtre ID_FS_USAGE : la
+# base udev peut être incomplète au retrait d'un périphérique ; sur add, on
+# cible les systèmes de fichiers pour ne pas lancer le service inutilement.
+ACTION=="remove", SUBSYSTEM=="block", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-clean-stale-media.service"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-clean-stale-media.service"
