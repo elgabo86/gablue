@@ -94,13 +94,18 @@ travers le tunnel Cloudflare HTTPS/WSS sans TURN ni ouverture de port.
 
 ### Accès extérieur avec le tunnel HTTPS/WSS (sans TURN)
 
-Au démarrage, le serveur **ne crée aucun tunnel** : le lien public est créé
-uniquement sur demande explicite depuis le tray, depuis la page web ouverte
-en local/LAN/Tailscale (section « Options » : bouton **Créer un tunnel** /
+Au démarrage, le serveur **ne crée aucun tunnel par défaut** : le lien public
+est créé sur demande explicite depuis le tray, depuis la page web ouverte en
+local/LAN/Tailscale (section « Options » : bouton **Créer un tunnel** /
 **Recréer le tunnel**, statut et lien courant) ou un script local
 (`POST /api/tunnel/provider?provider=…&confirm=1` ou
 `POST /api/tunnel/restart?confirm=1`, refusés en 403 depuis le tunnel public
-ou Internet). Une fois Cloudflare
+ou Internet). La case **Tunnel Cloudflare au démarrage (reconnexion auto)** de
+la page (option persistée dans `<cache>/tunnel-autostart`, API
+`POST /api/tunnel/autostart?enabled=1|0&confirm=1` réservée aux clients
+locaux/LAN/Tailscale) demande un tunnel Cloudflare dès le démarrage du
+serveur, le lance immédiatement à l'activation et l'arrête à la
+désactivation. Une fois Cloudflare
 demandé, le serveur génère un lien quick tunnel `trycloudflare.com`, le logge
 et le copie dans le presse-papiers (`wl-copy` sous Wayland, sinon
 `xclip`/`xsel`). Avec un mot de passe actif, le lien contient `#token=…` pour
@@ -139,8 +144,12 @@ surchargeable via `GSHINE_TUNNEL_CHECK_SECS`) : s'il ne répond plus deux fois
 de suite, le tunnel est recréé automatiquement avec une nouvelle URL, loggée
 et copiée dans le presse-papiers. En cas d'échec de création (429 Cloudflare,
 DNS non publié, erreur cloudflared), le serveur **ne relance rien
-automatiquement** : l'état passe en échec et l'utilisateur redemande depuis le
-tray ou la page locale/Tailscale (bouton **Redemander un tunnel**). Pendant
+automatiquement par défaut** : l'état passe en échec et l'utilisateur redemande
+depuis le tray ou la page locale/Tailscale (bouton **Redemander un tunnel**).
+Avec l'option **Tunnel Cloudflare au démarrage (reconnexion auto)** active,
+les échecs de création sont retentés avec un délai croissant (base
+`GSHINE_TUNNEL_RETRY_SECS`, 5 s par défaut ; 429 plafonné à 900 s) jusqu'au
+retour du tunnel. Pendant
 une demande Cloudflare en cours, **Relancer la demande Cloudflare** est
 disponible dans le tray (annule l'ancienne requête et tue l'ancien
 `cloudflared` ; côté page le bouton reste désactivé le temps de la demande).

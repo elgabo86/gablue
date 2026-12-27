@@ -1249,6 +1249,9 @@
     #notifyToggleBtn.off { opacity: .65; }
     .tunnelOptions { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .tunnelOptions[hidden] { display: none; }
+    .tunnelAuto { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); cursor: pointer; min-width: 0; }
+    .tunnelAuto input { margin: 0; accent-color: var(--accent); }
+    .tunnelAuto.disabled { opacity: 0.55; cursor: default; }
     .tunnelRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
     .tunnelStatus { flex: 1 1 120px; min-width: 0; font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
     #tunnelRestartBtn { flex: 0 1 auto; min-height: 30px; padding: 6px 10px; font-size: 12px; }
@@ -2353,6 +2356,9 @@
           <button id="notifyToggleBtn" class="secondary" type="button" aria-pressed="true" aria-label="Désactiver les notifications" title="Désactiver les notifications">Désactiver les notifications</button>
         </div>
         <div id="tunnelOptions" class="tunnelOptions" hidden>
+          <label id="tunnelAutostartLabel" class="tunnelAuto" title="Demander un tunnel Cloudflare au démarrage du serveur et le recréer automatiquement s'il est perdu">
+            <input id="tunnelAutostart" type="checkbox"> Tunnel Cloudflare au démarrage (reconnexion auto)
+          </label>
           <div class="tunnelRow">
             <span id="tunnelStatus" class="tunnelStatus" role="status">Tunnel public : inactif</span>
             <button id="tunnelRestartBtn" class="secondary" type="button" title="Créer ou recréer un tunnel public Cloudflare">Créer un tunnel</button>

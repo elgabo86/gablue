@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -21,6 +21,40 @@ pub struct AutoTunnel {
     stopped: Arc<AtomicBool>,
     pid: Arc<Mutex<Option<i32>>>,
     observer: Option<TunnelObserver>,
+    // Option « tunnel Cloudflare au démarrage » : partagée avec le
+    // gestionnaire pour que les échecs de création soient retentés avec
+    // backoff tant que l'option est active (sinon un échec s'arrête net).
+    autostart: Option<Arc<AtomicBool>>,
+}
+
+/// Fichier de persistance de l'option « tunnel Cloudflare au démarrage »,
+/// dans le cache utilisateur : survit aux redémarrages du serveur.
+pub fn autostart_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("tunnel-autostart")
+}
+
+pub fn load_autostart(cache_dir: &Path) -> bool {
+    std::fs::read_to_string(autostart_path(cache_dir))
+        .map(|s| matches!(s.trim(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+pub fn save_autostart(cache_dir: &Path, enabled: bool) -> Result<(), String> {
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+    let path = autostart_path(cache_dir);
+    let tmp = cache_dir.join("tunnel-autostart.tmp");
+    std::fs::write(&tmp, if enabled { "1\n" } else { "0\n" }).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// Délai de base (secondes) entre deux tentatives automatiques quand
+/// l'option de démarrage automatique est active. Surchargeable pour les tests.
+pub fn tunnel_retry_base_secs() -> u64 {
+    std::env::var("GSHINE_TUNNEL_RETRY_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(5)
 }
 
 pub fn auto_tunnel_disabled(no_tunnel: bool) -> bool {
@@ -648,6 +682,8 @@ pub struct TunnelManager {
     fallback: Mutex<Option<(Arc<FallbackTunnel>, tokio::task::JoinHandle<()>)>>,
     switching: tokio::sync::Mutex<()>,
     rt: tokio::runtime::Handle,
+    cache_dir: Option<PathBuf>,
+    autostart: Arc<AtomicBool>,
 }
 
 impl TunnelManager {
@@ -658,7 +694,12 @@ impl TunnelManager {
         tunnel_bin: Option<String>,
         url: Arc<RwLock<Option<String>>>,
         disabled: bool,
+        cache_dir: Option<PathBuf>,
     ) -> Self {
+        let autostart = cache_dir
+            .as_deref()
+            .map(load_autostart)
+            .unwrap_or(false);
         Self {
             port,
             tls,
@@ -672,6 +713,8 @@ impl TunnelManager {
             fallback: Mutex::new(None),
             switching: tokio::sync::Mutex::new(()),
             rt: tokio::runtime::Handle::current(),
+            cache_dir,
+            autostart: Arc::new(AtomicBool::new(autostart)),
         }
     }
 
@@ -704,6 +747,7 @@ impl TunnelManager {
             "detail": st.detail,
             "fallback_active": st.fallback_active,
             "fallback_suggested": fallback_suggested,
+            "autostart": self.autostart.load(Ordering::SeqCst),
             "needs_confirmation": true,
             "providers": [
                 {
@@ -728,11 +772,69 @@ impl TunnelManager {
             self.set_status("none", "disabled", None);
             return;
         }
+        if self.autostart.load(Ordering::SeqCst) {
+            log(
+                "TUNNEL",
+                "tunnel Cloudflare au démarrage activé — demande automatique",
+            );
+            if let Err(e) = self.request_provider("cloudflare", true) {
+                log(
+                    "TUNNEL",
+                    &format!("demande automatique au démarrage impossible : {}", e),
+                );
+            }
+            return;
+        }
         self.set_status("cloudflare", "idle", None);
         log(
             "TUNNEL",
-            "tunnel public inactif au démarrage — aucune demande automatique (demander Cloudflare/Pinggy/tunnl depuis le tray)",
+            "tunnel public inactif au démarrage — aucune demande automatique (activer « Tunnel Cloudflare au démarrage » dans la page ou demander depuis le tray)",
         );
+    }
+
+    /// Active/désactive l'option persistante « Tunnel Cloudflare au
+    /// démarrage ». Activée : le tunnel est demandé au démarrage du serveur
+    /// (et tout de suite s'il ne tourne pas) et recréé avec backoff en cas
+    /// d'échec ou de perte ; désactivée : le tunnel en cours est arrêté et ne
+    /// sera plus demandé au démarrage.
+    pub fn set_autostart(self: &Arc<Self>, enabled: bool, confirm: bool) -> Result<(), String> {
+        if !confirm {
+            return Err(
+                "confirmation explicite requise pour modifier le tunnel au démarrage (confirm=1)"
+                    .to_string(),
+            );
+        }
+        if self.disabled {
+            if enabled {
+                return Err("tunnel public désactivé (--no-tunnel)".to_string());
+            }
+            self.autostart.store(false, Ordering::SeqCst);
+            if let Some(dir) = self.cache_dir.as_deref() {
+                save_autostart(dir, false)?;
+            }
+            return Ok(());
+        }
+        if let Some(dir) = self.cache_dir.as_deref() {
+            save_autostart(dir, enabled)?;
+        }
+        self.autostart.store(enabled, Ordering::SeqCst);
+        if enabled {
+            log(
+                "TUNNEL",
+                "tunnel Cloudflare au démarrage activé (reconnexion automatique) — demande immédiate",
+            );
+            self.request_provider("cloudflare", true)?;
+        } else {
+            log(
+                "TUNNEL",
+                "tunnel Cloudflare au démarrage désactivé — arrêt du tunnel",
+            );
+            let me = self.clone();
+            self.rt.spawn(async move {
+                me.stop().await;
+            });
+        }
+        Ok(())
     }
 
     /// Change de relais public. `confirm` doit être explicitement vrai :
@@ -851,7 +953,8 @@ impl TunnelManager {
                     self.auth_token.clone(),
                     self.url.clone(),
                 )
-                .with_observer(observer),
+                .with_observer(observer)
+                .with_autostart(self.autostart.clone()),
             );
             let handle = tun.clone().start(self.tunnel_bin.clone());
             *self.cloudflare.lock().unwrap() = Some((tun, handle));
@@ -890,23 +993,26 @@ impl TunnelManager {
     }
 
     pub async fn stop(&self) {
+        let _guard = self.switching.lock().await;
         self.generation.fetch_add(1, Ordering::SeqCst);
         let old_cf = self.cloudflare.lock().unwrap().take();
+        let old_fb = self.fallback.lock().unwrap().take();
+        *self.url.write().unwrap() = None;
+        {
+            let mut st = self.status.write().unwrap();
+            if st.state != "disabled" {
+                st.state = "stopped".to_string();
+                st.url = None;
+                st.detail = None;
+            }
+        }
         if let Some((tun, handle)) = old_cf {
             tun.stop().await;
             handle.abort();
         }
-        let old_fb = self.fallback.lock().unwrap().take();
         if let Some((tun, handle)) = old_fb {
             tun.stop().await;
             handle.abort();
-        }
-        *self.url.write().unwrap() = None;
-        let mut st = self.status.write().unwrap();
-        if st.state != "disabled" {
-            st.state = "stopped".to_string();
-            st.url = None;
-            st.detail = None;
         }
     }
 }
@@ -926,12 +1032,25 @@ impl AutoTunnel {
             stopped: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(Mutex::new(None)),
             observer: None,
+            autostart: None,
         }
     }
 
     pub fn with_observer(mut self, observer: TunnelObserver) -> Self {
         self.observer = Some(observer);
         self
+    }
+
+    pub fn with_autostart(mut self, autostart: Arc<AtomicBool>) -> Self {
+        self.autostart = Some(autostart);
+        self
+    }
+
+    fn retry_enabled(&self) -> bool {
+        self.autostart
+            .as_ref()
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .unwrap_or(false)
     }
 
     fn emit(&self, event: TunnelEvent) {
@@ -960,6 +1079,7 @@ impl AutoTunnel {
             };
             let mut first = true;
             let mut next_delay: u64 = 2;
+            let mut failure_streak: u32 = 0;
             while !self.stopped.load(Ordering::SeqCst) {
                 if !first {
                     tokio::time::sleep(Duration::from_secs(next_delay)).await;
@@ -969,34 +1089,71 @@ impl AutoTunnel {
                 }
                 first = false;
                 match self.run_once(&binary).await {
-                    // Seule la recréation d'un tunnel qui était actif (mort ou
-                    // lien invalide) est automatique. Un échec de création
-                    // (429, DNS non publié, erreur cloudflared) s'arrête là et
-                    // attend une demande explicite depuis le tray : jamais de
-                    // nouvelle requête Cloudflare en boucle.
+                    // Recréation d'un tunnel qui était actif (mort ou lien
+                    // invalide) : toujours automatique. Un échec de création
+                    // (429, DNS non publié, erreur cloudflared) s'arrête là
+                    // sans l'option de démarrage automatique ; avec l'option
+                    // active, il est retenté avec un backoff croissant.
                     TunnelOutcome::Success => {
                         next_delay = 2;
+                        failure_streak = 0;
                     }
                     TunnelOutcome::Failed => {
+                        if !self.retry_enabled() {
+                            log(
+                                "TUNNEL",
+                                "échec du tunnel Cloudflare — pas de relance automatique (redemander depuis le tray)",
+                            );
+                            break;
+                        }
+                        failure_streak = failure_streak.saturating_add(1);
+                        let base = tunnel_retry_base_secs();
+                        next_delay = (base << (failure_streak - 1).min(6)).min(300);
                         log(
                             "TUNNEL",
-                            "échec du tunnel Cloudflare — pas de relance automatique (redemander depuis le tray)",
+                            &format!(
+                                "échec du tunnel Cloudflare — nouvelle tentative automatique dans {} s",
+                                next_delay
+                            ),
                         );
-                        break;
                     }
                     TunnelOutcome::RateLimited => {
+                        if !self.retry_enabled() {
+                            log(
+                                "TUNNEL",
+                                "limite de création Cloudflare (429/1015) — pas de relance automatique (redemander depuis le tray)",
+                            );
+                            break;
+                        }
+                        failure_streak = failure_streak.saturating_add(1);
+                        let base = (tunnel_retry_base_secs() * 12).max(60);
+                        next_delay = (base << (failure_streak - 1).min(3)).min(900);
                         log(
                             "TUNNEL",
-                            "limite de création Cloudflare (429/1015) — pas de relance automatique (redemander depuis le tray)",
+                            &format!(
+                                "limite de création Cloudflare (429/1015) — nouvelle tentative automatique dans {} s",
+                                next_delay
+                            ),
                         );
-                        break;
                     }
                     TunnelOutcome::Unpublished => {
+                        if !self.retry_enabled() {
+                            log(
+                                "TUNNEL",
+                                "tunnel Cloudflare non publié (DNS) — pas de relance automatique (redemander depuis le tray)",
+                            );
+                            break;
+                        }
+                        failure_streak = failure_streak.saturating_add(1);
+                        let base = tunnel_retry_base_secs() * 3;
+                        next_delay = (base << (failure_streak - 1).min(5)).min(300);
                         log(
                             "TUNNEL",
-                            "tunnel Cloudflare non publié (DNS) — pas de relance automatique (redemander depuis le tray)",
+                            &format!(
+                                "tunnel Cloudflare non publié (DNS) — nouvelle tentative automatique dans {} s",
+                                next_delay
+                            ),
                         );
-                        break;
                     }
                 }
             }
@@ -2066,6 +2223,7 @@ mod tests {
             Some(fake.to_string_lossy().to_string()),
             url.clone(),
             false,
+            None,
         ));
         mgr.init();
         assert_eq!(mgr.status_snapshot().state, "idle");
@@ -2109,6 +2267,84 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(unsafe { libc::kill(first_pid, 0) } != 0, "ancien cloudflared encore vivant");
+        mgr.stop().await;
+        match old_clip {
+            Some(v) => std::env::set_var("GSHINE_NO_CLIPBOARD", v),
+            None => std::env::remove_var("GSHINE_NO_CLIPBOARD"),
+        }
+        match old_dns {
+            Some(v) => std::env::set_var("GSHINE_TUNNEL_DNS_WAIT_SECS", v),
+            None => std::env::remove_var("GSHINE_TUNNEL_DNS_WAIT_SECS"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn autostart_persistance_fichier() {
+        let root = temp_dir("autostart-file");
+        assert!(!load_autostart(&root));
+        save_autostart(&root, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(autostart_path(&root)).unwrap().trim(),
+            "1"
+        );
+        assert!(load_autostart(&root));
+        save_autostart(&root, false).unwrap();
+        assert!(!load_autostart(&root));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn autostart_demarre_au_init_et_s_arrete() {
+        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let root = temp_dir("autostart");
+        let fake = root.join("cloudflared");
+        fs::write(
+            &fake,
+            "#!/usr/bin/bash\nprintf 'INF |  https://fake-autostart-rs.trycloudflare.com  |\\n'\nexec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let old_clip = std::env::var("GSHINE_NO_CLIPBOARD").ok();
+        let old_dns = std::env::var("GSHINE_TUNNEL_DNS_WAIT_SECS").ok();
+        std::env::set_var("GSHINE_NO_CLIPBOARD", "1");
+        std::env::set_var("GSHINE_TUNNEL_DNS_WAIT_SECS", "0");
+        save_autostart(&root, true).unwrap();
+        let url: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let mgr = Arc::new(TunnelManager::new(
+            8123,
+            false,
+            None,
+            Some(fake.to_string_lossy().to_string()),
+            url.clone(),
+            false,
+            Some(root.clone()),
+        ));
+        mgr.init();
+        assert_eq!(mgr.status_json()["autostart"], true);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        let mut active = false;
+        while tokio::time::Instant::now() < deadline {
+            if url.read().unwrap().as_deref()
+                == Some("https://fake-autostart-rs.trycloudflare.com/")
+            {
+                active = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(active, "le tunnel doit démarrer automatiquement à l'init");
+        assert!(mgr.set_autostart(false, false).is_err());
+        mgr.set_autostart(false, true).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline
+            && mgr.status_snapshot().state != "stopped"
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(mgr.status_snapshot().state, "stopped");
+        assert!(url.read().unwrap().is_none());
+        assert!(!load_autostart(&root));
         mgr.stop().await;
         match old_clip {
             Some(v) => std::env::set_var("GSHINE_NO_CLIPBOARD", v),

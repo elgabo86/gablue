@@ -1122,6 +1122,89 @@ async fn http_handler(
             }
         }
     }
+    if path == "/api/tunnel/autostart" {
+        if !can_control_tunnel {
+            log(
+                "TUNNEL",
+                &format!(
+                    "réglage tunnel au démarrage refusé depuis {} : réservé aux clients locaux/Tailscale",
+                    peer.ip()
+                ),
+            );
+            return json_response(
+                StatusCode::FORBIDDEN,
+                &json!({
+                    "error": "réglage du tunnel réservé aux clients locaux/Tailscale"
+                }),
+                &[],
+            );
+        }
+        if method != Method::POST {
+            return json_response(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &json!({"error": "POST requis"}),
+                &[],
+            );
+        }
+        let enabled = match query
+            .get("enabled")
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default()
+            .as_str()
+        {
+            "1" | "true" | "yes" | "on" | "oui" => true,
+            "0" | "false" | "no" | "off" | "non" => false,
+            _ => {
+                return json_response(
+                    StatusCode::BAD_REQUEST,
+                    &json!({"error": "enabled=1 ou enabled=0 requis"}),
+                    &[],
+                )
+            }
+        };
+        let confirm_raw = query
+            .get("confirm")
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        let confirmed = matches!(confirm_raw.as_str(), "1" | "true" | "yes" | "oui");
+        if !confirmed {
+            log(
+                "TUNNEL",
+                "réglage tunnel au démarrage refusé : confirmation explicite requise",
+            );
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({
+                    "error": "confirmation explicite requise (confirm=1)",
+                    "requires_confirmation": true
+                }),
+                &[],
+            );
+        }
+        let Some(tunnel) = state.tunnel.get() else {
+            return json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({"error": "gestionnaire de tunnel indisponible"}),
+                &[],
+            );
+        };
+        match tunnel.set_autostart(enabled, true) {
+            Ok(()) => {
+                return json_response(
+                    StatusCode::OK,
+                    &json!({"ok": true, "tunnel": state.tunnel_json(can_control_tunnel)}),
+                    &[],
+                );
+            }
+            Err(e) => {
+                log(
+                    "TUNNEL",
+                    &format!("réglage tunnel au démarrage refusé : {}", e),
+                );
+                return json_response(StatusCode::BAD_REQUEST, &json!({"error": e}), &[]);
+            }
+        }
+    }
     if path == "/api/tunnel/provider" {
         if !can_control_tunnel {
             log(

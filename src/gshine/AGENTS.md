@@ -111,10 +111,16 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   tests Rust `cargo test` (H264Splitter, ws_packet, fan-out audio, qualité).
 
 - **Accès extérieur HTTPS/WSS (TK-27, tunnel sur demande)** : sans TURN ni
-  ouverture de port sur la box, **aucune demande n'est faite au démarrage** :
-  `TunnelManager::init()` laisse l'état `idle` (aucun `cloudflared`/SSH) ;
-  Cloudflare ne démarre que sur demande explicite (tray, page locale/
-  Tailscale ou `POST /api/tunnel/provider?provider=cloudflare&confirm=1`
+  ouverture de port sur la box, **aucune demande n'est faite au démarrage par
+  défaut** : `TunnelManager::init()` laisse l'état `idle` (aucun
+  `cloudflared`/SSH), sauf si l'option persistante **Tunnel Cloudflare au
+  démarrage (reconnexion auto)** est active (`<cache>/tunnel-autostart`,
+  case `#tunnelAutostart` de la page, `POST /api/tunnel/autostart?enabled=1|0&confirm=1`
+  local/Tailscale, refusé en 403 depuis le tunnel public) : `init()` demande
+  alors Cloudflare immédiatement. L'option activée lance le tunnel tout de
+  suite s'il ne tourne pas ; la désactiver l'arrête et le retire du
+  démarrage. Cloudflare démarre aussi sur demande explicite (tray, page
+  locale/Tailscale ou `POST /api/tunnel/provider?provider=cloudflare&confirm=1`
   local/Tailscale), via un
   `AutoTunnel` (`tunnel.sh --port … --bin …`, `--https` si TLS) qui lit la sortie de
   `cloudflared` (stdout ET stderr fusionnés : cloudflared logue l'URL sur
@@ -156,12 +162,16 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   recréé automatiquement (ancien cloudflared arrêté/récupéré, URL invalidée,
   nouveau lien loggé/copié). Un échec de **création** (« status 429 » /
   « 1015 », DNS public non publié après l'attente, ou erreur cloudflared)
-  laisse l'état `failed`/`rate_limited` sans URL ni copie et **s'arrête :
-  aucune relance automatique** (jamais de rafale de requêtes Cloudflare) ;
-  l'utilisateur redemande depuis le tray (ou l'API locale) — possible même
-  pendant `starting` (« Relancer la demande Cloudflare »), ce qui tue l'ancien
-  `cloudflared` et en lance un nouveau. Seule la recréation d'un tunnel qui
-  était actif (deux échecs de `probe_tunnel_url`) reste automatique. Cause
+  laisse l'état `failed`/`rate_limited` sans URL ni copie : sans l'option de
+  démarrage automatique il **s'arrête : aucune relance automatique** (jamais
+  de rafale de requêtes Cloudflare), l'utilisateur redemande depuis le tray
+  (ou l'API locale) — possible même pendant `starting` (« Relancer la demande
+  Cloudflare »), ce qui tue l'ancien `cloudflared` et en lance un nouveau.
+  **Avec l'option Tunnel Cloudflare au démarrage active** (`autostart`), les
+  échecs de création sont retentés automatiquement avec backoff croissant
+  (base `GSHINE_TUNNEL_RETRY_SECS`, défaut 5 s ; DNS non publié ×3, 429 ×12
+  plafonné à 900 s) et la perte d'un tunnel actif (processus mort ou deux
+  échecs de `probe_tunnel_url`) le recrée après ~2 s. Cause
   connue du DNS non publié : issue `cloudflare/cloudflared#1835` (en cours,
   contournement recommandé = tunnel nommé ; ou Pinggy/tunnl.gg).
   Ne jamais relancer les tests réels de quick tunnel (`tunnel_auto_headless.py`,
@@ -194,29 +204,38 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   Pinggy/tunnl.gg : basculer annule la demande Cloudflare en cours et tue le
   `cloudflared` en attente. **Pilotage depuis la page web (clients
   locaux/Tailscale, 27/12/2026)** : la section « Options » de
-  `#settingsSubmenu` contient `#tunnelOptions` (masqué si accès public/tunnel
-  ou si `--no-tunnel`) avec statut `#tunnelStatus`, lien `#tunnelUrlLink`
+  `#settingsSubmenu` contient `#tunnelOptions` (masqué si accès public/tunnel ;
+  avec `--no-tunnel` : statut « désactivé », case grisée et bouton masqué)
+  avec case `#tunnelAutostart` « Tunnel Cloudflare au démarrage (reconnexion
+  auto) », statut `#tunnelStatus`, lien `#tunnelUrlLink`
   quand actif et bouton `#tunnelRestartBtn` « Créer un tunnel » /
   « Recréer le tunnel » / « Redemander un tunnel » (désactivé pendant
   `starting` pour ne pas relancer la demande DNS en boucle) qui appelle
   `POST /api/tunnel/restart?confirm=1` (relance le relais courant avec une
   nouvelle URL via `TunnelManager::restart_current(true)`, couvre création
   depuis `idle` et recréation depuis `active`). L'API
-  `POST /api/tunnel/provider` et `POST /api/tunnel/restart` sont autorisées
+  `POST /api/tunnel/provider`, `POST /api/tunnel/restart` et
+  `POST /api/tunnel/autostart?enabled=1|0&confirm=1` sont autorisées
   pour les clients locaux, LAN et Tailscale (`tunnel_control_allowed` :
   boucle locale sans en-têtes de proxy type `cf-connecting-ip`/
   `x-forwarded-for` et sans hôte public trycloudflare/tunnl/pinggy ; IP
   privées/link-local/`100.64.0.0/10`/`fc00::/7`, IPv4 mappée) et **refusées
   en 403 depuis le tunnel public** (Cloudflare/Pinggy/tunnl.gg ou Internet).
   `/api/status.tunnel` expose `provider`, `state`, `url`, `detail`,
-  `fallback_active`, `fallback_suggested`, `needs_confirmation` et
+  `fallback_active`, `fallback_suggested`, `autostart`,
+  `needs_confirmation` et
   `control_allowed` (calculé par requête, vrai pour un accès direct
   local/LAN/Tailscale y compris MagicDNS `.ts.net`, faux via un relais
   public) ; la page n'affiche les options tunnel que si `control_allowed`.
-  Hook `__gshineTunnelState()`. Preuves `tests/test_tunnel.py`
+  Hook `__gshineTunnelState()` (expose aussi `autostart`/`autostartChecked`).
+  Preuves `tests/test_tunnel.py`
   (`test_ui_tunnel_options_et_api_locale_tailscale`,
-  `test_restart_depuis_page_et_refus_relais_public`) et test Rust
-  `commande_tunnel_locale_ou_tailscale`. Le tray
+  `test_restart_depuis_page_et_refus_relais_public`,
+  `test_autostart_demarrage_persistant_et_arret`,
+  `test_autostart_retente_apres_echec`), tests Rust
+  `commande_tunnel_locale_ou_tailscale`,
+  `autostart_persistance_fichier`,
+  `autostart_demarre_au_init_et_s_arrete`. Le tray
   propose aussi « Relancer un nouveau tunnel »
   (`TunnelManager::restart_current(true)`) : arrête le relais courant et en
   démarre un nouveau avec une nouvelle URL (désactivé en `starting`/`--no-tunnel`).

@@ -382,6 +382,7 @@ async fn run() -> i32 {
         args.tunnel_bin.clone(),
         tunnel_url.clone(),
         tunnel::auto_tunnel_disabled(args.no_tunnel),
+        Some(cache_dir.clone()),
     ));
     let state = Arc::new(AppState {
         cache_dir: cache_dir.clone(),
@@ -448,9 +449,10 @@ async fn run() -> i32 {
         });
     }
 
-    // Tunnel public : AUCUNE demande au démarrage. Cloudflare, Pinggy et
-    // tunnl.gg ne démarrent que sur demande explicite de l'utilisateur
-    // (tray ou page) ; --no-tunnel désactive toute demande.
+    // Tunnel public : aucune demande au démarrage par défaut. Cloudflare,
+    // Pinggy et tunnl.gg ne démarrent que sur demande explicite (tray/page)
+    // ou, pour Cloudflare seulement, si l'option persistante « Tunnel
+    // Cloudflare au démarrage » est active ; --no-tunnel coupe tout.
     if tunnel::auto_tunnel_disabled(args.no_tunnel) {
         util::log(
             "TUNNEL",

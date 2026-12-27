@@ -53,6 +53,8 @@
   const pseudoInputEl = document.getElementById("pseudoInput");
   const notifyToggleBtnEl = document.getElementById("notifyToggleBtn");
   const tunnelOptionsEl = document.getElementById("tunnelOptions");
+  const tunnelAutostartEl = document.getElementById("tunnelAutostart");
+  const tunnelAutostartLabelEl = document.getElementById("tunnelAutostartLabel");
   const tunnelStatusEl = document.getElementById("tunnelStatus");
   const tunnelRestartBtnEl = document.getElementById("tunnelRestartBtn");
   const tunnelUrlLinkEl = document.getElementById("tunnelUrlLink");
@@ -2523,6 +2525,7 @@
   let tunnelControlAllowed = false;
   let tunnelSnapshot = null;
   let tunnelRequestBusy = false;
+  let tunnelAutostartBusy = false;
   function tunnelProviderLabel(provider) {
     if (provider === "pinggy") return "Pinggy";
     if (provider === "tunnl") return "tunnl.gg";
@@ -2579,6 +2582,19 @@
       buttonText = "Créer un tunnel";
     }
     if (tunnelRequestBusy && state !== "starting") buttonText = "Demande…";
+    if (tunnelAutostartEl) {
+      tunnelAutostartEl.checked = !!st.autostart;
+      tunnelAutostartEl.disabled = tunnelAutostartBusy || state === "disabled";
+      tunnelAutostartEl.setAttribute("aria-label", "Tunnel Cloudflare au démarrage (reconnexion auto)");
+    }
+    if (tunnelAutostartLabelEl) {
+      tunnelAutostartLabelEl.classList.toggle("disabled", tunnelAutostartBusy || state === "disabled");
+      tunnelAutostartLabelEl.title = tunnelAutostartBusy
+        ? "Enregistrement du réglage…"
+        : state === "disabled"
+          ? "Tunnel public désactivé (--no-tunnel)"
+          : "Demander un tunnel Cloudflare au démarrage du serveur et le recréer automatiquement s'il est perdu";
+    }
     if (tunnelStatusEl) tunnelStatusEl.textContent = statusText;
     if (tunnelRestartBtnEl) {
       tunnelRestartBtnEl.hidden = buttonHidden;
@@ -2639,6 +2655,43 @@
   if (tunnelRestartBtnEl) {
     tunnelRestartBtnEl.addEventListener("click", () => {
       requestTunnelRestart();
+    });
+  }
+  async function setTunnelAutostart(enabled) {
+    if (tunnelAutostartBusy) return;
+    tunnelAutostartBusy = true;
+    updateTunnelUi();
+    try {
+      const resp = await fetch(
+        "/api/tunnel/autostart?enabled=" + (enabled ? "1" : "0") + "&confirm=1",
+        { method: "POST", cache: "no-store" }
+      );
+      let data = {};
+      try { data = await resp.json(); } catch (_) {}
+      if (!resp.ok) {
+        const err = String(data.error || "réglage du tunnel refusé");
+        notifyToast(err, { title: "Tunnel", kind: "error", duration: 6000 });
+      } else {
+        tunnelAutostartBusy = false;
+        if (data.tunnel) updateTunnelUi(data.tunnel);
+        notifyToast(
+          enabled
+            ? "Tunnel Cloudflare activé au démarrage — création et reconnexion automatiques."
+            : "Tunnel Cloudflare désactivé au démarrage.",
+          { title: "Tunnel", kind: "info", duration: 5000 }
+        );
+        refreshOnlineCount();
+      }
+    } catch (_) {
+      notifyToast("Serveur injoignable.", { title: "Tunnel", kind: "error" });
+    } finally {
+      tunnelAutostartBusy = false;
+      updateTunnelUi();
+    }
+  }
+  if (tunnelAutostartEl) {
+    tunnelAutostartEl.addEventListener("change", () => {
+      setTunnelAutostart(!!tunnelAutostartEl.checked);
     });
   }
   updateTunnelUi();
@@ -4534,7 +4587,13 @@
       buttonVisible: tunnelRestartBtnEl ? !tunnelRestartBtnEl.hidden : null,
       linkVisible: tunnelUrlLinkEl ? !tunnelUrlLinkEl.hidden : null,
       linkHref: tunnelUrlLinkEl && !tunnelUrlLinkEl.hidden ? tunnelUrlLinkEl.href : "",
-      busy: tunnelRequestBusy,
+      autostart: !!(tunnelSnapshot && tunnelSnapshot.autostart),
+      autostartChecked: tunnelAutostartEl ? !!tunnelAutostartEl.checked : null,
+      autostartDisabled: tunnelAutostartEl ? !!tunnelAutostartEl.disabled : null,
+      autostartVisible: tunnelAutostartEl && tunnelAutostartLabelEl
+        ? tunnelAutostartLabelEl.offsetParent !== null
+        : null,
+      busy: tunnelRequestBusy || tunnelAutostartBusy,
     };
   };
   window.__lgpWebstreamTunnelState = window.__gshineTunnelState;

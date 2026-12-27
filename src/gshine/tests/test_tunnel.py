@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -462,9 +463,11 @@ class TestTunnel(unittest.TestCase):
         server = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
         for needle in (
             'id="tunnelOptions"',
+            'id="tunnelAutostart"',
             'id="tunnelStatus"',
             'id="tunnelRestartBtn"',
             'id="tunnelUrlLink"',
+            "Tunnel Cloudflare au démarrage",
             "Créer un tunnel",
         ):
             self.assertIn(needle, html, "options tunnel absentes de la page")
@@ -475,6 +478,8 @@ class TestTunnel(unittest.TestCase):
         )
         for needle in (
             "/api/tunnel/restart",
+            "/api/tunnel/autostart",
+            "tunnelAutostart",
             "updateTunnelUi",
             "control_allowed",
             "tunnelRestartBtn",
@@ -486,9 +491,11 @@ class TestTunnel(unittest.TestCase):
         for needle in (
             "/api/tunnel/provider",
             "/api/tunnel/restart",
+            "/api/tunnel/autostart",
             "confirmation explicite requise",
             "request_provider",
             "restart_current",
+            "set_autostart",
             "requires_confirmation",
             'status.insert("tunnel"',
             "control_allowed",
@@ -583,6 +590,195 @@ class TestTunnel(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(state, "active")
+
+    def test_autostart_demarrage_persistant_et_arret(self) -> None:
+        with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:
+            root = Path(tmp)
+            starts = root / "starts.txt"
+            pids = root / "pids.txt"
+            fake = root / "cloudflared"
+            fake.write_text(
+                "#!/usr/bin/bash\n"
+                f"echo start >> \"{starts}\"\n"
+                f"echo $$ >> \"{pids}\"\n"
+                "printf 'INF |  https://fake-autostart.trycloudflare.com  |\\n'\n"
+                "exec sleep 120\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            env = {
+                "GSHINE_NO_CLIPBOARD": "1",
+                "GSHINE_NO_TUNNEL": "",
+                "GSHINE_TUNNEL": "1",
+                "GSHINE_TUNNEL_CHECK_SECS": "3600",
+                "GSHINE_TUNNEL_RETRY_SECS": "1",
+            }
+            srv = GshineServer(args=["--tunnel-bin", str(fake)], extra_env=env)
+            autostart_file = srv.tmp / "cache" / "opencode" / "gshine" / "tunnel-autostart"
+            try:
+                srv.start()
+                time.sleep(0.3)
+                self.assertFalse(starts.exists(), "aucune demande automatique par défaut")
+                st = srv.status()["tunnel"]
+                self.assertEqual(st["state"], "idle")
+                self.assertFalse(st["autostart"])
+
+                # Refus sans confirmation, depuis le tunnel public, ou valeur invalide.
+                code, data = http_json(
+                    srv.base + "/api/tunnel/autostart?enabled=1", method="POST"
+                )
+                self.assertEqual(code, 400)
+                self.assertIn("confirmation explicite", data.get("error", ""))
+                code, _hdrs, _body = srv.request(
+                    "/api/tunnel/autostart?enabled=1&confirm=1",
+                    method="POST",
+                    headers={"Cf-Connecting-Ip": "203.0.113.9"},
+                )
+                self.assertEqual(code, 403)
+                code, data = http_json(
+                    srv.base + "/api/tunnel/autostart?enabled=peut-etre&confirm=1",
+                    method="POST",
+                )
+                self.assertEqual(code, 400)
+                self.assertFalse(starts.exists())
+
+                # Activation : persistée et tunnel lancé immédiatement.
+                code, data = http_json(
+                    srv.base + "/api/tunnel/autostart?enabled=1&confirm=1",
+                    method="POST",
+                )
+                self.assertEqual(code, 200, data)
+                self.assertTrue(data["tunnel"]["autostart"])
+                wait_log(srv, "lien Cloudflare : https://fake-autostart.trycloudflare.com/")
+                self.assertEqual(autostart_file.read_text(encoding="utf-8").strip(), "1")
+                st = srv.status()["tunnel"]
+                self.assertEqual(st["state"], "active")
+                self.assertTrue(st["autostart"])
+
+                # Perte du tunnel : recréation automatique.
+                first_pid = int(pids.read_text(encoding="utf-8").splitlines()[-1])
+                os.kill(first_pid, signal.SIGTERM)
+                end = time.time() + 6
+                while time.time() < end:
+                    lines = starts.read_text(encoding="utf-8").splitlines() if starts.exists() else []
+                    if len(lines) >= 2:
+                        break
+                    time.sleep(0.05)
+                self.assertGreaterEqual(
+                    len(starts.read_text(encoding="utf-8").splitlines()), 2,
+                    "le tunnel perdu doit être recréé automatiquement",
+                )
+                end = time.time() + 4
+                state = ""
+                while time.time() < end:
+                    state = srv.status()["tunnel"]["state"]
+                    if state == "active":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(state, "active")
+
+                # Redémarrage du serveur : le tunnel repart seul.
+                srv.stop()
+                count_before = len(starts.read_text(encoding="utf-8").splitlines())
+                srv.start()
+                end = time.time() + 6
+                while time.time() < end:
+                    lines = starts.read_text(encoding="utf-8").splitlines() if starts.exists() else []
+                    if len(lines) > count_before:
+                        break
+                    time.sleep(0.05)
+                self.assertGreater(
+                    len(starts.read_text(encoding="utf-8").splitlines()), count_before,
+                    "le tunnel doit être demandé au démarrage du serveur",
+                )
+                wait_log(srv, "tunnel Cloudflare au démarrage activé")
+                end = time.time() + 4
+                state = ""
+                while time.time() < end:
+                    state = srv.status()["tunnel"]["state"]
+                    if state == "active":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(state, "active")
+
+                # Désactivation : tunnel arrêté, option persistée à 0.
+                active_pid = int(pids.read_text(encoding="utf-8").splitlines()[-1])
+                code, data = http_json(
+                    srv.base + "/api/tunnel/autostart?enabled=0&confirm=1",
+                    method="POST",
+                )
+                self.assertEqual(code, 200, data)
+                self.assertFalse(data["tunnel"]["autostart"])
+                end = time.time() + 4
+                state = ""
+                while time.time() < end:
+                    state = srv.status()["tunnel"]["state"]
+                    if state == "stopped":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(state, "stopped")
+                self.assertTrue(wait_pid_dead(active_pid), "cloudflared arrêté à la désactivation")
+                self.assertEqual(autostart_file.read_text(encoding="utf-8").strip(), "0")
+
+                # Nouveau démarrage : plus aucune demande automatique.
+                srv.stop()
+                count_off = len(starts.read_text(encoding="utf-8").splitlines())
+                srv.start()
+                time.sleep(0.5)
+                self.assertEqual(
+                    len(starts.read_text(encoding="utf-8").splitlines()), count_off,
+                    "option désactivée : aucun tunnel au démarrage",
+                )
+                st = srv.status()["tunnel"]
+                self.assertEqual(st["state"], "idle")
+                self.assertFalse(st["autostart"])
+            finally:
+                srv.cleanup()
+
+    def test_autostart_retente_apres_echec(self) -> None:
+        with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:
+            root = Path(tmp)
+            starts = root / "starts.txt"
+            fake = root / "cloudflared"
+            fake.write_text(
+                "#!/usr/bin/bash\n"
+                f"echo start >> \"{starts}\"\n"
+                f"n=$(cat \"{root / 'count.txt'}\" 2>/dev/null || echo 0); n=$((n+1)); echo \"$n\" > \"{root / 'count.txt'}\"\n"
+                "if [ \"$n\" -eq 1 ]; then\n"
+                "  echo 'ERR failed to request quick Tunnel: connexion refusée' >&2\n"
+                "  exit 1\n"
+                "fi\n"
+                "printf 'INF |  https://fake-retry.trycloudflare.com  |\\n'\n"
+                "exec sleep 120\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            env = {
+                "GSHINE_NO_CLIPBOARD": "1",
+                "GSHINE_NO_TUNNEL": "",
+                "GSHINE_TUNNEL": "1",
+                "GSHINE_TUNNEL_CHECK_SECS": "3600",
+                "GSHINE_TUNNEL_RETRY_SECS": "1",
+            }
+            with GshineServer(args=["--tunnel-bin", str(fake)], extra_env=env) as srv:
+                time.sleep(0.3)
+                code, data = http_json(
+                    srv.base + "/api/tunnel/autostart?enabled=1&confirm=1",
+                    method="POST",
+                )
+                self.assertEqual(code, 200, data)
+                text = wait_log(srv, "nouvelle tentative automatique dans 1 s", timeout=8.0)
+                self.assertIn("échec du tunnel Cloudflare", text)
+                text = wait_log(
+                    srv, "lien Cloudflare : https://fake-retry.trycloudflare.com/", timeout=8.0
+                )
+                self.assertIn("lien Cloudflare : https://fake-retry.trycloudflare.com/", text)
+                end = time.time() + 3
+                while time.time() < end:
+                    if srv.status()["tunnel"]["state"] == "active":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(srv.status()["tunnel"]["state"], "active")
 
     def test_bascule_pendant_demande_cloudflare_annule_ancienne(self) -> None:
         with tempfile.TemporaryDirectory(dir=str(Path.home() / ".cache/opencode")) as tmp:
