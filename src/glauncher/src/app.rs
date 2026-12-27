@@ -612,10 +612,8 @@ pub enum Message {
         text: String,
         year: Option<u32>,
     },
-    /// Défilement de la description de la page (+1 bas, -1 haut).
-    DescScroll(i32),
-    /// Position réelle et maximum du défilement de la description.
-    DescScrolled { offset: f32, max: f32 },
+    /// Maximum du défilement de la description (0 = le texte tient).
+    DescScrolled { max: f32 },
     /// Ajoute ou retire le jeu des favoris (étoile de la page).
     /// Identifie le jeu chez SteamGridDB (menu d'images) : nom recherché,
     /// puis choix dans la liste des jeux proposés.
@@ -1574,12 +1572,13 @@ pub struct App {
     /// Clés dont la récupération de description a déjà été demandée pendant
     /// cette session (pas de requête en boucle sur un jeu introuvable).
     desc_requested: HashSet<String>,
-    /// Défilement de la description de la page : position suivie, maximum
-    /// (0 = le texte tient), identifiant neuf à chaque page pour repartir en
-    /// haut.
-    desc_scroll: f32,
+    /// Défilement automatique de la description : maximum (0 = le texte
+    /// tient), identifiant neuf à chaque page pour repartir en haut, dernière
+    /// position envoyée et horloge du cycle (secondes).
     desc_scroll_max: f32,
     desc_scroll_id: Id,
+    desc_scroll_sent: f32,
+    desc_auto: f32,
     /// Ordre de la bibliothèque (A→Z par défaut).
     sort: SortBy,
     /// Menu « type de liste » (triangle / Y) : index choisi.
@@ -2009,9 +2008,10 @@ impl App {
             years: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             desc_requested: HashSet::new(),
-            desc_scroll: 0.0,
             desc_scroll_max: 0.0,
             desc_scroll_id: Id::unique(),
+            desc_scroll_sent: 0.0,
+            desc_auto: 0.0,
             sort: saved.sort,
             list_size: saved.list_size.min(2),
             view_menu: None,
@@ -2256,6 +2256,7 @@ impl App {
             || (self.video_veil - self.video_veil_target).abs() > 0.001
             || self.apercu.as_ref().is_some_and(|apercu| apercu.entree > 0.0)
             || self.title_scrolls()
+            || self.desc_scrolls()
             || self.loading()
             || self.scanning()
             // respiration de la vignette sélectionnée : continue, donc à la
@@ -2271,6 +2272,21 @@ impl App {
             // fondu de sortie (aperçu, galerie) : le voile monte tant qu'une
             // fermeture attend son sommet
             || self.sortie.is_some()
+    }
+
+    /// La description de la page déborde-t-elle de sa carte ? Si oui, elle
+    /// défile toute seule (besoin d'images à la cadence de la fenêtre).
+    fn desc_scrolls(&self) -> bool {
+        self.active && self.page.is_some() && self.desc_scroll_max > 0.5
+    }
+
+    /// Remet le défilement de la description à zéro (nouvelle page ou
+    /// description rechargée).
+    fn reset_desc_scroll(&mut self) {
+        self.desc_scroll_max = 0.0;
+        self.desc_scroll_id = Id::unique();
+        self.desc_scroll_sent = 0.0;
+        self.desc_auto = 0.0;
     }
 
     /// Téléchargements en cours (ou tout juste finis) : la roue de chargement
@@ -4356,27 +4372,11 @@ impl App {
                     .as_deref()
                     == Some(key.as_str())
                 {
-                    self.desc_scroll = 0.0;
-                    self.desc_scroll_max = 0.0;
-                    self.desc_scroll_id = Id::unique();
+                    self.reset_desc_scroll();
                 }
                 Task::none()
             }
-            Message::DescScroll(delta) => {
-                if self.desc_scroll_max <= 0.5 {
-                    return Task::none();
-                }
-                let pas = 56.0;
-                operation::scroll_by(
-                    self.desc_scroll_id.clone(),
-                    AbsoluteOffset {
-                        x: 0.0,
-                        y: delta as f32 * pas,
-                    },
-                )
-            }
-            Message::DescScrolled { offset, max } => {
-                self.desc_scroll = offset;
+            Message::DescScrolled { max } => {
                 self.desc_scroll_max = max;
                 Task::none()
             }
@@ -5585,12 +5585,11 @@ impl App {
                     self.reset_page_assets(index);
                     // description : démarre en haut, avec un état de défilement
                     // neuf (l'état du `scrollable` suit son branchement)
-                    self.desc_scroll = 0.0;
-                    self.desc_scroll_max = 0.0;
-                    self.desc_scroll_id = Id::unique();
+                    self.reset_desc_scroll();
                 }
                 PageStep::Close => {
                     self.page = None;
+                    self.reset_desc_scroll();
                     self.art_menu = None;
                     self.page_hero = 0.0;
                     self.page_logo = 0.0;
@@ -5727,6 +5726,23 @@ impl App {
         {
             tasks.push(self.apply_swap(swap));
             self.swap_fade_target = 0.0;
+        }
+
+        // Description trop longue pour sa carte : défilement automatique
+        // (pause en haut, descente lente, pause en bas, retour en haut).
+        if self.desc_scrolls() {
+            self.desc_auto += dt;
+            let cible = desc_auto_offset(self.desc_auto, self.desc_scroll_max);
+            if (cible - self.desc_scroll_sent).abs() > 0.001 {
+                self.desc_scroll_sent = cible;
+                tasks.push(operation::scroll_to(
+                    self.desc_scroll_id.clone(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: cible,
+                    },
+                ));
+            }
         }
 
         // iced borne le défilement au maximum du contenu : viser au-delà ne
@@ -7374,8 +7390,6 @@ impl App {
                 }
                 keyboard::Key::Named(Named::ArrowRight) => Task::done(Message::PageNav(1)),
                 keyboard::Key::Named(Named::ArrowLeft) => Task::done(Message::PageNav(-1)),
-                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::DescScroll(1)),
-                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::DescScroll(-1)),
                 keyboard::Key::Character(ch) => match ch.as_ref() {
                     "j" => Task::done(Message::PageChoose(0)),
                     "f" => Task::done(Message::PageChoose(1)),
@@ -7713,8 +7727,6 @@ impl App {
                         PadButton::Back => Task::done(Message::ClosePage),
                         PadButton::Left => Task::done(Message::PageNav(-1)),
                         PadButton::Right => Task::done(Message::PageNav(1)),
-                        PadButton::Up => Task::done(Message::DescScroll(-1)),
-                        PadButton::Down => Task::done(Message::DescScroll(1)),
                         _ => Task::none(),
                     };
                 }
@@ -8595,27 +8607,12 @@ impl App {
                 let dispo_h = (self.viewport.1 - band_h * reveal - 20.0 * ech - 40.0)
                     .max(140.0);
                 let desc_w = (width * 0.32).clamp(300.0, 640.0);
-                let defile = self.desc_scroll_max > 0.5;
-                let en_bas = self.desc_scroll >= self.desc_scroll_max - 0.5;
-                let mut entete = row![
+                let entete = row![
                     container(text("DESCRIPTION").size(11.0 * ech).color(ACCENT))
                         .width(Fill)
                 ]
                 .width(Fill)
                 .align_y(Alignment::Center);
-                if defile {
-                    let consigne = if en_bas {
-                        "↑ remonter"
-                    } else {
-                        "↑ ↓ défiler"
-                    };
-                    entete = entete.push(
-                        text(consigne)
-                            .size(11.0 * ech)
-                            .color(MUTED)
-                            .wrapping(Wrapping::None),
-                    );
-                }
                 let corps = scrollable(
                     container(
                         text(desc)
@@ -8635,7 +8632,6 @@ impl App {
                 .width(Fill)
                 .style(desc_scroll_style)
                 .on_scroll(|viewport| Message::DescScrolled {
-                    offset: viewport.absolute_offset().y,
                     max: (viewport.content_bounds().height - viewport.bounds().height)
                         .max(0.0),
                 });
@@ -12691,6 +12687,34 @@ fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style 
     }
 }
 
+/// Pauses (s) en haut et en bas, vitesse (px/s) du défilement automatique de
+/// la description.
+const DESC_PAUSE_HAUT: f32 = 2.0;
+const DESC_PAUSE_BAS: f32 = 2.5;
+const DESC_VITESSE: f32 = 28.0;
+
+/// Position de défilement de la description à `elapsed` secondes : pause en
+/// haut, descente à vitesse constante jusqu'au bas, pause, puis retour en haut
+/// pour le tour suivant.
+fn desc_auto_offset(elapsed: f32, max: f32) -> f32 {
+    if max <= 0.5 {
+        return 0.0;
+    }
+    let descente = max / DESC_VITESSE;
+    let cycle = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS;
+    if cycle <= 0.0 {
+        return 0.0;
+    }
+    let t = elapsed.rem_euclid(cycle);
+    if t <= DESC_PAUSE_HAUT {
+        0.0
+    } else if t < DESC_PAUSE_HAUT + descente {
+        ((t - DESC_PAUSE_HAUT) * DESC_VITESSE).min(max)
+    } else {
+        max
+    }
+}
+
 /// Carte de la description sur la page d'un jeu : surface sombre légèrement
 /// bleutée, filet d'accent discret, coins ronds comme les autres panneaux.
 fn desc_card_style() -> container::Style {
@@ -13201,5 +13225,30 @@ mod tests {
             galerie_fenetre(&plan_vide, 1, 3.0 * pas, pas),
             fenetre(1, 2, 3)
         );
+    }
+}
+
+#[cfg(test)]
+mod desc_auto_tests {
+    use super::*;
+
+    #[test]
+    fn defilement_automatique_de_la_description() {
+        let max = 280.0;
+        // pendant la pause en haut : pas de mouvement
+        assert_eq!(desc_auto_offset(0.0, max), 0.0);
+        assert_eq!(desc_auto_offset(DESC_PAUSE_HAUT - 0.01, max), 0.0);
+        // descente linéaire, bornée à max
+        let milieu = desc_auto_offset(DESC_PAUSE_HAUT + 1.0, max);
+        assert!((milieu - DESC_VITESSE).abs() < 0.01, "{milieu}");
+        let descente = max / DESC_VITESSE;
+        assert_eq!(desc_auto_offset(DESC_PAUSE_HAUT + descente + 0.5, max), max);
+        // boucle : un cycle plus tard, même position
+        let cycle = DESC_PAUSE_HAUT + descente + DESC_PAUSE_BAS;
+        let a = desc_auto_offset(DESC_PAUSE_HAUT + 2.0, max);
+        let b = desc_auto_offset(DESC_PAUSE_HAUT + 2.0 + cycle, max);
+        assert!((a - b).abs() < 0.01);
+        // texte qui tient : aucune position
+        assert_eq!(desc_auto_offset(10.0, 0.0), 0.0);
     }
 }

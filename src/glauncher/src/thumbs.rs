@@ -226,6 +226,17 @@ pub fn build(dir: &Path, job: &Job) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
+/// Miniature en cache seulement si elle est au moins aussi récente que sa
+/// cover source : sinon le démarrage affichait l'ancienne image et le worker
+/// ne la refaisait jamais (le cache existait déjà).
+pub fn cached_fresh(dir: &Path, slug: &str, source: &Path) -> Option<PathBuf> {
+    let source_mtime = std::fs::metadata(source)
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    let thumb = cached(dir, slug)?;
+    is_fresh(&thumb, source_mtime).then_some(thumb)
+}
+
 fn is_fresh(thumb: &Path, source_mtime: SystemTime) -> bool {
     std::fs::metadata(thumb)
         .and_then(|meta| meta.modified())

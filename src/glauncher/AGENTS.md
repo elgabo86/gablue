@@ -1283,9 +1283,10 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   Steam FR puis Wikipédia FR, rangée dans `assets/descriptions.txt` (partagé
   par Syncthing, même clé que `years.txt` ; les entrées promotionnelles sont
   ignorées à la lecture). Carte à droite : `DESCRIPTION`, hauteur adaptée au
-  texte plafonnée à la place libre sous la bande, défilement molette /
-  flèches / croix haut-bas avec barre fine et consigne dans l'en-tête
-  (`DescScroll`, `DescScrolled`). Une description existante se refait par
+  texte plafonnée à la place libre sous la bande ; si le texte déborde, il
+  **défile tout seul** (pause en haut, descente lente, pause en bas, retour en
+  haut — `desc_auto_offset`, `DescScrolled { max }`), avec une barre fine et
+  aucun bouton/consigne manuel. Une description existante se refait par
   **Options ▸ Rafraîchir la description**. Quand une description est affichée,
   la cover est plafonnée à 360 px et les pastilles sont un peu plus compactes
   pour que la carte tienne en 720p. **`glauncher --descriptions`** amorce tout
@@ -1301,7 +1302,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `--descriptions-steam` ne fait que la passe Steam (sans Wikipédia) pour
   amorcer sans se faire limiter ; Steam accepte aussi les éditions du même
   titre (`suffixe_edition` : GOTY, Deluxe, Remastered…), jamais un titre
-  différent qui commence pareil.
+  différent qui commence pareil. `storesearch` est interrogé en **anglais**
+  d'abord (les titres SteamGridDB sont anglais ; en français Steam renvoie le
+  titre localisé, ex. « LEGO® Batman™ : L'Héritage du Chevalier Noir ») puis en
+  français en repli ; `appdetails` reste en français. Un titre ajouté à
+  `identities.txt` après la fabrication d'une liste de dummies n'est pas
+  traité par une passe sur cette liste : refaire la liste avec toutes les
+  clés courantes.
 - **Jeu en cours publié pour l'overlay manette** : tant qu'un jeu tourne,
   `<cache>/running.txt` porte `slug=`, `nom=` (nom affiché du paquet), `pids=`,
   puis `logo=` et `icone=` — chemins absolus, **seulement s'ils existent**

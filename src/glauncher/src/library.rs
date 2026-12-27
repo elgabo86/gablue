@@ -149,7 +149,10 @@ pub fn from_rows(
             cover: art_for_game(&covers_dir, identity, &slug),
             hero: art_for_game(&heroes_dir, identity, &slug),
             logo: art_for_game(&logos_dir, identity, &slug),
-            thumb: art_for(&thumbs_dir, &slug),
+            thumb: covers::cached_for(&covers_dir, identity, &slug)
+                .and_then(|cover| crate::thumbs::cached_fresh(&thumbs_dir, &slug, &cover))
+                .and_then(|path| std::fs::read(path).ok())
+                .map(image::Handle::from_bytes),
         });
 
         games.push(Game {

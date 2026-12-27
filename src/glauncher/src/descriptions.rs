@@ -632,38 +632,56 @@ fn suffixe_edition(reste: &str) -> bool {
     )
 }
 
-fn steam_lookup(terme: &str) -> Option<(String, String, Option<u32>)> {
-    let norm = normalise(terme);
-    if norm.is_empty() {
-        return None;
-    }
+fn steam_search(terme: &str, langue: &str) -> Vec<Value> {
     // cc explicite obligatoire : sans pays, storesearch rend 0 résultat selon
     // la géolocalisation (constaté 26/12/2026 depuis la Suisse)
     let url = format!(
-        "https://store.steampowered.com/api/storesearch/?term={}&l=french&cc=CH",
+        "https://store.steampowered.com/api/storesearch/?term={}&l={langue}&cc=CH",
         urlencode(terme)
     );
-    let found = get_json(&url)?;
-    let items = found.get("items").and_then(Value::as_array)?;
-    // exact d'abord, puis une édition/version du même titre (GOTY, Deluxe…)
+    get_json(&url)
+        .and_then(|found| found.get("items").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+}
+
+/// Candidats Steam appariés au titre normalisé : exact d'abord, puis une
+/// édition/version du même titre (GOTY, Deluxe…).
+fn steam_candidats(norm: &str, items: &[Value]) -> Vec<(u64, String)> {
     let mut exacts = Vec::new();
     let mut editions = Vec::new();
     for item in items {
         let nom = item.get("name").and_then(Value::as_str).unwrap_or("");
         let n = normalise(nom);
-        if n == norm {
-            exacts.push(item);
-        } else if let Some(reste) = n.strip_prefix(&norm)
-            && suffixe_edition(reste)
-        {
-            editions.push(item);
-        }
-    }
-    for item in exacts.into_iter().chain(editions) {
-        let nom = item.get("name").and_then(Value::as_str).unwrap_or("");
         let Some(appid) = item.get("id").and_then(Value::as_u64) else {
             continue;
         };
+        if n == norm {
+            exacts.push((appid, nom.to_string()));
+        } else if let Some(reste) = n.strip_prefix(norm)
+            && suffixe_edition(reste)
+        {
+            editions.push((appid, nom.to_string()));
+        }
+    }
+    exacts.extend(editions);
+    exacts
+}
+
+fn steam_lookup(terme: &str) -> Option<(String, String, Option<u32>)> {
+    let norm = normalise(terme);
+    if norm.is_empty() {
+        return None;
+    }
+    // Recherche en anglais d'abord : les titres SteamGridDB sont anglais, et
+    // storesearch en français renvoie le nom localisé (« LEGO® Batman™ :
+    // L'Héritage du Chevalier Noir ») qui ne correspond plus au titre cherché.
+    // Repli sur la recherche française si rien ne correspond.
+    let mut candidats = steam_candidats(&norm, &steam_search(terme, "english"));
+    if candidats.is_empty() {
+        candidats = steam_candidats(&norm, &steam_search(terme, "french"));
+    }
+    for (appid, nom) in candidats {
+        let nom = nom.as_str();
         let Some(detail) = steam_appdetails(appid, "french") else {
             continue;
         };
