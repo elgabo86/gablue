@@ -24,7 +24,7 @@
 //! différents (ou deux amis par Syncthing) tombent donc sur les mêmes fichiers
 //! et ne téléchargent qu'une fois.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -40,6 +40,9 @@ const AGENT: &str = "glauncher/0.1 (Gablue)";
 const PAGE_LIMIT: usize = 48;
 /// Délai entre deux requêtes (le service est gratuit, on reste poli).
 const THROTTLE: Duration = Duration::from_millis(250);
+/// Téléchargements de front pour `--update` : trois sessions séparées, chacune
+/// dormant [`THROTTLE`] après chaque visuel pour rester courtois envers SGDB.
+const UPDATE_WORKERS: usize = 3;
 /// Un « pas trouvé » n'est réessayé qu'après ce délai.
 const MISS_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Extensions acceptées pour un visuel.
@@ -1490,11 +1493,41 @@ where
     totals
 }
 
+/// Un visuel à télécharger pendant `--update` (déjà résolu, dédupliqué).
+struct UpdateJob {
+    kind: ArtKind,
+    game_id: u64,
+    game_name: String,
+    cle: String,
+    slug: String,
+}
+
+/// Résultat d'un worker `--update`, rendu au fil principal pour le rapport.
+enum UpdateEvent {
+    Downloaded {
+        kind: ArtKind,
+        name: String,
+        path: PathBuf,
+    },
+    Missing {
+        kind: ArtKind,
+        name: String,
+    },
+    Failed {
+        kind: ArtKind,
+        name: String,
+        error: String,
+    },
+}
+
 /// Télécharge ce qui manque pour TOUS les jeux listés (mode `--update`).
 ///
 /// Même politique que l'interface : un visuel présent n'est jamais redemandé,
 /// un « introuvable » récent n'est pas réessayé, et l'icône du paquet est
-/// tentée avant celle de SteamGridDB. `report` reçoit une ligne par étape.
+/// tentée avant celle de SteamGridDB. Les visuels sont téléchargés par
+/// [`UPDATE_WORKERS`] sessions parallèles, chacune avec sa propre session
+/// visiteur ; les années et les identifications restent résolues dans le fil
+/// principal. `report` reçoit une ligne par étape.
 pub fn update_all<F>(
     assets: &Path,
     marks_root: &Path,
@@ -1506,12 +1539,14 @@ pub fn update_all<F>(
 where
     F: FnMut(String),
 {
-    let mut client = Client::new(api_key);
+    let mut client = Client::new(api_key.clone());
     let mut totals = UpdateReport::default();
     // années déjà connues (fichier partagé) : une seule requête par jeu
     let years_file = years_path(assets);
     let mut years = load_years(&years_file);
     let mut identities = load_identities(&identities_path(assets));
+    let mut jobs = VecDeque::new();
+    let mut vus: HashSet<(ArtKind, String)> = HashSet::new();
 
     for (slug, name, pack) in games {
         // Identification et clé : l'identification locale ne coûte rien, un jeu
@@ -1586,30 +1621,91 @@ where
                 totals.skipped += 1;
                 continue;
             }
-            match client.top(identity.id, kind) {
-                Ok(Some((url, bytes, ext))) => {
-                    let path = save(kind, &dir, &marks, &cle, slug, ext, &bytes, None);
-                    let _ = url;
-                    totals.downloaded += 1;
-                    report(format!(
-                        "{} « {} » → {}",
-                        kind.label(),
-                        identity.name,
-                        path.display()
-                    ));
-                }
-                Ok(None) => {
-                    mark_missing(&dir, &marks, &cle, slug);
-                    totals.missing += 1;
-                    report(format!("{} « {} » introuvable", kind.label(), identity.name));
-                }
-                Err(error) => {
-                    totals.failed += 1;
-                    report(format!("{} « {} » : {error}", kind.label(), identity.name));
+            // deux paquets du même jeu partagent la clé : un seul fichier fait
+            // foi, un seul worker doit l'écrire
+            if !vus.insert((kind, cle.clone())) {
+                continue;
+            }
+            jobs.push_back(UpdateJob {
+                kind,
+                game_id: identity.id,
+                game_name: identity.name.clone(),
+                cle: cle.clone(),
+                slug: slug.clone(),
+            });
+        }
+    }
+
+    let count = jobs.len();
+    if count > 0 {
+        let queue = Mutex::new(jobs);
+        let (tx, rx) = std::sync::mpsc::channel::<UpdateEvent>();
+        let workers = UPDATE_WORKERS.min(count).max(1);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let queue = &queue;
+                let api_key = api_key.clone();
+                scope.spawn(move || {
+                    let mut client = Client::new(api_key);
+                    loop {
+                        let job = match queue.lock() {
+                            Ok(mut queue) => queue.pop_front(),
+                            Err(_) => None,
+                        };
+                        let Some(job) = job else {
+                            break;
+                        };
+                        let dir = assets.join(job.kind.dir());
+                        let marks = marks_root.join(job.kind.dir());
+                        let event = match client.top(job.game_id, job.kind) {
+                            Ok(Some((_url, bytes, ext))) => {
+                                let path =
+                                    save(job.kind, &dir, &marks, &job.cle, &job.slug, ext, &bytes, None);
+                                UpdateEvent::Downloaded {
+                                    kind: job.kind,
+                                    name: job.game_name,
+                                    path,
+                                }
+                            }
+                            Ok(None) => {
+                                mark_missing(&dir, &marks, &job.cle, &job.slug);
+                                UpdateEvent::Missing {
+                                    kind: job.kind,
+                                    name: job.game_name,
+                                }
+                            }
+                            Err(error) => UpdateEvent::Failed {
+                                kind: job.kind,
+                                name: job.game_name,
+                                error,
+                            },
+                        };
+                        std::thread::sleep(THROTTLE);
+                        if tx.send(event).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for event in rx {
+                match event {
+                    UpdateEvent::Downloaded { kind, name, path } => {
+                        totals.downloaded += 1;
+                        report(format!("{} « {} » → {}", kind.label(), name, path.display()));
+                    }
+                    UpdateEvent::Missing { kind, name } => {
+                        totals.missing += 1;
+                        report(format!("{} « {} » introuvable", kind.label(), name));
+                    }
+                    UpdateEvent::Failed { kind, name, error } => {
+                        totals.failed += 1;
+                        report(format!("{} « {} » : {error}", kind.label(), name));
+                    }
                 }
             }
-            std::thread::sleep(THROTTLE);
-        }
+        });
     }
     totals
 }
@@ -2173,6 +2269,7 @@ struct Candidate {
     url: String,
     thumb: String,
     ext: &'static str,
+    portrait: bool,
 }
 
 impl Client {
@@ -2232,7 +2329,7 @@ impl Client {
     /// Premier visuel du « top » pour ce type, téléchargé. `id` = jeu
     /// SteamGridDB : aucune recherche par nom n'est refaite.
     fn top(&mut self, id: u64, kind: ArtKind) -> Result<Option<Best>, String> {
-        let Some(best) = self.assets(id, kind)?.into_iter().next() else {
+        let Some(best) = self.first(id, kind)? else {
             return Ok(None);
         };
         let bytes = http_get(&best.url, &[])?;
@@ -2240,6 +2337,25 @@ impl Client {
             return Err(format!("{} vide ({})", kind.label(), best.url));
         }
         Ok(Some((best.url, bytes, best.ext)))
+    }
+
+    /// Premier candidat seulement : `assets()` lit toutes les pages pour le
+    /// menu, mais `top()` n'a besoin que du premier et s'arrête dès qu'il
+    /// l'a. Pour une grille, il faut un **portrait** : un jeu sans grille dont
+    /// l'API classe un visuel large en « grid » (ex. 920×430) n'est pas une
+    /// cover — on préfère « introuvable » au visuel mal cadré en vignette.
+    fn first(&mut self, id: u64, kind: ArtKind) -> Result<Option<Candidate>, String> {
+        match self.key.clone() {
+            Some(key) => {
+                let mut list = self.candidates_official(&key, id, kind)?;
+                if kind == ArtKind::Grid {
+                    Ok(list.into_iter().find(|candidat| candidat.portrait))
+                } else {
+                    Ok(list.drain(..).next())
+                }
+            }
+            None => self.first_public(id, kind),
+        }
     }
 
     /// Toutes les images d'un type, dans l'ordre « top » de SteamGridDB.
@@ -2268,18 +2384,56 @@ impl Client {
         }
     }
 
-    fn candidates_public_once(
+    /// Une page de l'API publique, dans l'ordre du site (`score_desc`).
+    ///
+    /// Session visiteur périmée (Cloudflare) : la réponse est vide ou d'une
+    /// autre forme, `assets` n'est pas un tableau. C'est une ERREUR, pas un
+    /// « ce jeu n'a aucune image » — sinon on posait un `.miss` de 30 jours
+    /// sur des jeux qui ont bien une cover (constaté 18/11). Un tableau vide,
+    /// lui, veut bien dire « aucune image de ce type ».
+    fn public_page(
         &mut self,
         game_id: u64,
         kind: ArtKind,
-    ) -> Result<Vec<Candidate>, String> {
+        page: u64,
+    ) -> Result<(Vec<Value>, Option<u64>, Option<u64>), String> {
         let cookie = self.visitor_cookie()?.to_string();
         let headers = [
             ("Cookie", cookie.as_str()),
             ("X-Requested-With", "XMLHttpRequest"),
             ("Referer", BASE),
+            ("Content-Type", "application/json"),
         ];
+        let payload = json!({
+            "game_id": [game_id],
+            "asset_type": kind.api(),
+            "limit": PAGE_LIMIT,
+            "page": page,
+            "order": "score_desc",
+        })
+        .to_string();
+        let body = http_post(
+            &format!("{BASE}/api/public/search/assets"),
+            &headers,
+            &payload,
+        )?;
+        let json = parse_json(&body)?;
+        let data = &json["data"];
+        let Some(batch) = data["assets"].as_array() else {
+            return Err("réponse vide (session périmée ?)".to_string());
+        };
+        Ok((
+            batch.clone(),
+            data["total"].as_u64(),
+            data["limit"].as_u64(),
+        ))
+    }
 
+    fn candidates_public_once(
+        &mut self,
+        game_id: u64,
+        kind: ArtKind,
+    ) -> Result<Vec<Candidate>, String> {
         // Toutes les pages : le site en affiche 48 par page et pagine sur
         // l'ensemble (428 grilles pour Doom) ; s'arrêter à la première page
         // faisait passer des centaines d'images pour inexistantes. L'ordre
@@ -2289,49 +2443,21 @@ impl Client {
         let mut tous: Vec<Value> = Vec::new();
         let mut page = 0u64;
         loop {
-            let payload = json!({
-                "game_id": [game_id],
-                "asset_type": kind.api(),
-                "limit": PAGE_LIMIT,
-                "page": page,
-                "order": "score_desc",
-            })
-            .to_string();
-            let mut post_headers = headers.to_vec();
-            post_headers.push(("Content-Type", "application/json"));
-            let body = http_post(
-                &format!("{BASE}/api/public/search/assets"),
-                &post_headers,
-                &payload,
-            )?;
-            let json = parse_json(&body)?;
-            let data = &json["data"];
-            let assets = &data["assets"];
-
-            // Session visiteur périmée (Cloudflare) : la réponse est vide ou
-            // d'une autre forme, `assets` n'est pas un tableau. C'est une
-            // ERREUR, pas un « ce jeu n'a aucune image » — sinon on posait un
-            // `.miss` de 30 jours sur des jeux qui ont bien une cover
-            // (constaté 18/11). Un tableau vide, lui, veut bien dire « aucune
-            // image de ce type ».
-            let Some(batch) = assets.as_array() else {
-                return Err("réponse vide (session périmée ?)".to_string());
-            };
+            let (batch, total, limit) = self.public_page(game_id, kind, page)?;
             if batch.is_empty() {
                 break;
             }
             let recus = batch.len();
-            tous.extend(batch.iter().cloned());
+            tous.extend(batch);
             page += 1;
-            let total = data["total"].as_u64().unwrap_or(0);
-            if total > 0 {
+            if let Some(total) = total.filter(|total| *total > 0) {
                 if tous.len() as u64 >= total {
                     break;
                 }
             } else {
                 // pas de total : on s'arrête sur une page incomplète (bornée
                 // par la limite réellement annoncée par le serveur)
-                let limite = data["limit"].as_u64().unwrap_or(PAGE_LIMIT as u64) as usize;
+                let limite = limit.unwrap_or(PAGE_LIMIT as u64) as usize;
                 if recus < limite.max(1) {
                     break;
                 }
@@ -2339,6 +2465,59 @@ impl Client {
         }
 
         Ok(candidates(&Value::Array(tous), kind))
+    }
+
+    /// Comme `candidates_public`, en s'arrêtant au premier candidat trouvé :
+    /// même choix que `assets().first()`, sans lire les pages inutiles.
+    fn first_public(&mut self, id: u64, kind: ArtKind) -> Result<Option<Candidate>, String> {
+        match self.first_public_once(id, kind) {
+            Ok(found) => Ok(found),
+            Err(first) => {
+                eprintln!("glauncher : SGDB jeu {id} : {first} — nouvelle session, nouvel essai");
+                self.cookie = None;
+                std::thread::sleep(Duration::from_millis(600));
+                self.first_public_once(id, kind)
+            }
+        }
+    }
+
+    fn first_public_once(
+        &mut self,
+        game_id: u64,
+        kind: ArtKind,
+    ) -> Result<Option<Candidate>, String> {
+        let mut page = 0u64;
+        let mut vus = 0usize;
+        loop {
+            let (batch, total, limit) = self.public_page(game_id, kind, page)?;
+            if batch.is_empty() {
+                break;
+            }
+            let recus = batch.len();
+            let (tous, portraits) = split_candidates(&Value::Array(batch));
+            if kind == ArtKind::Grid {
+                // grille = portrait uniquement ; sans portrait, ce n'est pas
+                // une cover (l'API classe parfois un large/carré en « grid »)
+                if let Some(candidat) = portraits.into_iter().next() {
+                    return Ok(Some(candidat));
+                }
+            } else if let Some(candidat) = tous.into_iter().next() {
+                return Ok(Some(candidat));
+            }
+            vus += recus;
+            page += 1;
+            if let Some(total) = total.filter(|total| *total > 0) {
+                if vus as u64 >= total {
+                    break;
+                }
+            } else {
+                let limite = limit.unwrap_or(PAGE_LIMIT as u64) as usize;
+                if recus < limite.max(1) {
+                    break;
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn visitor_cookie(&mut self) -> Result<&str, String> {
@@ -2486,7 +2665,7 @@ fn year_from_unix(seconds: u64) -> Option<u32> {
 /// Steam). Vérifié 18/11 sur l'API publique — d'où l'impression de « pas que
 /// des grilles » dans le menu. Si le tri ne laisse rien, on rend tout : mieux
 /// vaut une image mal cadrée qu'un menu vide.
-fn candidates(assets: &Value, kind: ArtKind) -> Vec<Candidate> {
+fn split_candidates(assets: &Value) -> (Vec<Candidate>, Vec<Candidate>) {
     let mut out = Vec::new();
     let mut portraits = Vec::new();
 
@@ -2519,13 +2698,18 @@ fn candidates(assets: &Value, kind: ArtKind) -> Vec<Candidate> {
             url: url.to_string(),
             thumb,
             ext,
+            portrait,
         };
         if portrait {
             portraits.push(candidate.clone());
         }
         out.push(candidate);
     }
+    (out, portraits)
+}
 
+fn candidates(assets: &Value, kind: ArtKind) -> Vec<Candidate> {
+    let (out, portraits) = split_candidates(assets);
     if kind == ArtKind::Grid && !portraits.is_empty() {
         return portraits;
     }

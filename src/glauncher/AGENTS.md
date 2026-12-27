@@ -1174,7 +1174,12 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   courante ne demande que **cover et icône** (`DEUX_TYPES`) : héros et logo ne
   servent qu'à la page, et les demander partout saturait le worker throttlé.
   La **page** d'un jeu demande les quatre types en **urgent** et ignore la file
-  de fond. Les demandes **abandonnées** par un remplacement de la voie de fond
+  de fond. **`top()` ne lit que jusqu'au premier candidat** (`Client::first`,
+  sans parcourir les pages suivantes), le menu gardant toutes les pages
+  (`assets`, `Choices`). Pour un **grid**, `first()` exige un **portrait** :
+  l'API classe parfois un large (920×430) en « grid » (jeu 5508876) — sans
+  portrait c'est « introuvable », jamais un héros en guise de cover. Les demandes
+  **abandonnées** par un remplacement de la voie de fond
   sont libérées (`art_requested`) : sans ça, un jeu traversé trop vite restait
   marqué « demandé » pour la session et ne recevait **plus jamais** ses images
   en revenant dessus (constaté 18/11, « les images de Cat Quest ne se
@@ -1306,6 +1311,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   passe) — les dimensions se lisent dans l'en-tête (`ImageReader::into_dimensions`),
   pas en décodant l'image. `--shrink` applique la même règle au cache existant
   et supprime la vignette des grilles converties (elle est refaite).
+- **`--update` télécharge en parallèle (27/12/2026)** : `covers::update_all`
+  résout d'abord identifications et années dans le fil principal, puis lance
+  **`UPDATE_WORKERS` = 3** workers (chacun sa session visiteur SGDB, `THROTTLE`
+  de 250 ms après chaque visuel), dédupliqués par `(type, clé)` pour qu'un jeu
+  partagé par deux paquets ne soit écrit qu'une fois ; les événements
+  (téléchargé / introuvable / échec) reviennent au fil principal qui tient le
+  rapport et les compteurs. Les écritures restent atomiques (`save`).
 - **`--art <paquet>` : les visuels d'un SEUL paquet, pour gwine/lgplaunch.**
   Lancé en fond par les deux lanceurs quand un `.wgp`/`.lgp` n'est pas passé par
   le launcher, il écrit dans le cache le logo et l'icône **manquants**
