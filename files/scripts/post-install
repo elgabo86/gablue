@@ -427,7 +427,6 @@ rm -f /usr/share/applications/htop.desktop
 rm -f /usr/share/applications/nvtop.desktop
 rm -f /usr/share/applications/firewall-config.desktop
 rm -f /usr/share/applications/org.kde.kjournaldbrowser.desktop
-sed -i '/^\[Desktop Entry\]/a NoDisplay=true' /usr/share/applications/org.kde.foreground-booster.desktop
 
 # Supprimer Waydroid uniquement sur la variante main
 if [ "$VARIANT" == "main" ]; then
@@ -440,9 +439,6 @@ fi
 
 # Supprimer os-prober pour accélérer les redémarrages après mise à jour
 rm -f /etc/grub.d/30_os-prober
-
-# Désactiver la vérification Flatpak à chaque démarrage
-sed -i -E 's|(; /usr/bin/flatpak --system repair)$||' /usr/lib/systemd/system/flatpak-system-update.service
 
 # =============================================================================
 # CONFIGURATIONS SUPPLÉMENTAIRES (MODE DX)

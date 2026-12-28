@@ -94,7 +94,7 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 
 - **`xwaylandvideobridge` conservé** (Bazzite le retire, `1c4f5f19` ; pas Gablue) : c'est l'autostart de session qui permet aux apps X11 (Discord en XWayland, Electron ancien) de partager l'écran sous Wayland. 233 Ko, sans rapport avec Plasma — le retirer casse leur partage d'écran
 
-- **Entrée `org.kde.foreground-booster.desktop`** : le paquet livre déjà `NoDisplay` (deux fois, un `true` et un `True` — bug upstream sans effet sur les menus), l'entrée n'apparaît donc pas ; **ne pas passer `desktop-file-edit --set-key=NoDisplay`** dessus : il remplace celui qu'il trouve et laisse l'autre, ce qui produit un fichier invalide (`multiple keys named "NoDisplay"`, constaté 27/11/2026). Bazzite ajoute `Hidden` (`c2061341`, `3fea6b01`) pour les lanceurs qui ignorent `NoDisplay` ; non repris ici faute de bénéfice visible
+- **Entrée `org.kde.foreground-booster.desktop`** : le paquet `plasma-foreground-booster-dmemcg` 0.2 livre déjà `NoDisplay=True`, l'entrée n'apparaît donc pas ; aucun override n'est posé (l'ancien sed ajoutait un second `NoDisplay=true`, clé dupliquée invalide). Bazzite ajoute `Hidden` (`c2061341`, `3fea6b01`) pour les lanceurs qui ignorent `NoDisplay` ; non repris ici faute de bénéfice visible
 
 ### pypi — Packages Python sans équivalent RPM
 
