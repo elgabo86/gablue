@@ -138,6 +138,25 @@ pub fn gamescope_refresh_for_fps(fps: u32) -> u32 {
     fps * multiplier
 }
 
+/// `$XDG_CONFIG_HOME/MangoHud/MangoHud.conf` (ou `$HOME/.config/...`) s'il
+/// existe : MangoHud 0.8.4 ne revient pas sur `$HOME/.config` dès que
+/// `XDG_CONFIG_HOME` est posé, et un script de jeu peut le rediriger lui-même.
+fn mangohud_configfile_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let base = xdg_config_home
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            home.filter(|v| !v.trim().is_empty())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    let path = base.join("MangoHud").join("MangoHud.conf");
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 pub fn build_gamescope_command(
     width: u32,
     height: u32,
@@ -1529,6 +1548,16 @@ impl Manager {
                 format!("{},{}", existing_cfg.trim(), extra.join(","))
             };
             command.env("MANGOHUD_CONFIG", combined_cfg);
+            // Chemin absolu du fichier du joueur : un game.sh qui redirige
+            // XDG_CONFIG_HOME masquerait sinon le fichier (read_cfg lit XDG
+            // sans repli). Une valeur héritée est laissée telle quelle.
+            if std::env::var_os("MANGOHUD_CONFIGFILE").is_none() {
+                let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+                let home = std::env::var("HOME").ok();
+                if let Some(conf) = mangohud_configfile_path(xdg.as_deref(), home.as_deref()) {
+                    command.env("MANGOHUD_CONFIGFILE", conf);
+                }
+            }
         }
         if let Some(p) = &path {
             command.env("GSHINE_GAME_PATH", p.to_string_lossy().as_ref());
@@ -1992,6 +2021,27 @@ mod tests {
         let i_w = legacy.iter().position(|x| x == "-W").unwrap();
         let i_r = legacy.iter().position(|x| x == "-r").unwrap();
         assert_eq!(legacy[i_w..i_r], ["-W", "640", "-H", "360", "-w", "640", "-h", "360"]);
+    }
+
+    #[test]
+    fn mangohud_configfile_absolu_et_repli_home() {
+        let tmp = std::env::temp_dir().join(format!("gshine-mh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let xdg = tmp.join("xdg");
+        let home = tmp.join("home");
+        fs::create_dir_all(xdg.join("MangoHud")).unwrap();
+        fs::create_dir_all(home.join(".config/MangoHud")).unwrap();
+        let xdg_conf = xdg.join("MangoHud/MangoHud.conf");
+        let home_conf = home.join(".config/MangoHud/MangoHud.conf");
+        fs::write(&xdg_conf, "fps_limit=60\n").unwrap();
+        let xdg_s = xdg.to_str().unwrap();
+        let home_s = home.to_str().unwrap();
+        assert_eq!(mangohud_configfile_path(Some(xdg_s), Some(home_s)), Some(xdg_conf));
+        assert_eq!(mangohud_configfile_path(Some(""), Some(home_s)), None);
+        fs::write(&home_conf, "fps_limit=30\n").unwrap();
+        assert_eq!(mangohud_configfile_path(None, Some(home_s)), Some(home_conf.clone()));
+        assert_eq!(mangohud_configfile_path(Some("  "), Some(home_s)), Some(home_conf));
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

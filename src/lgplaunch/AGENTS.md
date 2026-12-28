@@ -109,7 +109,13 @@ réécriture). Le code principal (`main`) est extrait du lanceur par
   **et** OpenGL), pas par `MANGOHUD=1` seul qui ne couvre que Vulkan ; un
   `.env` du pack qui met `MANGOHUD=0` coupe l'overlay pour ce jeu. Appliqué
   dans `main()` **avant** le `unshare` : le namespace hérite des variables,
-  `launch_game` (exécuté dedans) ne fait que préfixer la commande.
+  `launch_game` (exécuté dedans) ne fait que préfixer la commande. Si le
+  fichier du user existe, `MANGOHUD_CONFIGFILE` est fixé à son chemin absolu
+  (sauf valeur déjà posée par le user) : MangoHud 0.8.4 lit
+  `$XDG_CONFIG_HOME/MangoHud/MangoHud.conf` **sans repli** sur `$HOME/.config`
+  dès que `XDG_CONFIG_HOME` est posé, et un pack dont le `game.sh` redirige
+  `XDG_CONFIG_HOME` vers son `config/` masquait sinon le fichier du user
+  (layout par défaut à 3 entrées GPU/CPU/VULKAN, vécu 29/12/2026).
 - **Nettoyage** : `trap cleanup_lgp EXIT` (démontage FUSE, symlinks, overlays
   orphelins, marqueurs `/tmp/lgp-ko-*.pid`). `killthemall` cible les packs par
   leur mount `/tmp/lgpackmount` (pas par le nom du lanceur).

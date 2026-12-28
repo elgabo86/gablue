@@ -177,6 +177,18 @@ apply_mangohud_settings() {
         return 0
     fi
 
+    # MangoHud 0.8.4 lit $XDG_CONFIG_HOME/MangoHud/MangoHud.conf sans repli sur
+    # $HOME/.config dès que XDG_CONFIG_HOME est posé : un pack dont le game.sh
+    # redirige XDG_CONFIG_HOME vers son config/ masquerait le fichier du user
+    # (overlay par défaut à 3 entrées). Fixer le chemin avant le lancement ; le
+    # wrapper et le unshare héritent de la variable.
+    if [ -z "${MANGOHUD_CONFIGFILE:-}" ]; then
+        local user_mh_conf="${XDG_CONFIG_HOME:-$HOME_REAL/.config}/MangoHud/MangoHud.conf"
+        if [ -f "$user_mh_conf" ]; then
+            export MANGOHUD_CONFIGFILE="$user_mh_conf"
+        fi
+    fi
+
     local config
     config=$(build_mangohud_config)
     if [ -n "$config" ]; then

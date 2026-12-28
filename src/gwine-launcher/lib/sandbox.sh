@@ -87,6 +87,11 @@ build_bwrap_configs() {
     if [ -d "$mangohud_config_dir" ]; then
         bwrap_add --ro-bind-try "$mangohud_config_dir" "$mangohud_config_dir"
     fi
+    # XDG_CONFIG_HOME personnalisé : le fichier choisi par mangohud.sh peut
+    # être hors de ~/.config/MangoHud, il faut le rendre visible dans le sandbox.
+    if [ -n "${MANGOHUD_CONFIGFILE:-}" ] && [ -f "$MANGOHUD_CONFIGFILE" ]; then
+        bwrap_add --ro-bind-try "$MANGOHUD_CONFIGFILE" "$MANGOHUD_CONFIGFILE"
+    fi
 }
 
 build_bwrap_directories() {
@@ -320,6 +325,7 @@ build_bwrap_env_vars() {
     [ -n "${MANGOHUD:-}" ] && bwrap_add --setenv MANGOHUD "$MANGOHUD"
     [ -n "${MANGOHUD_DLSYM:-}" ] && bwrap_add --setenv MANGOHUD_DLSYM "$MANGOHUD_DLSYM"
     [ -n "${MANGOHUD_CONFIG:-}" ] && bwrap_add --setenv MANGOHUD_CONFIG "$MANGOHUD_CONFIG"
+    [ -n "${MANGOHUD_CONFIGFILE:-}" ] && bwrap_add --setenv MANGOHUD_CONFIGFILE "$MANGOHUD_CONFIGFILE"
     [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && bwrap_add --setenv DBUS_SESSION_BUS_ADDRESS "$DBUS_SESSION_BUS_ADDRESS"
     
     [ -n "${DXVK_NVAPIHACK:-}" ] && bwrap_add --setenv DXVK_NVAPIHACK "$DXVK_NVAPIHACK"

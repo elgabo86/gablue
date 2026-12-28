@@ -143,6 +143,16 @@ apply_mangohud_settings() {
         return 0
     fi
 
+    # Chemin absolu du fichier du user : le sandbox bwrap remappe /home et
+    # MangoHud 0.8.4 ne revient pas sur $HOME/.config dès que XDG_CONFIG_HOME
+    # est posé. Le chemin réel est bindé en ro dans le sandbox.
+    if [ -z "${MANGOHUD_CONFIGFILE:-}" ]; then
+        local user_mh_conf="${XDG_CONFIG_HOME:-$HOME_REAL/.config}/MangoHud/MangoHud.conf"
+        if [ -f "$user_mh_conf" ]; then
+            export MANGOHUD_CONFIGFILE="$user_mh_conf"
+        fi
+    fi
+
     local config
     config=$(build_mangohud_config)
     if [ -n "$config" ]; then

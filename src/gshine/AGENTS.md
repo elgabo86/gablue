@@ -1321,7 +1321,11 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   que `~/.config/MangoHud/MangoHud.conf` (config unique de gpad/Gablue
   Manager : `horizontal`, `fps_limit`, couleurs, `toggle_hud=Shift_R+F12`…)
   reste lu ; les clés passées dans `MANGOHUD_CONFIG` sont réappliquées après
-  le fichier et gagnent. **Gshine ne modifie jamais `MangoHud.conf`** ; seule
+  le fichier et gagnent. `MANGOHUD_CONFIGFILE` est aussi posé au chemin absolu
+  du fichier du joueur s'il existe et si l'environnement ne l'a pas déjà fixé
+  (MangoHud 0.8.4 ne revient pas sur `$HOME/.config` dès que
+  `XDG_CONFIG_HOME` est posé, et un script de jeu peut le rediriger ;
+  `mangohud_configfile_path` testé par `cargo test`). **Gshine ne modifie jamais `MangoHud.conf`** ; seule
   la visibilité (`no_display`) est surchargée le temps du processus Gshine,
   donc pendant un flux la case Gshine décide de l'affichage même si gpad a
   coché « Masqué » globalement (le reste de la config gpad s'applique). Limite
