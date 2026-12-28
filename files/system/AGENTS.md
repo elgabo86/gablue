@@ -531,6 +531,7 @@ servent ailleurs dans Gablue remontent d'un cran et gardent leur chemin d'appel 
   '(^|/)winedbg( |$)'` + `kill -9` le règle ; sans lui, `winedevice.exe` est
   recréé au lancement suivant. Inutile d'ajouter `wineserver -k` : une fois
   tous ses clients morts, le serveur sort seul et le lock maître est libéré.
+- `killflatpak.sh` : tue les applications Flatpak en cours (`bwrap`), sauf SyncThingy et les proxys D-Bus — bouton `KillFlatpak.desktop` (Exec d'un `.desktop` ne sait pas porter de pipes).
 - `changefps` : alias `changefps` de `/etc/profile.d/customperso.sh` (cycle
   60 → 90 → 120 → 165 → illimité). Le menu du pad ne l'utilise plus :
   `mangohud.sh fps` fait le même travail avec plus de crans.

@@ -135,6 +135,8 @@ if [ -d "$SELINUX_PACKAGES_DIR" ]; then
             
             # Nettoyage des fichiers temporaires de compilation
             rm -f "$mod_file"
+        fi
+    done && unset -v te_file module_name mod_file pp_file
 fi
 
 # =============================================================================
@@ -151,8 +153,6 @@ fi
 sed -i 's|^Exec=dolphin %u|Exec=env LD_PRELOAD=/usr/lib64/gablue-composefs-fix.so dolphin %u|' \
     /usr/share/applications/org.kde.dolphin.desktop
 echo "Composefs fix active dans Dolphin"
-    done && unset -v te_file module_name mod_file pp_file
-fi
 
 # =============================================================================
 # INSTALLATION DES BINAIRES EXTERNES
