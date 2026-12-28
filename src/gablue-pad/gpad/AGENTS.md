@@ -27,7 +27,7 @@ l'accueil ; chaque ligne de réglage se manipule **au gauche/droite**, appliqué
 | `ACCUEIL` / `VOLUME GENERAL` | 21 crans, 0..100 % | ±5 % par cran (`pactl`, sink par défaut) ; **A = muet / non muet** (le niveau est conservé) |
 | `ACCUEIL` / `VOLUME JEU` | idem, sur le flux du jeu | visible seulement si le jeu émet du son : flux rattaché au jeu par **les mêmes liens que sa fenêtre** (`jeu_de` : PID publié, descendant, environnement `GWINE_WGP_FILE`/`LGPACK_FILE`, session — cette dernière coupée ici : en console tout le poste la partage), donc indépendant du général |
 | `ACCUEIL` / `VOLUME APP` | idem, sur l'application compagne | visible seulement si une vidéo à côté émet du son : flux **du PID de la fenêtre de l'app** (ou d'un descendant), à défaut de nom reconnu (`VacuumTube`, `Jellyfin`, `tvqt`/`gablue-tv`, `YouTube` — `audio::est_compagne`). Le PID est indispensable : `tvqt` joue par un `mpv` enfant et son flux s'appelle « mpv » (vécu 29/11/2026) |
-| `AFFICHAGE` / `MANGOHUD` | 3 positions, `MASQUE` **à gauche** → `PAR DEFAUT` → `HORIZONTAL` | `mangohud.sh set-vue` — **même source que le dialogue « MangoHud… » de Gablue Manager** (`~/.config/MangoHud/MangoHud.conf`), voir plus bas |
+| `AFFICHAGE` / `MANGOHUD` | 3 positions, `MASQUE` **à gauche** → `PAR DEFAUT` → `HORIZONTAL` | `mangohud.sh set-vue` — **même source que le dialogue « MangoHud… » de Gablue Manager** (`${XDG_CONFIG_HOME:-~/.config}/MangoHud/MangoHud.conf`), voir plus bas |
 | `AFFICHAGE` / `FPS` | 7 positions, `30` → `48` → `60` → `90` → `120` → `165` → `INF` | `mangohud.sh set-fps` ; une limite **hors crans** (MangoJuice, dialogue « MangoHud… » de Gablue Manager) est affichée **telle quelle** et le curseur se pose sur le cran le plus proche — le premier gauche/droite repart de la vraie valeur (`refresh_mangohud` → `fps_reel`) |
 | `AFFICHAGE` / `VRR` | **interrupteur** (A) | VRR **automatique** (Adaptive Sync de KWin) sur toutes les sorties capables ↔ désactivé : `vrr.sh toggle` → `kscreen-doctor output.<nom>.vrrpolicy.automatic\|never` |
 | `CAPTURE` / `QUALITE` | 5 positions, 1..5 (**3**) | `qualite` dans `recorder.conf` (QP par niveau, qualité constante : `../../gablue-rec/AGENTS.md`) |
@@ -66,7 +66,9 @@ relative, sans plafond.
   le libellé exact demandé (24 caractères) finissait en « OPTIMISER AU PREMI.. ».
   Le nom reste court depuis que `PERF` a été absorbé par `AFFICHAGE` : une
   ligne ne fait pas une phrase, le libellé dit l'effet.
-- **MangoHud n'a qu'une source** : `~/.config/MangoHud/MangoHud.conf`, réglée
+- **MangoHud n'a qu'une source** : `${XDG_CONFIG_HOME:-~/.config}/MangoHud/MangoHud.conf`
+  (même chemin que MangoHud, sans repli sur `~/.config` quand `XDG_CONFIG_HOME`
+  est posé), réglée
   ici ou par le dialogue « MangoHud… » de Gablue Manager (mêmes trois vues,
   mêmes clés `no_display` / `horizontal` / `fps_limit`). Les lanceurs gwine et
   LGP ne posent plus leurs propres clés (`mangohud`, `mangohud_layout`,

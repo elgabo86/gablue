@@ -36,7 +36,7 @@ VIEWS = (
     ("horizontal", "Horizontal (barre)"),
 )
 
-CONF = "$HOME/.config/MangoHud/MangoHud.conf"
+CONF = "${XDG_CONFIG_HOME:-$HOME/.config}/MangoHud/MangoHud.conf"
 GWINE_OPTIONS = "$HOME/.local/share/gwine/options"
 LGP_OPTIONS = "$HOME/.config/lgplaunch/options"
 

@@ -10,7 +10,9 @@
 # fait celui-ci aussi (MANGOHUD_CONF permet de viser un autre fichier).
 set -uo pipefail
 
-CONF=${MANGOHUD_CONF:-$HOME/.config/MangoHud/MangoHud.conf}
+# MangoHud lit $XDG_CONFIG_HOME/MangoHud/MangoHud.conf dès que XDG_CONFIG_HOME
+# est posé (sans repli sur ~/.config) : viser le même chemin que lui.
+CONF=${MANGOHUD_CONF:-${XDG_CONFIG_HOME:-$HOME/.config}/MangoHud/MangoHud.conf}
 mkdir -p "$(dirname "$CONF")"
 [[ -f "$CONF" ]] || : > "$CONF"
 

@@ -1738,8 +1738,10 @@ def lgp_options_path() -> Path:
     return Path.home() / ".config/lgplaunch/options"
 
 def mangohud_conf_path() -> Path:
-    """Configuration MangoHud du compte (`~/.config/MangoHud`)."""
-    return Path.home() / ".config/MangoHud/MangoHud.conf"
+    """Configuration MangoHud du compte (`$XDG_CONFIG_HOME/MangoHud`, sinon
+    `~/.config/MangoHud` — même règle que MangoHud lui-même)."""
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base / "MangoHud/MangoHud.conf"
 
 def _option_values(text: str) -> dict[str, str]:
     """Clés `clé=valeur` d'un fichier d'options (commentaires ignorés)."""
