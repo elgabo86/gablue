@@ -37,9 +37,10 @@
 - **cec-poweroff-tv.service.d/10-timeout.conf** et **cec-active-source.service.d/10-timeout.conf** : les unités `cec-*` viennent de `libcec` sans borne ; drop-ins `TimeoutStartSec` (45 s poweroff, 180 s activation) + `timeout -k 5 30` autour de `cec-client` (Bazzite `f17e16c8`) — un client CEC bloqué ne laisse plus l'unité en `activating` ni l'extinction en attente
 - **plymouth-{halt,kexec,poweroff,reboot}.service.d/10-wait-for-sessions.conf** : `After=systemd-user-sessions.service` — la session utilisateur (KWin) libère l'affichage avant que Plymouth ne démarre, sinon le splash d'arrêt ne s'affiche pas (Bazzite `3c1e7667`)
 
-## Configuration d'installation bootc (/usr/lib/bootc/install)
+## Configuration d'installation bootc (/usr/lib/bootc)
 
 - **usr/lib/bootc/install/20-gablue.toml** : `root-fs-type = "btrfs"` + `enforce-container-sigpolicy = true` — lus par `bootc install` (Anaconda via `ostreecontainer`, VMs de test, install depuis l'ISO) ; sans `enforce-container-sigpolicy`, le système installé ne vérifie plus la signature de l'image aux mises à jour (les images Gablue sont signées cosign). Même fix upstream Bazzite (#6084, `20-bazzite.toml`) ; la base Kinoite n'a aucun fichier dans ce dossier (créé par ce COPY)
+- **usr/lib/bootc/kargs.d/10-gablue-plymouth.toml** : `kargs = ["quiet rhgb"]` — garantit le splash Plymouth silencieux sur les installations/rebase bootc (Bazzite `aea8385d`, Aurora `571bbd68` ; les ISO Gablue passent déjà les kargs mais pas forcément tout bootc install)
 
 ## Exécution des binaires Windows (binfmt_misc)
 

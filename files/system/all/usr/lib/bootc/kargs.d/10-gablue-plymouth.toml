@@ -1,0 +1,3 @@
+# Suppress console output and enable Plymouth
+# Aligné Bazzite aea8385d / Aurora 571bbd68.
+kargs = ["quiet rhgb"]
