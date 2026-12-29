@@ -221,6 +221,7 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 ### initramfs
 
 - Détection version kernel via dnf5 repoquery ; génération dracut avec options ostree et fido2 ; permissions 0600
+- `DeviceTimeout=15` dans `/usr/share/plymouth/plymouthd.defaults` (Bazzite `84bf3707`, défaut base 8) — laisse aux périphériques le temps de se stabiliser
 - **Initramfs reproductible** (Bazzite `0339b418`, repris d'Aurora) : dracut embarque `/usr/lib/os-release`, dont `VERSION`/`OSTREE_VERSION` (date du build) et `PRETTY_NAME` (`Gablue 45.<IMAGE_DATE>`) changent à chaque build → l'initramfs différait à chaque fois et chaque mise à jour réécrivait cette couche (~50 Mo) sans nouveau kernel. Les clés `(OSTREE_|IMAGE_)?VERSION`, `PRETTY_NAME` et `BUILD_ID` sont retirées le temps de dracut puis restaurées via une copie temporaire (permissions préservées) ; `DRACUT_NO_XATTR=1` empêche les xattrs du build d'entrer dans l'archive
 
 ### cleanup / finalize

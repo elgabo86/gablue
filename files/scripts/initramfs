@@ -7,6 +7,10 @@ set -ouex pipefail
 
 echo "::group::Executing initramfs"
 
+# Timeout Plymouth à 15 s (Bazzite 84bf3707) : laisse aux périphériques le
+# temps de se stabiliser avant de céder l'écran (défaut 8 s sur la base).
+sed -i 's/^DeviceTimeout=.*/DeviceTimeout=15/' /usr/share/plymouth/plymouthd.defaults
+
 if [[ "${KERNEL_FLAVOR:-}" == "surface" ]]; then
     KERNEL_SUFFIX="surface"
 else
