@@ -42,7 +42,9 @@ fi
 # refuse le lremovexattr/lsetxattr sur la cible (Permission denied -> rsync
 # code 23 -> échec du %post -> crash Anaconda "Message recipient
 # disconnected"). Les autres xattrs (user.ostree*) restent copiés.
-deployment="$(ostree rev-parse --repo=/mnt/sysimage/ostree/repo ostree/0/1/0)"
+# Avec bootc dans Anaconda, la ref du déploiement est ostree/1/1/0 (elle était
+# ostree/0/1/0 avec ostreecontainer — Bazzite #6451).
+deployment="$(ostree rev-parse --repo=/mnt/sysimage/ostree/repo ostree/1/1/0)"
 target="/mnt/sysimage/ostree/deploy/default/deploy/${deployment}.0/var/lib/"
 mkdir -p "$target"
 rsync -aAXUHKP --open-noatime --filter="-x security.selinux" /var/lib/flatpak "$target"

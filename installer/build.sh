@@ -163,7 +163,7 @@ fi
 # de l'archive : le pack publié EST le dossier installer (tar.xz validé par
 # le cachepack en amont + install-cache.sh + README.txt).
 # /extra n'existe que dans le rootfs live : l'installation sur disque redéploie
-# l'image container propre (ostreecontainer + bootc switch), donc /extra ne se
+# l'image container propre (commande bootc d'Anaconda), donc /extra ne se
 # retrouve jamais sur l'OS installé.
 echo "Téléchargement du pack cache gwine pré-construit..."
 if ! command -v gwine > /dev/null 2>&1; then

@@ -39,7 +39,7 @@
 
 ## Configuration d'installation bootc (/usr/lib/bootc)
 
-- **usr/lib/bootc/install/20-gablue.toml** : `root-fs-type = "btrfs"` + `enforce-container-sigpolicy = true` — lus par `bootc install` (Anaconda via `ostreecontainer`, VMs de test, install depuis l'ISO) ; sans `enforce-container-sigpolicy`, le système installé ne vérifie plus la signature de l'image aux mises à jour (les images Gablue sont signées cosign). Même fix upstream Bazzite (#6084, `20-bazzite.toml`) ; la base Kinoite n'a aucun fichier dans ce dossier (créé par ce COPY)
+- **usr/lib/bootc/install/20-gablue.toml** : `root-fs-type = "btrfs"` + `enforce-container-sigpolicy = true` — lus par `bootc install` et la commande kickstart `bootc` d'Anaconda (VMs de test, install depuis l'ISO) ; sans `enforce-container-sigpolicy`, le système installé ne vérifie plus la signature de l'image aux mises à jour (les images Gablue sont signées cosign). Même fix upstream Bazzite (#6084, `20-bazzite.toml`) ; la base Kinoite n'a aucun fichier dans ce dossier (créé par ce COPY)
 - **usr/lib/bootc/kargs.d/10-gablue-plymouth.toml** : `kargs = ["quiet rhgb"]` — garantit le splash Plymouth silencieux sur les installations/rebase bootc (Bazzite `aea8385d`, Aurora `571bbd68` ; les ISO Gablue passent déjà les kargs mais pas forcément tout bootc install)
 
 ## Exécution des binaires Windows (binfmt_misc)

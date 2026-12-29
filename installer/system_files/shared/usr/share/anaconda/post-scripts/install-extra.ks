@@ -18,7 +18,9 @@ set -euo pipefail
 # peuplés directement : le système réel vit dans le déploiement ostree.
 # /mnt/sysimage n'est donc PAS chrootable. On résout le chemin du déploiement
 # pour lire son /etc/passwd et chrooter dedans (restorecon, chown).
-deployment="$(ostree rev-parse --repo=/mnt/sysimage/ostree/repo ostree/0/1/0)"
+# Avec bootc dans Anaconda, la ref du déploiement est ostree/1/1/0 (elle était
+# ostree/0/1/0 avec ostreecontainer — Bazzite #6451).
+deployment="$(ostree rev-parse --repo=/mnt/sysimage/ostree/repo ostree/1/1/0)"
 DEPLOY_ROOT="/mnt/sysimage/ostree/deploy/default/deploy/${deployment}.0"
 DEPLOY_PASSWD="${DEPLOY_ROOT}/etc/passwd"
 

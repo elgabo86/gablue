@@ -114,8 +114,11 @@ run0 --user=liveuser yad --timeout=0 --text-info --no-buttons \
 lang fr_CH.UTF-8
 keyboard --vckeymap=ch-fr --xlayouts='ch (fr)'
 
-ostreecontainer --url=$imageref:$imagetag --transport=containers-storage --no-signature-verification
-%include /usr/share/anaconda/post-scripts/install-configure-upgrade.ks
+# Installation par la commande bootc d'Anaconda (Bazzite #6451) : la source est
+# l'image locale du live, la cible est la référence registre pour les mises à
+# jour ; la politique de signature vient de /usr/lib/bootc/install/20-gablue.toml.
+bootc --source-imgref=containers-storage:$imageref:$imagetag --target-imgref=$imageref:$imagetag
+
 # Home de l'utilisateur créé : /var/home/<user> (Bazzite 37834e01) — avant
 # install-extra.ks qui lit /etc/passwd du déploiement.
 %include /usr/share/anaconda/post-scripts/set-user-home.ks
@@ -126,16 +129,6 @@ ostreecontainer --url=$imageref:$imagetag --transport=containers-storage --no-si
 %include /usr/share/anaconda/post-scripts/secureboot-enroll-key.ks
 %include /usr/share/anaconda/post-scripts/secureboot-docs.ks
 KSEOF
-
-# =============================================================================
-# POST-SCRIPT : BOOTC SWITCH (IMAGES SIGNÉES)
-# =============================================================================
-
-cat << PSEOF >> /usr/share/anaconda/post-scripts/install-configure-upgrade.ks
-%post --erroronfail --log=/tmp/anaconda_custom_logs/bootc-switch.log
-bootc switch --mutate-in-place --enforce-container-sigpolicy --transport registry $imageref:$imagetag
-%end
-PSEOF
 
 # =============================================================================
 # POST-SCRIPT : ENROLLMENT CLÉ SECURE BOOT
