@@ -34,6 +34,7 @@
 
 - **bootc-update-ca-trust.service** et **bootc-update-crypto-policies.service** : oneshot `Before=sysinit.target`, `ConditionPathIsMountPoint=/sysroot`, régénèrent le trust store (`update-ca-trust extract`) et le backend crypto (`update-crypto-policies --set "$policy"`) que le merge trois voies de `/etc` peut laisser périmés après une mise à jour d'image (incident eMudhra). Activées explicitement dans `files/scripts/systemd` — les presets ne sont pas évalués au déploiement bootc/ostree. Aligné Aurora `481bdfe7` / bootc base-images MR #663
 - **cec-poweroff-tv.service.d/10-timeout.conf** et **cec-active-source.service.d/10-timeout.conf** : les unités `cec-*` viennent de `libcec` sans borne ; drop-ins `TimeoutStartSec` (45 s poweroff, 180 s activation) + `timeout -k 5 30` autour de `cec-client` (Bazzite `f17e16c8`) — un client CEC bloqué ne laisse plus l'unité en `activating` ni l'extinction en attente
+- **plymouth-{halt,kexec,poweroff,reboot}.service.d/10-wait-for-sessions.conf** : `After=systemd-user-sessions.service` — la session utilisateur (KWin) libère l'affichage avant que Plymouth ne démarre, sinon le splash d'arrêt ne s'affiche pas (Bazzite `3c1e7667`)
 
 ## Configuration d'installation bootc (/usr/lib/bootc/install)
 
