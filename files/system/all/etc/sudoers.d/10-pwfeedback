@@ -1,0 +1,3 @@
+# Rationale in https://github.com/trifectatechfoundation/sudo-rs/issues/1300
+# Affiche les étoiles pendant la saisie du mot de passe sudo (Aurora 4ba71bfc).
+Defaults pwfeedback
