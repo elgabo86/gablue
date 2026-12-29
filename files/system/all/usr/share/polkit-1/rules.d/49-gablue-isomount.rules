@@ -1,11 +1,17 @@
-// gablue-isomount : Loop.Delete sans mot de passe pour les sessions locales actives.
-// udisks perd le suivi du propriétaire d'un loop device quand le fichier image
-// est supprimé pendant le montage (backing file marqué « (deleted) » par le
-// noyau) → Loop.Delete exige org.freedesktop.udisks2.loop-delete-others
-// (auth_admin_keep) et une fenêtre d'authentification apparaît à la fermeture
-// de Dolphin, alors que le loop a bien été créé par l'utilisateur.
+// gablue-isomount : LoopSetup sans mot de passe pour les sessions locales actives.
+// udisks2 2.12.0 (« loop: Require polkit auth for active seats ») évalue désormais
+// toujours org.freedesktop.udisks2.loop-setup (auth_admin_keep) : monter une image
+// demande un mot de passe alors que le siège est actif et local.
+//
+// Loop.Delete aussi : udisks perd le suivi du propriétaire d'un loop device quand
+// le fichier image est supprimé pendant le montage (backing file marqué
+// « (deleted) » par le noyau) → Loop.Delete exige
+// org.freedesktop.udisks2.loop-delete-others et une fenêtre d'authentification
+// apparaît à la fermeture de Dolphin, alors que le loop a bien été créé par
+// l'utilisateur.
 polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.udisks2.loop-delete-others" &&
+    if ((action.id == "org.freedesktop.udisks2.loop-setup" ||
+         action.id == "org.freedesktop.udisks2.loop-delete-others") &&
         subject.local == true &&
         subject.active == true &&
         subject.isInGroup("wheel")) {
