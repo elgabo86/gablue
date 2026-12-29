@@ -69,6 +69,13 @@ fi
 # fraîches (même bug Bazzite #3788/#3817, corrigé de la même façon upstream).
 systemctl enable brew-setup.service
 
+# Régénération des fichiers générés dans /etc après mise à jour d'image
+# (merge trois voies bootc/ostree : ca-certificates et crypto-policies mis à
+# jour peuvent laisser trust store / backend crypto périmés). Activation
+# explicite : les presets ne s'appliquent pas au déploiement container.
+systemctl enable bootc-update-ca-trust.service
+systemctl enable bootc-update-crypto-policies.service
+
 # Services HDMI-CEC pour contrôle TV
 systemctl enable cec-poweroff-tv.service
 systemctl enable cec-active-source.timer

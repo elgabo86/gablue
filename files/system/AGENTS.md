@@ -28,6 +28,10 @@
 
 - **btrfs-reclaim.conf** : `w /sys/fs/btrfs/*/allocation/data/{dynamic,periodic}_reclaim - - - - 1` (Bazzite `06732aa5`, 11/2026) — sans réclamation dynamique, btrfs peut refuser une écriture avec `ENOSPC` alors qu'il reste de l'espace libre. Posé en `tmpfiles.d` et non par une unité : systemd-tmpfiles l'applique à chaque démarrage, quel que soit l'ordre de montage. À retirer quand le kernel active le reclaim par défaut
 
+## Unités systemd système (/usr/lib/systemd/system)
+
+- **bootc-update-ca-trust.service** et **bootc-update-crypto-policies.service** : oneshot `Before=sysinit.target`, `ConditionPathIsMountPoint=/sysroot`, régénèrent le trust store (`update-ca-trust extract`) et le backend crypto (`update-crypto-policies --set "$policy"`) que le merge trois voies de `/etc` peut laisser périmés après une mise à jour d'image (incident eMudhra). Activées explicitement dans `files/scripts/systemd` — les presets ne sont pas évalués au déploiement bootc/ostree. Aligné Aurora `481bdfe7` / bootc base-images MR #663
+
 ## Configuration d'installation bootc (/usr/lib/bootc/install)
 
 - **usr/lib/bootc/install/20-gablue.toml** : `root-fs-type = "btrfs"` + `enforce-container-sigpolicy = true` — lus par `bootc install` (Anaconda via `ostreecontainer`, VMs de test, install depuis l'ISO) ; sans `enforce-container-sigpolicy`, le système installé ne vérifie plus la signature de l'image aux mises à jour (les images Gablue sont signées cosign). Même fix upstream Bazzite (#6084, `20-bazzite.toml`) ; la base Kinoite n'a aucun fichier dans ce dossier (créé par ce COPY)
