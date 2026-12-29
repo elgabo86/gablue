@@ -53,11 +53,17 @@ nettoyer() {
 
     log "montage mort : $point (source « ${source:-inconnue} » absente) — démontage paresseux"
     if umount -l -- "$point"; then
-        if rmdir -- "$point" 2>/dev/null; then
-            log "dossier retiré : $point"
-        else
-            log "dossier non retiré (occupé ou non vide) : $point"
-        fi
+        # systemd/libmount peuvent relâcher le point de montage juste après le
+        # umount -l : quelques essais avant de déclarer le dossier occupé
+        # (constaté le 29/12/2026, rmdir EBUSY dans la même milliseconde).
+        for _ in 1 2 3 4 5; do
+            if rmdir -- "$point" 2>/dev/null; then
+                log "dossier retiré : $point"
+                return 0
+            fi
+            sleep 0.2
+        done
+        log "dossier non retiré (occupé ou non vide) : $point"
     else
         log "démontage impossible : $point"
     fi

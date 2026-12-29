@@ -4,12 +4,18 @@
 # ne peut pas le démonter, et au rebranchement le disque prend un autre nom
 # (t51 au lieu de t5), donc un autre chemin que celui de config.toml.
 #
-# On passe par une unité systemd (SYSTEMD_WANTS), jamais par RUN+= : systemd-
-# udevd a PrivateMounts=yes, donc un RUN+= s'exécute dans un namespace privé
-# où umount -l ne détache pas le montage de l'hôte (constaté le 27/12/2026).
-# Le helper tourne en root (service système) : seul root peut démonter un
-# montage dont la source a disparu. Sur remove, pas de filtre ID_FS_USAGE : la
-# base udev peut être incomplète au retrait d'un périphérique ; sur add, on
-# cible les systèmes de fichiers pour ne pas lancer le service inutilement.
-ACTION=="remove", SUBSYSTEM=="block", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-clean-stale-media.service"
-ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="gablue-clean-stale-media.service"
+# On lance l'unité via `systemctl` (PID1), jamais le helper directement :
+# systemd-udevd a PrivateMounts=yes, donc un RUN+= direct s'exécute dans un
+# namespace privé où umount -l ne détache pas le montage de l'hôte (constaté
+# le 27/12/2026). `SYSTEMD_WANTS` ne marche pas non plus : systemd n'applique
+# les Wants d'un périphérique qu'à son activation, donc jamais sur `remove`
+# (constaté le 29/12/2026 : arrachage à 17:53 sans service, `t5` resté mort
+# jusqu'au rebranchement à 22:53, où l'événement `add` a lancé le service trop
+# tard, après le montage en `t51` par udisks). `systemctl start` (sans
+# `--no-block`) démarre le service dans le namespace de l'hôte ET termine le
+# nettoyage avant de rendre la main à udev.
+# Sur remove, pas de filtre ID_FS_USAGE : la base udev peut être incomplète au
+# retrait d'un périphérique ; sur add, on cible les systèmes de fichiers pour
+# ne pas lancer le service inutilement.
+ACTION=="remove", SUBSYSTEM=="block", RUN+="/usr/bin/systemctl start gablue-clean-stale-media.service"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_USAGE}=="filesystem", RUN+="/usr/bin/systemctl start gablue-clean-stale-media.service"

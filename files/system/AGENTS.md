@@ -322,26 +322,34 @@ Drop-ins dans `*.service.d/`, appliqués à l'échelle du système (priorité pl
 - **Nettoyage des montages morts** (`/usr/lib/udev/rules.d/99-gablue-stale-media.rules`
   + `gablue-clean-stale-media.service` + `/usr/libexec/gablue-clean-stale-media`) :
   sur `remove` de tout périphérique bloc et sur `add` d'un système de fichiers,
-  la règle udev demande le démarrage du service (`TAG+="systemd"`,
-  `SYSTEMD_WANTS`), dont le helper root parcourt `/run/media/*/*` et, si la
-  source est `missing disk` ou un `/dev/...` absent, fait `umount -l` puis
-  `rmdir` du dossier vide (jamais de `rm -rf`). Sans lui, un montage encore
-  occupé (processus dont le cwd ou un fichier ouvert vit dessus) survit à
-  l'arrachage du disque — udisks ne peut pas le démonter et l'utilisateur non
+  la règle udev lance `RUN+="/usr/bin/systemctl start gablue-clean-stale-media.service"`
+  (synchrone), dont le helper root parcourt `/run/media/*/*` et, si la source
+  est `missing disk` ou un `/dev/...` absent, fait `umount -l` puis `rmdir` du
+  dossier vide avec quelques essais (jamais de `rm -rf`). Sans lui, un montage
+  encore occupé (processus dont le cwd ou un fichier ouvert vit dessus) survit
+  à l'arrachage du disque — udisks ne peut pas le démonter et l'utilisateur non
   plus — puis le même disque revient avec un nom suffixé (`t51` au lieu de
   `t5`, constaté le 22/12/2026 sur le T5 au câble abîmé), donc un autre chemin
-  que celui de `config.toml`. **Jamais `RUN+=`** : systemd-udevd a
-  `PrivateMounts=yes`, donc un `RUN+=` s'exécute dans un namespace privé où
-  `umount -l` ne détache rien de l'hôte (première version du 22/12/2026 :
-  « démontage impossible » en boucle dans le journal, `t5` resté mort et T5
-  remonté en `t51`, constaté le 27/12/2026). Complète `gablue-disk-automount`
-  (session jeu, où `udisksctl unmount` ne peut rien contre une source disparue)
-  et `clean-media` (manuel, dossiers vides). Testé au banc le 22/12/2026 dans
-  un namespace de montage (bind mount `/dev/sdc1` sain laissé intact, puis
-  source masquée → montage détaché et dossier retiré) et le 27/12/2026 en
-  service système transient (`systemd-run`, namespace de l'hôte) sur le vrai
-  montage mort `t5` — le déclenchement udev réel au branchement reste à
-  vérifier.
+  que celui de `config.toml`. Deux pièges vécus, ne pas les refaire :
+  (1) **jamais le helper en `RUN+=` direct** — systemd-udevd a
+  `PrivateMounts=yes`, donc `umount -l` s'exécute dans un namespace privé et ne
+  détache rien de l'hôte (première version du 22/12/2026 : « démontage
+  impossible » en boucle, constaté le 27/12/2026) ; passer par `systemctl`
+  (PID1) fait tourner le service dans le namespace de l'hôte ;
+  (2) **jamais `SYSTEMD_WANTS` pour le `remove`** — systemd n'applique les
+  Wants d'un périphérique qu'à son activation, donc le service ne démarre
+  jamais quand on arrache le disque (constaté le 29/12/2026 : arrachage à
+  17:53 sans service, `t5` resté mort ; rebranchement à 22:53 déclenché par
+  `add`, service lancé trop tard en parallèle d'udisks → montage en `t51`, et
+  `rmdir` EBUSY dans la même milliseconde → désormais quelques essais, et
+  `DefaultDependencies=no` pour ne pas bloquer udev sur `basic.target` au
+  démarrage). Complète `gablue-disk-automount` (session jeu, où `udisksctl
+  unmount` ne peut rien contre une source disparue) et `clean-media` (manuel,
+  dossiers vides). Testé au banc le 22/12/2026 dans un namespace de montage
+  (bind mount `/dev/sdc1` sain laissé intact, puis source masquée → montage
+  détaché et dossier retiré) et le 27/12/2026 en service système transient
+  (`systemd-run`, namespace de l'hôte) sur le vrai montage mort `t5` — le
+  déclenchement udev réel au débranchement reste à vérifier.
 - **gshine.service** : streaming de jeux local dans le navigateur (`ExecStart=/usr/bin/gshine --bind 0.0.0.0 --tls`, `Restart=on-failure`, `WantedBy=default.target`, `Wants=pipewire.service pipewire-pulse.service wireplumber.service`). **Livré désactivé** (opt-in) ; activé par `/usr/bin/gablue-gshine enable` (`ujust gshine-enable/disable` ou case Gshine de Gablue Manager) qui ajoute le compte au groupe `input` (via `/usr/libexec/gablue-gshine input` en NOPASSWD, effectif au redémarrage), active `loginctl enable-linger` et fait `systemctl --user enable --now gshine.service` ; un Gshine lancé à la main est arrêté proprement avant. `disable` fait `disable --now` et laisse le linger (d'autres services utilisateur peuvent en dépendre). `status` sort 0 si l'unité est activée, **en cours** et le linger actif (pas d'état « activé mais arrêté » : `enable` lance toujours, `disable` arrête, et un service activé arrêté est relancé par le prochain `enable`). Contrat → `src/gshine/AGENTS.md`
 - **opencode.service** : serveur de fond OpenCode (sessions et automatisations). **Livré désactivé** (opt-in) ; `ExecStart=/usr/bin/gablue-opencode serve`, `Restart=on-failure`, `RestartPreventExitStatus=SIGTERM`, `WantedBy=default.target` — le serveur de fond porte toutes les sessions CLI/desktop, donc activé au boot par `/usr/bin/gablue-opencode enable` (`ujust opencode-enable/disable` ou case OpenCode de Gablue Manager) avec `loginctl enable-linger` + `systemctl --user enable`, lancé seulement si aucun serveur ne tourne déjà (`opencode service status`) ; une instance détachée (TUI/CLI) n'est jamais tuée par un `enable`. `serve` s'arrête proprement (code 0) si un serveur compatible tourne déjà, sinon `exec opencode serve --service` ; `RestartPreventExitStatus=SIGTERM` empêche la relance quand `opencode service stop` ou un remplacement de service l'arrête (sinon boucle sur le port). `disable` désactive l'unité **sans** couper la session en cours (arrêt au reboot ou par `opencode service stop`) ; `status` sort 0 si l'unité est activée et le linger actif. `opencode2-install` redémarre par `systemctl --user restart opencode.service` quand l'unité est active (sinon `opencode service restart`). `gablue-manager` affiche l'état dans le récap « Services » de « Matériel et système »
 - **gablue-login-theme.service** et **gablue-login-greeter.service** (utilisateur, greeter seulement) : l'écran de connexion — `login-bridge.sh theme` écrit le `kdeglobals` du compte `plasmalogin` **avant** `plasma-login-kwin_wayland.service` (qui le lit à son démarrage), puis `login-bridge.sh pad` ouvre le pointeur manette et le clavier visuel **au premier mouvement** d'une manette (jamais au simple branchement). Les deux sont `WantedBy=plasma-login-wayland.target` (cible qui n'existe que dans la session de `plasmalogin`), réglées par `/etc/gablue/login.conf` (`pad`, `dark`), écrites par `/usr/libexec/gablue-login` et exposées par le dialogue « Écran de connexion… » de Gablue Manager. Contrat → `src/gablue-pad/AGENTS.md`
