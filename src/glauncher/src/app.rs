@@ -8563,14 +8563,17 @@ impl App {
                         _ => Task::none(),
                     };
                 }
-                // prompt mot de passe Wi-Fi : Croix valide, Rond annule
+                // prompt mot de passe Wi-Fi : en session console le clavier
+                // virtuel de gpad lit la manette (Croix tape, R2 = Entrée) ;
+                // ici on ne garde que Rond = annuler, comme les prompts
+                // d'identification et de date — Confirmer volerait un appui
+                // destiné au clavier.
                 if self
                     .reseau_ecran
                     .as_ref()
                     .is_some_and(|ecran| ecran.invite.is_some())
                 {
                     return match button {
-                        PadButton::Confirm => Task::done(Message::WifiMotDePasseSubmit),
                         PadButton::Back => Task::done(Message::WifiMotDePasseCancel),
                         _ => Task::none(),
                     };
