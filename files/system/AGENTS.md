@@ -20,6 +20,10 @@
 - **systemd/** : Timeouts et configuration systemd
 - **yum.repos.d/docker-ce.repo** : Dépôt Docker
 
+## WirePlumber (/usr/share/wireplumber)
+
+- **wireplumber.conf.d/51-disable-suspension.conf** : garde éveillées **uniquement** les sorties HDMI/DP (`~alsa_output\..*([Hh][Dd][Mm][Ii]).*`, `session.suspend-timeout-seconds = 0`) — les codecs internes/USB gardent le timeout par défaut pour que les laptops puissent les endormir sur batterie ; les receivers AV ne perdent plus le début du son au réveil (Bazzite `8d41621c`, fix #6316/#6383)
+
 ## tmpfiles.d (/usr/lib/tmpfiles.d)
 
 - **btrfs-reclaim.conf** : `w /sys/fs/btrfs/*/allocation/data/{dynamic,periodic}_reclaim - - - - 1` (Bazzite `06732aa5`, 11/2026) — sans réclamation dynamique, btrfs peut refuser une écriture avec `ENOSPC` alors qu'il reste de l'espace libre. Posé en `tmpfiles.d` et non par une unité : systemd-tmpfiles l'applique à chaque démarrage, quel que soit l'ordre de montage. À retirer quand le kernel active le reclaim par défaut
