@@ -76,7 +76,7 @@ dnf5 -y install \
     grub2-tools-extra \
     ksshaskpass \
     kate \
-    bpftune-gaming
+    bpftune
 
 # Règles udev manettes/volants tiers (Terra, Bazzite 0ee37802, 10/2026)
 # Conflit de fichiers avec ublue-os-udev-rules : ce dernier vendore game-devices-udev
