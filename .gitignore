@@ -32,3 +32,4 @@ src/gshine/target/
 # Contenu extra local pour les builds ISO (copié dans /extra du live, non versionné)
 /installer/extra/*
 !/installer/extra/.gitkeep
+.opencode/verrous/

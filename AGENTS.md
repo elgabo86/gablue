@@ -332,3 +332,49 @@ Changements suivant la racine :
 - Modification de la structure du projet ou des conventions transverses
 - Changement des dépôts ou sources, ajout de nouvelles conventions
 - Nouveau/déplacement d'un AGENTS.md de sous-dossier (index ci-dessus)
+
+<!-- tickets:start -->
+## Suivi par tickets
+
+Les demandes vivent en tickets (plugin `@ceski23/opencode-tickets`), dans
+`.opencode/tickets/TK-n.md`. Statuts : `open`, `in_progress`, `closed`. Un ticket
+n'est *ready* que si tous ses `blocked_by` sont `closed`.
+
+Boucle d'un tour :
+
+1. `.opencode/verrou.sh boucle` — renouvelle le verrou de boucle. Échec = une autre
+   boucle travaille : s'arrêter.
+2. `ticket.search { status: "in_progress" }` → un ticket déjà commencé est **repris**
+   (sinon il devient invisible : on ne le retrouve pas par `ready`).
+3. Sinon `ticket.search { ready: true }` en **une passe**, en écartant les labels
+   `reporte`, `echec` et `question` : un ticket parqué n'est jamais repris par la
+   boucle (décision humaine via `statut.sh`), `question` attend une réponse.
+4. `.opencode/verrou.sh claim TK-n` — échec = un autre agent l'a déjà : prendre le suivant.
+5. `ticket.update { status: "in_progress" }` **avant** de toucher au code.
+6. Lire le ticket en entier (`## Je veux`, `## Fini quand`, `## Ne pas`) et faire
+   exactement ça, rien de plus.
+7. `./check.sh` ; vert → `ticket.update { status: "closed", append_body: "## Rapport"
+   + sortie brute }`, `.opencode/verrou.sh libere TK-n`, puis
+   `git add -A && git commit -m "TK-n: <titre>"`.
+8. **Parquer un ticket** — après **trois `check.sh` rouges consécutifs** (aucun vert
+   entre eux ; un rouge suivi d'un vert est normal) OU plus de 45 min dessus
+   (`.opencode/verrou.sh etat` donne l'âge depuis la première prise) : remettre
+   l'arbre au dernier commit (`git reset --hard HEAD && git clean -fd -e
+   .opencode/tickets/` — annule la tentative non prouvée, garde les tickets), puis
+   `status: "open"`, `add_labels: ["reporte"]` (plus `echec` si c'était un vrai échec),
+   `## Échec` ou `## Report` avec la raison, `verrou.sh libere TK-n`, puis le suivant.
+   Un ticket parqué n'est jamais repris par la boucle : il attend une décision humaine.
+   **Besoin d'une réponse humaine** (choix, accès, contenu, arbitrage) : parquer avec
+   `add_labels: ["reporte", "question"]` et écrire la question précise dans
+   `## Report` en une ligne terminée par « réponse attendue : ». Sous goal, l'outil
+   `question` est refusé : on ne demande jamais, on parque et on continue.
+9. Un seul ticket par tour. Une idée en passant devient un ticket, elle ne s'applique pas.
+
+La boucle s'arrête quand `.opencode/verif.sh` sort 0 ; la preuve finale cite sa sortie **et**
+la liste des tickets restés en `question`/`reporte` (`ticket.search { labels: ["question"] }`).
+
+Ne jamais écrire dans `.opencode/tickets/` à la main. Ne pas modifier `check.sh` ni
+`.opencode/verif.sh`, ni affaiblir un test existant pour le faire passer. Annuler un ticket :
+`closed` + label `annule`. Les interdits propres au projet, s'il en a, priment sur
+ce bloc.
+<!-- tickets:end -->
