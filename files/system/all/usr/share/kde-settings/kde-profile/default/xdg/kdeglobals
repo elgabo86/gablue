@@ -8,6 +8,7 @@ Theme=Papirus-Dark
 
 [KDE Control Module Restrictions][$i]
 kcm_plymouth.desktop=false
+kcm_gamecontroller=false
 
 [General]
 desktopFont=Noto Sans,10,-1,5,50,0,0,0,0,0
