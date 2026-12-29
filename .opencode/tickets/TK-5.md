@@ -14,14 +14,14 @@ Faire un **audit de l'organisation actuelle** de Gablue Manager puis réorganise
 - **les services** (Docker, Serveur SSH, annonce locale Avahi, Tailscale, Gablue Share, Manette Gablue / `gablue-pad`, OpenCode, Gshine, mises à jour automatiques, etc.) ne doivent plus être séparés entre le récap de « Matériel et système » (`services_recap`) et le dialogue « Services et pilotes » (`dialogs/services.py`) : réunir sur **une seule page Services** l'état de chaque service (activé au démarrage, tourne) et ses actions (activer/désactiver, démarrer/arrêter, selon ce qui existe déjà) ;
 - regrouper les autres options par domaine clair et cohérent (noyau/démarrage, matériel, réseau, stockage, services, lanceurs/applications…) dans le menu **Configuration** et, si utile, dans une page Réglages unique navigable localement et à distance ; supprimer les doublons et les entrées orphelines plutôt que d'ajouter une énième couche ;
 - conserver le comportement local ET distant de chaque action (mêmes helpers `sudo -n`, mêmes scripts SSH), sans régression sur les dialogues existants ;
-- le panneau « Matériel et système » reste un résumé de lecture (matériel + état), pas un second menu d'options ; si un bloc y renvoie vers une page (ex. Services), le lien est explicite.
+- le panneau « Matériel et système » reste un résumé de lecture (matériel + état), pas un second menu d'options, mais **ses sections « Services » et « Noyau » sont cliquables** : clic sur Services → ouvre la page Services unique (celle qui réunit état et actions), clic sur Noyau → ouvre le dialogue « Noyau et matériel » de TK-4 ; lien/cursor main et affordance visible sur toute la section.
 
 Livrer d'abord la liste des options et leur nouvel emplacement dans le ticket (ou en commentaire avant de coder) pour valider le découpage, puis l'implémenter.
 
 ## Fini quand
 
 - Toutes les options de Gablue Manager ont un emplacement unique et cohérent, documenté dans `src/gablue-manager/AGENTS.md` (tableau domaine → entrée de menu/page).
-- Les services sont consultables et pilotables depuis une seule page, avec l'état activé/tourne partout identique (pas de divergence entre récap et dialogue).
+- Les services sont consultables et pilotables depuis une seule page, avec l'état activé/tourne partout identique (pas de divergence entre récap et page) ; un clic sur la section Services de « Matériel et système » y mène directement (local et distant).
 - Les tests existants de `src/gablue-manager/tests/` passent (plus les tests des nouvelles fonctions pures) et un lancement local de `gablue-manager --help` / import ne casse pas.
 - Aucun ancien doublon n'est laissé cliquable en double sans raison.
 
