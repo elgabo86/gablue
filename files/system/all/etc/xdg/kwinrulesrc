@@ -252,22 +252,6 @@ wmclassmatch=1
 adaptivesync=false
 adaptivesyncrule=2
 
-[rustdesk-vrr]
-Description=Désactiver VRR pour RustDesk
-wmclass=Rustdesk
-wmclasscomplete=false
-wmclassmatch=1
-adaptivesync=false
-adaptivesyncrule=2
-
-[rustdesk-wayland-vrr]
-Description=Désactiver VRR pour RustDesk (Wayland)
-wmclass=com.rustdesk.RustDesk
-wmclasscomplete=false
-wmclassmatch=1
-adaptivesync=false
-adaptivesyncrule=2
-
 [virt-manager-vrr]
 Description=Désactiver VRR pour virt-manager
 wmclass=virt-manager

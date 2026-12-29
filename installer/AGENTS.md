@@ -37,7 +37,7 @@ installer/
 
 1. **Swap kernel** : OGC (non signé) remplacé par le kernel vanilla Fedora (signé) pour Secure Boot
 2. **Flatpaks** :
-   - Listes `installer/flatpaks` (8 requis) + `flatpaks-optional` (25 optionnels) = flatpaks pré-téléchargés dans l'ISO
+   - Listes `installer/flatpaks` (7 requis) + `flatpaks-optional` (29 optionnels) = flatpaks pré-téléchargés dans l'ISO
    - **MangoHud** : runtime obligatoire, version freedesktop détectée dynamiquement (`flatpak remote-ls flathub --runtime | awk -F'\t'`), installé dans le live + liste requise post-install
    - **OBS VkCapture** : version détectée dynamiquement **indépendamment de MangoHud** (Flathub peut publier MangoHud sur une branche plus récente — ex. 26.08 vs 25.08 → `No remote refs found` en réutilisant la branche) ; ne suit PAS OBS Studio — OBS décoché → OBS VkCapture désinstallé aussi
    - **Proton-GE** (branche `stable`) : **suit Steam** — Steam décoché → désinstallé
