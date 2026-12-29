@@ -395,14 +395,11 @@ class MainWindow(QMainWindow):
         self.local_config.tailscale_requested.connect(
             self.open_local_tailscale
         )
-        self.local_config.share_requested.connect(self.open_local_share)
         self.local_config.wifi_powersave_requested.connect(
             self.open_local_wifi_powersave
         )
         # Le même état que le panneau d'accès : menu Réseau et panneau se
         # mettent à jour ensemble, jamais l'un sans l'autre.
-        self.local_config.sshd_requested.connect(self.toggle_local_sshd)
-        self.local_config.avahi_requested.connect(self.toggle_avahi)
 
         # La carte du poste local est revenue (jugée plus jolie qu'un bouton
         # seul en haut de l'onglet, vécu 07/11/2026) : identité + bouton
@@ -432,6 +429,7 @@ class MainWindow(QMainWindow):
         self.info_panel.filelight_requested.connect(self.open_filelight)
         self.info_panel.refresh_requested.connect(self.refresh_info_local)
         self.info_panel.kernel_requested.connect(self.open_settings)
+        self.info_panel.services_requested.connect(self.open_local_services)
         layout.addWidget(self.info_panel)
 
         layout.addStretch(1)
@@ -628,6 +626,7 @@ class MainWindow(QMainWindow):
         card.update_requested.connect(self.update_host)
         card.check_requested.connect(self.check_host_updates)
         card.settings_requested.connect(self.open_remote_settings)
+        card.services_requested.connect(self.open_remote_services)
         card.clean_requested.connect(self.open_remote_clean)
         card.btrfs_requested.connect(self.open_remote_btrfs)
         card.thermal_requested.connect(self.open_remote_thermal)
@@ -804,6 +803,9 @@ class MainWindow(QMainWindow):
         info.kernel_requested.connect(
             lambda hid=host_id: self.open_remote_settings(hid)
         )
+        info.services_requested.connect(
+            lambda hid=host_id: self.open_remote_services(hid)
+        )
         layout.addWidget(info)
         layout.addStretch(1)
         scroll.setWidget(content)
@@ -836,6 +838,7 @@ class MainWindow(QMainWindow):
         model_label = values.pop("model_label", "")
         modules_label = values.pop("modules_label", "")
         kernel_state = values.pop("kernel_state", None)
+        services = values.pop("services", None)
         panel.set_values(values)
         if model_label:
             panel.set_label("model", model_label)
@@ -846,6 +849,8 @@ class MainWindow(QMainWindow):
         panel.set_temperatures(temperatures)
         if kernel_state:
             panel.set_kernel(kernel_state)
+        if services is not None:
+            panel.set_services(services)
 
     # -- matériel d'un poste distant ----------------------------------------
     def refresh_info_local(self) -> None:
@@ -1560,9 +1565,6 @@ class MainWindow(QMainWindow):
     def _apply_access_state(self) -> None:
         self.access_panel.set_sshd(*self._sshd_state)
         self.access_panel.set_avahi(*self._avahi_state)
-        self.local_config.set_access_state(
-            self._sshd_state, self._avahi_state
-        )
 
     def toggle_local_sshd(self) -> None:
         active, _enabled = local_sshd_state()
@@ -2706,6 +2708,12 @@ class MainWindow(QMainWindow):
 
     def open_local_services(self) -> None:
         ServicesDialog(self).exec()
+
+    def open_remote_services(self, host_id: str) -> None:
+        host = self._host(host_id)
+        if host is None:
+            return
+        ServicesDialog(self, host).exec()
 
     def open_local_updates(self) -> None:
         AutoUpdatesDialog(self).exec()

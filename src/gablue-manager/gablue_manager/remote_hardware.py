@@ -76,7 +76,7 @@ echo '::gablue:boot'
 grep '^btime ' /proc/stat 2>/dev/null || true
 echo '::gablue:image'
 rpm-ostree status --json 2>/dev/null || echo '{}'
-"""
+""" + "\n" + local.services_probe_script()
 
 
 def _key_values(lines: list[str]) -> dict[str, str]:
@@ -219,6 +219,13 @@ def parse_hardware(text: str, now: float | None = None) -> dict:
     efi = "efi=1" in efi_text
     state = local.parse_secure_boot(efi_text, efi)
     values["secure_boot"] = local.secure_boot_label(state)
+
+    # Même récap des services que le poste local (section « Services » du
+    # panneau, cliquable vers la page Services) : la sonde unique vient
+    # d'être lue dans la même connexion SSH.
+    services_state = local.parse_services_probe(text)
+    if services_state.get("rows"):
+        values["services"] = services_state["rows"]
 
     return {key: value for key, value in values.items() if value}
 

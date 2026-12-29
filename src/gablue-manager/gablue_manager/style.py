@@ -164,12 +164,13 @@ QLabel#link { color: @accent@; font-size: 12px; font-weight: 600; }
 
 /* Section « Noyau » cliquable dans « Matériel et système » : surface légère
    pour montrer la zone d'action, accent au survol. */
-QFrame#kernelSection {
+QFrame#kernelSection, QFrame#servicesSection {
     background: @field@;
     border: 1px solid @border@;
     border-radius: 10px;
 }
-QFrame#kernelSection:hover { border-color: @accent@; }
+QFrame#kernelSection:hover,
+QFrame#servicesSection:hover { border-color: @accent@; }
 
 /* Bandeau actionnable (redémarrage requis) : orange, mais dans le ton du
    thème — il alerte sans crier. */

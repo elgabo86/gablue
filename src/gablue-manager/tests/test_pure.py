@@ -526,6 +526,61 @@ class SystemTest(unittest.TestCase):
                 else:
                     os.environ["HOME"] = previous
 
+    def test_services_probe_parse(self):
+        text = (
+            "::gablue:user_show\n"
+            "Id=opencode.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=active\n\n"
+            "Id=gshine.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=inactive\n\n"
+            "::gablue:system_show\n"
+            "Id=sshd.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=active\n\n"
+            "Id=avahi-daemon.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=active\n\n"
+            "::gablue:choices\n"
+            "low_latency=1\nbroadcom_wl=0\natuin=1\n"
+            "gshine=1\nopencode=1\n"
+            "pad_menu=1\npad_shortcuts=0\npad_inhibit=1\n"
+            "::gablue:caps\n"
+            "helpers=1\npad=1\ngshine=1\nopencode=1\n"
+            "opencode_installed=1\nshare_installed=1\n"
+            "avahi_published=0\n"
+            "::gablue:variant_status\n"
+            '{"deployments": [{"booted": true, '
+            '"container-image-reference": "ostree-image-signed:docker://'
+            'ghcr.io/elgabo86/gablue-main-dx:latest"}]}\n'
+        )
+        state = local.parse_services_probe(text)
+        rows = {row["key"]: row for row in state["rows"]}
+        self.assertEqual(rows["opencode"]["state"], "activé · tourne")
+        self.assertEqual(rows["gshine"]["state"], "activé · arrêté")
+        self.assertEqual(rows["ssh"]["state"], "activé · tourne")
+        self.assertTrue(state["avahi_daemon"])
+        self.assertTrue(state["caps"]["ok"])
+        self.assertEqual(state["caps"]["variant"], "main-dx")
+        self.assertTrue(state["caps"]["avahi_published"] is False)
+        self.assertTrue(state["choices"]["low_latency"])
+        self.assertFalse(state["choices"]["broadcom_wl"])
+        self.assertTrue(state["choices"]["atuin"])
+        self.assertTrue(state["choices"]["gshine"])
+        self.assertTrue(state["choices"]["opencode"])
+        self.assertTrue(state["choices"]["pad_menu"])
+        self.assertFalse(state["choices"]["pad_shortcuts"])
+        self.assertTrue(state["choices"]["pad_inhibit"])
+
+    def test_ssh_avahi_script(self):
+        script = local.system_apply_script({"sshd": True, "avahi": False})
+        self.assertIn(
+            "sudo -n /usr/bin/systemctl enable sshd.service --now", script
+        )
+        self.assertIn("sudo -n /usr/libexec/gablue-avahi off", script)
+        self.assertIn("'::gablue:step 1 2 Serveur SSH'", script)
+        off = local.system_apply_script({"sshd": False})
+        self.assertIn(
+            "sudo -n /usr/bin/systemctl disable sshd.service --now", off
+        )
+
     def test_pad_script(self):
         # Les trois options du pad sont indépendantes : chacune sa commande.
         script = local.system_apply_script({
@@ -3536,6 +3591,23 @@ class RemoteHardwareTest(unittest.TestCase):
         self.assertFalse(state["pending_change"])
         self.assertFalse(state["reboot_required"])
         self.assertIn("mitigations=off", state["pending_kargs"])
+
+    def test_services_section_distante(self):
+        text = (
+            "::gablue:user_show\n"
+            "Id=opencode.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=active\n\n"
+            "::gablue:system_show\n"
+            "Id=sshd.service\nLoadState=loaded\n"
+            "UnitFileState=enabled\nActiveState=active\n\n"
+            "::gablue:choices\nlow_latency=1\n"
+            "::gablue:caps\nhelpers=1\nopencode=1\n"
+            "opencode_installed=1\n"
+        )
+        values = remote_hardware.parse_hardware(text, now=1762503600)
+        rows = {row["key"]: row for row in values["services"]}
+        self.assertEqual(rows["opencode"]["state"], "activé · tourne")
+        self.assertEqual(rows["ssh"]["state"], "activé · tourne")
 
     def test_boot_time_from_proc_stat(self):
         text = (

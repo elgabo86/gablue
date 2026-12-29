@@ -349,6 +349,7 @@ class InfoPanel(QFrame):
     filelight_requested = Signal(str)
     refresh_requested = Signal()
     kernel_requested = Signal()
+    services_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -456,19 +457,34 @@ class InfoPanel(QFrame):
         layout.addLayout(bottom)
 
         # Récap des services Gablue (activé au démarrage / tourne maintenant).
-        # Bloc entier masqué tant qu'aucun service n'est fourni (poste distant,
-        # qui n'a pas de récap).
-        self._services_block = QWidget(self)
+        # Section cliquable : ouvre la page Services (état + actions) du poste
+        # affiché (local ou distant). Bloc masqué tant qu'aucun service n'est
+        # fourni.
+        self._services_block = ClickFrame(self)
+        self._services_block.setObjectName("servicesSection")
+        self._services_block.clicked.connect(self.services_requested.emit)
         services_layout = QVBoxLayout(self._services_block)
-        services_layout.setContentsMargins(0, 0, 0, 0)
-        services_layout.setSpacing(1)
+        services_layout.setContentsMargins(12, 9, 12, 10)
+        services_layout.setSpacing(4)
+        services_header = QHBoxLayout()
+        services_header.setContentsMargins(0, 0, 0, 0)
+        services_header.setSpacing(8)
         self._services_title = QLabel("Services", self._services_block)
         self._services_title.setObjectName("specLabel")
         self._services_title.setToolTip(
             "Activé : démarre avec la session ou au boot du poste.\n"
             "Tourne : service en cours d'exécution."
         )
-        services_layout.addWidget(self._services_title)
+        services_header.addWidget(self._services_title)
+        services_header.addStretch(1)
+        services_link = ClickLabel("Gérer…", self._services_block)
+        services_link.setObjectName("link")
+        services_link.setToolTip(
+            "Ouvrir la page Services (état et actions) de ce poste"
+        )
+        services_link.clicked.connect(self.services_requested.emit)
+        services_header.addWidget(services_link)
+        services_layout.addLayout(services_header)
         self._services_grid = QGridLayout()
         self._services_grid.setContentsMargins(0, 0, 0, 0)
         self._services_grid.setHorizontalSpacing(28)
@@ -780,6 +796,10 @@ class InfoPanel(QFrame):
             self._services_lines.append(line)
         self._services_grid.setColumnStretch(0, 1)
         self._services_grid.setColumnStretch(1, 1)
+        self._services_block.setToolTip(
+            "Ouvrir la page Services (état et actions)"
+            if rows else ""
+        )
         self._services_block.setVisible(bool(rows))
 
     def set_disks(self, rows: list[dict], links: bool = True) -> None:
@@ -1140,6 +1160,7 @@ class HostCard(QFrame):
     update_requested = Signal(str, str)   # id du poste, type de mise à jour
     check_requested = Signal(str)         # id du poste : vérifier ses mises à jour
     settings_requested = Signal(str)
+    services_requested = Signal(str)
     clean_requested = Signal(str)
     btrfs_requested = Signal(str)
     thermal_requested = Signal(str)
@@ -1272,25 +1293,26 @@ class HostCard(QFrame):
         self.config_button.setIcon(QIcon.fromTheme("settings-configure"))
         self.config_button.setToolTip("Configuration et gestion de ce poste")
         menu = QMenu(self.config_button)
-        settings_menu = menu.addMenu("Réglages")
-        settings_menu.addAction(
+        # Même découpage par domaine que le poste local ; les actions d'un
+        # service vivent dans Services…, jamais en double dans le menu.
+        menu.addAction(
+            "Services…",
+            lambda: self.services_requested.emit(self.host["id"]),
+        )
+        menu.addAction(
             "Noyau et matériel…",
             lambda: self.settings_requested.emit(self.host["id"]),
         )
-        games_menu = settings_menu.addMenu("Jeux")
-        games_menu.addAction(
-            "Options de gwine…",
-            lambda: self.gwine_requested.emit(self.host["id"]),
+        material_menu = menu.addMenu("Matériel")
+        material_menu.addAction(
+            "Limite thermique NVMe…",
+            lambda: self.thermal_requested.emit(self.host["id"]),
         )
-        games_menu.addAction(
-            "MangoHud…",
-            lambda: self.mangohud_requested.emit(self.host["id"]),
-        )
-        games_menu.addAction(
+        material_menu.addAction(
             "Optimiser au premier plan…",
             lambda: self.booster_requested.emit(self.host["id"]),
         )
-        network_menu = settings_menu.addMenu("Réseau")
+        network_menu = menu.addMenu("Réseau")
         network_menu.addAction(
             "Tailscale…",
             lambda: self.tailscale_requested.emit(self.host["id"]),
@@ -1299,20 +1321,21 @@ class HostCard(QFrame):
             "Veille Wi-Fi…",
             lambda: self.wifi_powersave_requested.emit(self.host["id"]),
         )
-        # Compression et limite thermique sont des réglages du matériel,
-        # pas de l'entretien : ils rejoignent « Réglages », comme sur le
-        # poste local. GRUB, Secure Boot et le BIOS restent strictement
-        # locaux (firmware et console).
-        for label, signal in (
-            ("Compression Btrfs…", self.btrfs_requested),
-            ("Limite thermique NVMe…", self.thermal_requested),
-        ):
-            settings_menu.addAction(
-                label,
-                lambda _checked=False, target=signal: target.emit(
-                    self.host["id"]
-                ),
-            )
+        storage_menu = menu.addMenu("Stockage")
+        storage_menu.addAction(
+            "Compression Btrfs…",
+            lambda: self.btrfs_requested.emit(self.host["id"]),
+        )
+        games_menu = menu.addMenu("Lanceurs et jeux")
+        games_menu.addAction(
+            "Options de gwine…",
+            lambda: self.gwine_requested.emit(self.host["id"]),
+        )
+        games_menu.addAction(
+            "MangoHud…",
+            lambda: self.mangohud_requested.emit(self.host["id"]),
+        )
+        menu.addSeparator()
         menu.addAction(
             "Nettoyer le système…",
             lambda: self.clean_requested.emit(self.host["id"]),
@@ -1523,43 +1546,54 @@ class LocalConfigMenu(QMenu):
     login_screen_requested = Signal()
     session_mode_requested = Signal()
     tailscale_requested = Signal()
-    share_requested = Signal()
     wifi_powersave_requested = Signal()
-    sshd_requested = Signal()
-    avahi_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__("Configuration", parent)
 
-        settings_menu = self.addMenu("Réglages")
-        settings_menu.addAction(
-            "Noyau et matériel…", self.kernel_requested.emit
-        )
-        settings_menu.addAction(
-            "Services et pilotes…", self.services_requested.emit
-        )
-        settings_menu.addAction(
-            "Mises à jour automatiques…", self.updates_requested.emit
-        )
-        settings_menu.addAction(
-            "Variante de l'image…", self.variant_requested.emit
-        )
-        settings_menu.addAction(
-            "Session graphique…", self.session_mode_requested.emit
-        )
-        settings_menu.addAction(
-            "Écran de connexion…", self.login_screen_requested.emit
-        )
+        # Une seule entrée par domaine ; les actions d'un service vivent dans
+        # la page Services, pas en double dans le menu. Ordre identique à la
+        # carte d'un poste distant.
+        self.addAction("Services…", self.services_requested.emit)
+        self.addAction("Noyau et matériel…", self.kernel_requested.emit)
 
-        # Tout ce qui se règle vit dans « Réglages », comme sur une carte de
-        # poste distant (qui y met déjà Jeux et Réseau) : le démarrage n'est
-        # pas une catégorie concurrente, c'est un réglage de la machine.
-        boot_menu = settings_menu.addMenu("Démarrage")
+        boot_menu = self.addMenu("Démarrage")
         boot_menu.addAction("Menu GRUB…", self.grub_requested.emit)
         boot_menu.addAction("Secure Boot…", self.secureboot_requested.emit)
+        boot_menu.addAction(
+            "Démarrer sur un autre système…",
+            self.bootselect_requested.emit,
+        )
+        boot_menu.addAction(
+            "Redémarrer dans le BIOS…", self.firmware_requested.emit
+        )
 
+        material_menu = self.addMenu("Matériel")
+        material_menu.addAction(
+            "Limite thermique NVMe…", self.thermal_requested.emit
+        )
+        # Uniquement là où ryzenadj agit : un CPU Ryzen avec l'outil présent.
+        # Sur les autres postes, l'entrée n'a aucun sens et n'est pas proposée.
+        if ryzenadj_available():
+            material_menu.addAction(
+                "Limite de température CPU…", self.ryzen_requested.emit
+            )
+        material_menu.addAction(
+            "Optimiser au premier plan…", self.booster_requested.emit
+        )
 
-        games_menu = settings_menu.addMenu("Jeux")
+        network_menu = self.addMenu("Réseau")
+        network_menu.addAction("Tailscale…", self.tailscale_requested.emit)
+        network_menu.addAction(
+            "Veille Wi-Fi…", self.wifi_powersave_requested.emit
+        )
+
+        storage_menu = self.addMenu("Stockage")
+        storage_menu.addAction(
+            "Compression Btrfs…", self.btrfs_requested.emit
+        )
+
+        games_menu = self.addMenu("Lanceurs et jeux")
         games_menu.addAction(
             "Lanceur de jeux…", self.glauncher_requested.emit
         )
@@ -1568,69 +1602,26 @@ class LocalConfigMenu(QMenu):
         games_menu.addAction(
             "Enregistreur et replay…", self.capture_requested.emit
         )
-        games_menu.addAction(
-            "Optimiser au premier plan…", self.booster_requested.emit
+
+        system_menu = self.addMenu("Système")
+        system_menu.addAction(
+            "Mises à jour automatiques…", self.updates_requested.emit
+        )
+        system_menu.addAction(
+            "Variante de l'image…", self.variant_requested.emit
+        )
+        system_menu.addAction(
+            "Session graphique…", self.session_mode_requested.emit
+        )
+        system_menu.addAction(
+            "Écran de connexion…", self.login_screen_requested.emit
         )
 
-        network_menu = settings_menu.addMenu("Réseau")
-        network_menu.addAction("Tailscale…", self.tailscale_requested.emit)
-        network_menu.addAction(
-            "Veille Wi-Fi…", self.wifi_powersave_requested.emit
-        )
-        network_menu.addAction("Partage local…", self.share_requested.emit)
-        network_menu.addSeparator()
-        # Même état que le panneau « Accès à ce poste » : le libellé dit le
-        # geste, jamais une case à cocher qui se désynchronise.
-        self.sshd_action = network_menu.addAction("Activer le serveur SSH")
-        self.sshd_action.triggered.connect(self.sshd_requested.emit)
-        self.avahi_action = network_menu.addAction("Annoncer ce poste en SSH")
-        self.avahi_action.triggered.connect(self.avahi_requested.emit)
-
-        # Compression, limites thermiques : ce sont des réglages du matériel,
-        # pas de l'entretien. Ils ferment « Réglages », comme sur un poste
-        # distant ; « Nettoyer le système » reste seul, en action directe
-        # (un sous-menu à une entrée n'apprenait rien).
-        settings_menu.addAction(
-            "Compression Btrfs…", self.btrfs_requested.emit
-        )
-        settings_menu.addAction(
-            "Limite thermique NVMe…", self.thermal_requested.emit
-        )
-        # Uniquement là où ryzenadj agit : un CPU Ryzen avec l'outil présent.
-        # Sur les autres postes, l'entrée n'a aucun sens et n'est pas proposée.
-        if ryzenadj_available():
-            settings_menu.addAction(
-                "Limite de température CPU…", self.ryzen_requested.emit
-            )
-
-        # Même ordre et mêmes séparateurs qu'un poste distant : Réglages,
-        # Nettoyer le système…, Applications…, puis Actions à part.
+        self.addSeparator()
         self.addAction(
             "Nettoyer le système…", self.clean_requested.emit
         )
         self.addAction("Applications…", self.apps_requested.emit)
-        self.addSeparator()
-        actions_menu = self.addMenu("Actions")
-        actions_menu.addAction(
-            "Démarrer sur un autre système…",
-            self.bootselect_requested.emit,
-        )
-        actions_menu.addAction(
-            "Redémarrer dans le BIOS…", self.firmware_requested.emit
-        )
-
-    def set_access_state(self, sshd: tuple[bool, bool],
-                         avahi: tuple[bool, bool]) -> None:
-        """Reflète serveur SSH et annonce locale dans le menu Réseau."""
-        active, _enabled = sshd
-        self.sshd_action.setText(
-            "Désactiver le serveur SSH" if active else "Activer le serveur SSH"
-        )
-        published, _daemon = avahi
-        self.avahi_action.setText(
-            "Ne plus annoncer ce poste" if published
-            else "Annoncer ce poste en SSH"
-        )
 
 
 class LocalCard(QFrame):

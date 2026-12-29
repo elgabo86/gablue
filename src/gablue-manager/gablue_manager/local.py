@@ -2697,6 +2697,150 @@ def services_recap() -> list[dict]:
     )
 
 
+def _parse_marked_sections(text: str) -> dict[str, str]:
+    """Découpe une sortie balisée `::gablue:<nom>` en sections de texte."""
+    sections: dict[str, list[str]] = {}
+    current = ""
+    for line in (text or "").splitlines():
+        if line.startswith("::gablue:"):
+            current = line[len("::gablue:"):].strip()
+            sections.setdefault(current, [])
+        elif current:
+            sections[current].append(line)
+    return {key: "\n".join(lines) for key, lines in sections.items()}
+
+
+def _parse_flags(text: str) -> dict[str, str]:
+    """Lignes `clé=valeur` d'une section de sonde."""
+    values: dict[str, str] = {}
+    for line in (text or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip():
+            values[key.strip()] = value.strip()
+    return values
+
+
+def services_probe_script() -> str:
+    """Sonde unique (SSH) : état système des services, bascules et capacités.
+
+    Reprend exactement les deux `systemctl show` du poste local
+    (`services_recap_from`), les états des cases (`services_choices`) et les
+    disponibilités des helpers : une seule exécution, une seule analyse
+    (`parse_services_probe`), utilisée par la page Services d'un poste distant
+    et par « Matériel et système » (sections `::gablue:*`).
+    """
+    user_units = " ".join(
+        unit for _, _, unit, scope in SERVICE_RECAP if scope == "user"
+    )
+    system_units = " ".join(
+        unit for _, _, unit, scope in SERVICE_RECAP if scope == "system"
+    )
+    helpers = " && ".join(
+        f"[ -f {path} ]"
+        for path in (SERVICE_HELPER, LOW_LATENCY_HELPER, BROADCOM_HELPER,
+                     ATUIN_HELPER)
+    )
+    return f"""echo '::gablue:user_show'
+systemctl --user show -p Id -p LoadState -p UnitFileState -p ActiveState {user_units} 2>/dev/null || true
+echo '::gablue:system_show'
+systemctl show -p Id -p LoadState -p UnitFileState -p ActiveState {system_units} 2>/dev/null || true
+echo '::gablue:choices'
+printf 'low_latency=%s\\n' "$([ -f {LOW_LATENCY_FILE} ] && echo 1 || echo 0)"
+printf 'broadcom_wl=%s\\n' "$([ -f {BROADCOM_WL_FILE} ] && echo 1 || echo 0)"
+printf 'atuin=%s\\n' "$(grep -q 'atuin init bash' "$HOME/.bashrc" 2>/dev/null && echo 1 || echo 0)"
+printf 'gshine=%s\\n' "$({GSHINE_HELPER} status >/dev/null 2>&1 && echo 1 || echo 0)"
+printf 'opencode=%s\\n' "$({OPENCODE_HELPER} status >/dev/null 2>&1 && echo 1 || echo 0)"
+printf 'pad_menu=%s\\n' "$({PAD_HELPER} menu status >/dev/null 2>&1 && echo 1 || echo 0)"
+printf 'pad_shortcuts=%s\\n' "$({PAD_HELPER} shortcuts status >/dev/null 2>&1 && echo 1 || echo 0)"
+printf 'pad_inhibit=%s\\n' "$({PAD_HELPER} inhibit status >/dev/null 2>&1 && echo 1 || echo 0)"
+echo '::gablue:caps'
+printf 'helpers=%s\\n' "$({helpers} && echo 1 || echo 0)"
+printf 'pad=%s\\n' "$([ -f {PAD_HELPER} ] && echo 1 || echo 0)"
+printf 'gshine=%s\\n' "$([ -f {GSHINE_HELPER} ] && echo 1 || echo 0)"
+printf 'opencode=%s\\n' "$([ -f {OPENCODE_HELPER} ] && echo 1 || echo 0)"
+if [ -x "$HOME/.local/bin/opencode" ] || [ -x /home/linuxbrew/.linuxbrew/bin/opencode ] || [ -x /home/linuxbrew/.linuxbrew/bin/opencode2 ] || [ -x /usr/local/bin/opencode ] || [ -x /usr/bin/opencode ] || command -v opencode >/dev/null 2>&1; then echo 'opencode_installed=1'; else echo 'opencode_installed=0'; fi
+if command -v gablue-share >/dev/null 2>&1 || [ -x /usr/bin/gablue-share ] || [ -x /usr/local/bin/gablue-share ]; then echo 'share_installed=1'; else echo 'share_installed=0'; fi
+printf 'avahi_published=%s\\n' "$([ -f {AVAHI_SERVICE_FILE} ] && echo 1 || echo 0)"
+echo '::gablue:variant_status'
+rpm-ostree status --json 2>/dev/null || echo '{{}}'
+"""
+
+
+def parse_services_probe(text: str) -> dict:
+    """Analyse la sonde `services_probe_script` (fonction pure, testée).
+
+    Rend `rows` (même forme que `services_recap`), `choices` (cases de la page
+    Services), `caps` (helpers/variante/disponibilités) et `avahi_daemon`.
+    """
+    sections = _parse_marked_sections(text)
+    flags = _parse_flags(sections.get("choices", ""))
+    caps_raw = _parse_flags(sections.get("caps", ""))
+    caps = {
+        "ok": caps_raw.get("helpers") == "1",
+        "variant": parse_variant(sections.get("variant_status", "")),
+        "pad": caps_raw.get("pad") == "1",
+        "gshine": caps_raw.get("gshine") == "1",
+        "opencode": caps_raw.get("opencode") == "1",
+        "opencode_installed": caps_raw.get("opencode_installed") == "1",
+        "share_installed": caps_raw.get("share_installed") == "1",
+        "avahi_published": caps_raw.get("avahi_published") == "1",
+    }
+    rows = services_recap_from(
+        sections.get("user_show", ""),
+        sections.get("system_show", ""),
+        opencode_running=False,
+        opencode_installed=caps["opencode_installed"],
+    )
+    row_map = {row["key"]: row for row in rows}
+    choices = {
+        "displaylink": bool(row_map.get("displaylink", {}).get("enabled")),
+        "docker": bool(row_map.get("docker", {}).get("enabled")),
+        "low_latency": flags.get("low_latency") == "1",
+        "broadcom_wl": flags.get("broadcom_wl") == "1",
+        "atuin": flags.get("atuin") == "1",
+        "gshine": caps["gshine"] and flags.get("gshine") == "1",
+        "opencode": (
+            caps["opencode"] and caps["opencode_installed"]
+            and flags.get("opencode") == "1"
+        ),
+        "pad_menu": caps["pad"] and flags.get("pad_menu") == "1",
+        "pad_shortcuts": caps["pad"] and flags.get("pad_shortcuts") == "1",
+        "pad_inhibit": caps["pad"] and flags.get("pad_inhibit") == "1",
+    }
+    return {
+        "rows": rows,
+        "choices": choices,
+        "caps": caps,
+        "avahi_daemon": bool(row_map.get("avahi", {}).get("active")),
+    }
+
+
+def services_state_local() -> dict:
+    """Même état que `parse_services_probe`, lu directement sur ce poste."""
+    variant = local_variant()
+    rows = services_recap()
+    published, daemon = avahi_publish_state()
+    return {
+        "rows": rows,
+        "choices": services_choices(),
+        "caps": {
+            "ok": services_helpers_available(),
+            "variant": variant,
+            "pad": pad_available(),
+            "gshine": gshine_available(),
+            "opencode": opencode_available(),
+            "opencode_installed": opencode_installed(),
+            "share_installed": bool(
+                shutil.which("gablue-share")
+                or Path("/usr/bin/gablue-share").exists()
+                or Path("/usr/local/bin/gablue-share").exists()
+            ),
+            "avahi_published": published,
+        },
+        "avahi_daemon": daemon,
+    }
+
+
 def pad_available() -> bool:
     """Le helper des options manette est-il installé (image à jour) ?"""
     return Path(PAD_HELPER).is_file()
@@ -3896,6 +4040,18 @@ def system_apply_script(changes: dict[str, bool]) -> str:
                 f"{PAD_HELPER} {option} "
                 + ("on" if changes[key] else "off")
             ]))
+    # Accès au poste (page Services) : règles sudoers exactes de l'image.
+    if "sshd" in changes:
+        steps.append(("Serveur SSH", [
+            "sudo -n /usr/bin/systemctl "
+            + ("enable" if changes["sshd"] else "disable")
+            + " sshd.service --now"
+        ]))
+    if "avahi" in changes:
+        steps.append(("Annonce locale", [
+            f"sudo -n {AVAHI_HELPER} "
+            + ("on" if changes["avahi"] else "off")
+        ]))
     return _steps_script(steps)
 
 
