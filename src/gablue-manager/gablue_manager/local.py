@@ -21,7 +21,8 @@ from .constants import (
     CPUID_EMU_BLACKLIST,
     CPUID_EMU_CONF, CPUID_EMU_HELPER, GRUB_HELPER,
     GSHINE_HELPER, GWINE_IMAGE_BINARY, HWINFO_HELPER,
-    NVME_THERMAL_HELPER, OPENCODE_HELPER, PAD_HELPER, RYZENADJ_BINARY, RYZENADJ_HELPER,
+    NVME_THERMAL_HELPER, OPENCODE_HELPER, PAD_HELPER, PAD_USB_HELPER,
+    RYZENADJ_BINARY, RYZENADJ_HELPER,
     RYZENADJ_SERVICE,
     SECUREBOOT_HELPER,
     KARG_BT_ERTM, KARG_CLEARCPUID,
@@ -2753,9 +2754,11 @@ printf 'opencode=%s\\n' "$({OPENCODE_HELPER} status >/dev/null 2>&1 && echo 1 ||
 printf 'pad_menu=%s\\n' "$({PAD_HELPER} menu status >/dev/null 2>&1 && echo 1 || echo 0)"
 printf 'pad_shortcuts=%s\\n' "$({PAD_HELPER} shortcuts status >/dev/null 2>&1 && echo 1 || echo 0)"
 printf 'pad_inhibit=%s\\n' "$({PAD_HELPER} inhibit status >/dev/null 2>&1 && echo 1 || echo 0)"
+printf 'pad_usb=%s\\n' "$({PAD_USB_HELPER} status >/dev/null 2>&1 && echo 1 || echo 0)"
 echo '::gablue:caps'
 printf 'helpers=%s\\n' "$({helpers} && echo 1 || echo 0)"
 printf 'pad=%s\\n' "$([ -f {PAD_HELPER} ] && echo 1 || echo 0)"
+printf 'pad_usb=%s\\n' "$([ -f {PAD_USB_HELPER} ] && echo 1 || echo 0)"
 printf 'gshine=%s\\n' "$([ -f {GSHINE_HELPER} ] && echo 1 || echo 0)"
 printf 'opencode=%s\\n' "$([ -f {OPENCODE_HELPER} ] && echo 1 || echo 0)"
 if [ -x "$HOME/.local/bin/opencode" ] || [ -x /home/linuxbrew/.linuxbrew/bin/opencode ] || [ -x /home/linuxbrew/.linuxbrew/bin/opencode2 ] || [ -x /usr/local/bin/opencode ] || [ -x /usr/bin/opencode ] || command -v opencode >/dev/null 2>&1; then echo 'opencode_installed=1'; else echo 'opencode_installed=0'; fi
@@ -2779,6 +2782,7 @@ def parse_services_probe(text: str) -> dict:
         "ok": caps_raw.get("helpers") == "1",
         "variant": parse_variant(sections.get("variant_status", "")),
         "pad": caps_raw.get("pad") == "1",
+        "pad_usb": caps_raw.get("pad_usb") == "1",
         "gshine": caps_raw.get("gshine") == "1",
         "opencode": caps_raw.get("opencode") == "1",
         "opencode_installed": caps_raw.get("opencode_installed") == "1",
@@ -2806,6 +2810,7 @@ def parse_services_probe(text: str) -> dict:
         "pad_menu": caps["pad"] and flags.get("pad_menu") == "1",
         "pad_shortcuts": caps["pad"] and flags.get("pad_shortcuts") == "1",
         "pad_inhibit": caps["pad"] and flags.get("pad_inhibit") == "1",
+        "pad_usb": caps["pad_usb"] and flags.get("pad_usb") == "1",
     }
     return {
         "rows": rows,
@@ -2827,6 +2832,7 @@ def services_state_local() -> dict:
             "ok": services_helpers_available(),
             "variant": variant,
             "pad": pad_available(),
+            "pad_usb": pad_usb_available(),
             "gshine": gshine_available(),
             "opencode": opencode_available(),
             "opencode_installed": opencode_installed(),
@@ -2855,6 +2861,27 @@ def pad_option_active(option: str) -> bool:
     try:
         result = subprocess.run(
             [PAD_HELPER, option, "status"], capture_output=True, text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def pad_usb_available() -> bool:
+    """Le helper système du cable pairing USB est-il installé ?"""
+    return Path(PAD_USB_HELPER).is_file()
+
+
+def pad_usb_option_active() -> bool:
+    """« Appairer les manettes au branchement USB » (défaut : activé).
+
+    `gablue-pad-usb status` sort 0 quand l'option est active (fichier absent
+    = on) ; lecture sans privilège, le fichier est en 0644.
+    """
+    try:
+        result = subprocess.run(
+            [PAD_USB_HELPER, "status"], capture_output=True, text=True,
             timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -3980,6 +4007,9 @@ def services_choices() -> dict:
         "pad_menu": pad_option_active("menu") if pad else False,
         "pad_shortcuts": pad_option_active("shortcuts") if pad else False,
         "pad_inhibit": pad_option_active("inhibit") if pad else False,
+        "pad_usb": (
+            pad_usb_option_active() if pad_usb_available() else False
+        ),
     }
 
 
@@ -4040,6 +4070,13 @@ def system_apply_script(changes: dict[str, bool]) -> str:
                 f"{PAD_HELPER} {option} "
                 + ("on" if changes[key] else "off")
             ]))
+    if "pad_usb" in changes:
+        # Option système/root (fichier /etc/gablue/pad-usb.conf relu par le
+        # BlueZ patché Gablue) : règle sudoers exacte de l'image.
+        steps.append(("Appairer les manettes au branchement USB", [
+            f"sudo -n {PAD_USB_HELPER} "
+            + ("on" if changes["pad_usb"] else "off")
+        ]))
     # Accès au poste (page Services) : règles sudoers exactes de l'image.
     if "sshd" in changes:
         steps.append(("Serveur SSH", [

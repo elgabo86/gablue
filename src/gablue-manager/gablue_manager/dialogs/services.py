@@ -80,6 +80,12 @@ CHOICE_LABELS = {
         "Blocage de la veille",
         "L'écran ne se verrouille pas tant qu'une manette est connectée.",
     ),
+    "pad_usb": (
+        "Appairer les manettes au branchement USB",
+        "Prépare l'appairage Bluetooth d'une manette Sony branchée en USB, "
+        "sans redémarrage Bluetooth ; elle reste jouable en USB. Désactivé : "
+        "aucune lecture/écriture de la manette ni demande d'appairage.",
+    ),
 }
 
 # Mot affiché dans la confirmation, selon l'état de la case.
@@ -98,6 +104,9 @@ CHOICE_STATE = {
     "pad_inhibit": {
         True: "la veille bloquée", False: "la veille autorisée",
     },
+    "pad_usb": {
+        True: "l'appairage USB : activé", False: "l'appairage USB : désactivé",
+    },
 }
 
 # Valeur recommandée pour la machine : les réglages de confort Gablue allumés.
@@ -115,6 +124,7 @@ class ServicesDialog(QDialog):
     ROWS = (
         "displaylink", "docker", "low_latency", "broadcom_wl", "atuin",
         "gshine", "opencode", "pad_menu", "pad_shortcuts", "pad_inhibit",
+        "pad_usb",
     )
 
     def __init__(self, parent=None, host: dict | None = None):
@@ -270,6 +280,7 @@ class ServicesDialog(QDialog):
             "ok": bool(caps.get("ok")),
             "variant": str(caps.get("variant") or ""),
             "pad": bool(caps.get("pad")),
+            "pad_usb": bool(caps.get("pad_usb")),
             "gshine": bool(caps.get("gshine")),
             "opencode": bool(caps.get("opencode")),
             "opencode_bin": bool(caps.get("opencode_installed")),
@@ -359,6 +370,7 @@ class ServicesDialog(QDialog):
         helpers = bool(self.state.get("ok"))
         variant = str(self.state.get("variant", ""))
         pad = bool(self.state.get("pad"))
+        pad_usb = bool(self.state.get("pad_usb"))
         gshine = bool(self.state.get("gshine"))
         opencode = bool(self.state.get("opencode"))
         opencode_bin = bool(self.state.get("opencode_bin"))
@@ -372,17 +384,24 @@ class ServicesDialog(QDialog):
             check.blockSignals(True)
             check.setChecked(bool(choices.get(key)))
             check.blockSignals(False)
-            # Le helper du pad a son propre contrôle : absent (image
-            # antérieure), les trois cases sont grisées ensemble sans
-            # condamner le reste.
-            is_pad = key.startswith("pad_")
+            # Le helper utilisateur du pad a son propre contrôle : absent
+            # (image antérieure), ses trois cases sont grisées ensemble sans
+            # condamner le reste ; l'option système USB a le sien.
+            is_pad = key in ("pad_menu", "pad_shortcuts", "pad_inhibit")
+            is_pad_usb = key == "pad_usb"
             is_gshine = key == "gshine"
             is_opencode = key == "opencode"
             check.setEnabled(
-                helpers and (not is_pad or pad) and (not is_gshine or gshine)
+                helpers and (not is_pad or pad)
+                and (not is_pad_usb or pad_usb)
+                and (not is_gshine or gshine)
                 and (not is_opencode or (opencode and opencode_bin))
             )
             if is_pad and helpers and not pad:
+                check.setToolTip(
+                    "Helper absent de cette image — reconstruction requise."
+                )
+            if is_pad_usb and helpers and not pad_usb:
                 check.setToolTip(
                     "Helper absent de cette image — reconstruction requise."
                 )

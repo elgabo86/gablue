@@ -26,7 +26,7 @@ d'animation KWin à attendre. Mesuré : premier tampon 6 ms, panneau en place
 | `gate/` | démon root + programme BPF LSM qui coupe les lectures `hidraw`/`js` pendant le menu, et `padnodes.sh` (inventaire js/hidraw par périphérique physique) | `/usr/libexec/gablue-pad/gpad-gate` (+ `.bpf.o`, `gate/padnodes.sh`) |
 | `mouse/` | mode souris/clavier (Home+R3) : **grabbe** le node evdev de la manette et **coupe** ses nodes js/hidraw par le gate, pour que le jeu ne la reçoive plus pendant qu'on pointe | `/usr/bin/gpad-mouse` |
 | `login/` | écran de connexion : pointeur manette (`gpad-login`) et pont du greeter (`login-bridge.sh` : thème sombre, clavier visuel ouvert **au premier mouvement** d'une manette, jamais à son simple branchement) | `/usr/bin/gpad-login`, `/usr/libexec/gablue-pad/login-bridge.sh` |
-| `usb/` | `gablue-pad-usb` : re-probe le HID USB d'une manette Sony resté sans driver (refus « Duplicate device »), dès que plus aucun HID Bluetooth ne tient le MAC | `/usr/libexec/gablue-pad/gablue-pad-usb` |
+| `usb/` | `gablue-pad-usb` : re-probe le HID USB d'une manette Sony resté sans driver (refus « Duplicate device »), dès que plus aucun HID Bluetooth ne tient le MAC ; `on|off|status` pour l'interrupteur système « Appairer les manettes au branchement USB » | `/usr/libexec/gablue-pad/gablue-pad-usb` |
 | `inhibit/` | inhibition de l'écran tant qu'une manette est connectée ; en session console, tenue en permanence (`GPAD_INHIBIT_TOUJOURS=1`, lancée par `gablue-gaming-session`) | `/usr/bin/gpad-inhibit` |
 | `rumble/` | impulsion FF_RUMBLE (confirmation de sauvegarde de replay) | `/usr/bin/gpad-rumble` |
 | `shot/` | capture d'écran par appel direct à KWin (`ScreenShot2`, sans pointeur, ~40 ms) | `/usr/bin/gpad-shot` |
@@ -209,6 +209,64 @@ Décisions, dans cet ordre :
   impossible à distinguer d'une session figée. Seul un appui PS relance une
   session muette.
 
+## Appairage Bluetooth au branchement USB (cable pairing, 29/12/2026)
+
+Une manette Sony branchée en USB (DualSense `054c:0ce6`, DualSense Edge
+`054c:0df2`, DualShock 4 v1 `054c:05c4` et v2 `054c:09cc`, clones couverts par
+ces PID) est préparée pour le Bluetooth **sans redémarrage de
+`bluetooth.service`** — un
+restart couperait les autres appareils Bluetooth déjà connectés (clavier,
+casque, manette en cours). Au débranchement puis un appui PS, elle se connecte
+directement, HID complet (sticks + pavé tactile), **sans agent KDE ni prompt** :
+le branchement USB vaut autorisation, y compris en session jeu `gablue-gaming`
+où aucun agent BlueZ n'existe.
+
+Mécanique (patch `src/bluez/bluez.patch`, compilé dans le `bluetoothd` de
+l'image par l'étape `bluez-build` — voir `files/scripts/AGENTS.md`) :
+
+- le plugin `sixaxis` écoute les événements udev `hidraw` ; il lit l'adresse de
+  la manette et l'adresse d'hôte qu'elle stocke (`0x09` DualSense, `0x12` DS4) ;
+- **décision par l'adresse stockée dans la manette**, pas par BlueZ seul :
+  - déjà liée à cet adaptateur et entrée BlueZ saine (`HID_UUID` + trusted ou
+    connectée) → rien à faire ;
+  - sinon (entrée BlueZ absente, incomplète, ou manette liée à un autre hôte)
+    → entrée BlueZ périmée retirée (`btd_adapter_remove_device`), device
+    recréé avec nom/PnP, `temporary=false`, `CablePairing=true`,
+    `Trusted=true` ; l'adresse de l'adaptateur et une **clé zéro** sont
+    écrites dans la manette (BlueZ négocie la vraie clé au premier
+    appairage), puis l'état Bluetooth DualSense est activé (`0x08=1`) ;
+- côté BlueZ : `process_auth_queue` accepte sans agent un device
+  `CablePairing` et `device_confirm_passkey` confirme automatiquement ; le
+  serveur input abaisse son niveau de sécurité comme pour le cable pairing
+  DS4 stock ; `server_set_cable_pairing` est appelé sans redémarrage ;
+- la manette reste **jouable en USB** pendant la préparation (lecture/écriture
+  de feature reports hidraw, sans toucher au pilote `hid-playstation`) ;
+- **toutes les versions DS4** gardent le flux stock `sixaxis` (table `05c4` et
+  `09cc` + clones de même PID) ; après `0x13`, le commit `0x14 02` est envoyé
+  en best-effort (exigé par certains clones, ignoré par une vraie DS4).
+
+Option **« Appairer les manettes au branchement USB »** (Gablue Manager, page
+Services, activée par défaut) : `/etc/gablue/pad-usb.conf` (`enabled=on|off`,
+fichier absent = activé), écrit par `/usr/libexec/gablue-pad/gablue-pad-usb
+on|off|status` en `sudo -n` (règle sudoers exacte). Le plugin relit ce fichier
+à chaque branchement et **avant tout `open()` hidraw** : désactivée, aucune
+lecture/écriture de la manette, aucun agent BlueZ, aucun prompt ; les manettes
+déjà appairées ne sont pas touchées. Réactivée, le helper rejoue l'événement
+udev des hidraw Sony déjà branchés (préparation immédiate sans rebrancher).
+
+Limites et maintenance :
+
+- BlueZ stock ne sait pas préparer une DualSense sans restart (HID refusé
+  « unknown device » : `sixaxis.h` ne connaît pas `054c:0ce6`/`0df2`, le
+  profil input n'est pas créé avant SDP) ; le patch upstream retenu est adapté
+  de `5bc17a3` + `99b6f0c` à BlueZ 5.88 ;
+- l'étape de build suit **toujours la version BlueZ de Fedora courante** et
+  échoue (build rouge) si le patch ne s'applique/compile plus ou si la version
+  compilée ne correspond pas au paquet `bluez` final — jamais de BlueZ périmé
+  livré en silence ;
+- réversible : retirer l'étape `bluez-build`/`bluez-install` du Containerfile
+  (et le patch) revient au BlueZ stock Fedora.
+
 ## Ordre des manettes : NON (décision utilisateur, 23/11/2026)
 
 Attribuer un **numéro de joueur** (manette 1, 2…) n'est pas fait et ne sera pas
@@ -234,6 +292,12 @@ absente = on) et envoie SIGHUP au service, qui relit à chaud :
 `gablue-pad off` reste le coupe-circuit complet (masque systemd utilisateur, il
 l'emporte sur l'activation de l'image) ; un masque posé sur l'ancien service
 `gablue-gamepadshortcuts` est migré une fois.
+
+L'option **système/root** « Appairer les manettes au branchement USB » est
+distincte des options utilisateur ci-dessus : `/usr/libexec/gablue-pad/
+gablue-pad-usb on|off|status` et `/etc/gablue/pad-usb.conf` (page Services de
+Gablue Manager, local et distant ; voir « Appairage Bluetooth au branchement
+USB »).
 
 ## Gestes
 
@@ -588,8 +652,13 @@ Trois pièges payés, à ne pas réintroduire :
 - Gate BPF : étape `gpad-gate-build` (`files/scripts/build-gpad-gate`),
   `vmlinux.h` **épinglé** dans `gate/` (dump BTF du noyau OGC : ne jamais le
   régénérer depuis la machine de build, le layout d'inode différerait).
-- Côté image : `files/scripts/build-c` compile et installe, `files/scripts/systemd`
+- Côté image : `files/scripts/build-c` compile et installe (et vérifie la
+  présence de `/usr/libexec/gablue-pad/gablue-pad-usb`), `files/scripts/systemd`
   active les deux unités, `files/scripts/post-install` pose les `+x`.
+- BlueZ patché : étape `bluez-build` (`files/scripts/bluez` +
+  `src/bluez/bluez.patch`), binaire recopié dans l'image finale par
+  `files/scripts/bluez-install` après contrôle de version exacte du paquet
+  `bluez` ; détail et maintenance → `files/scripts/AGENTS.md`.
 
 ## Banc (hors image)
 

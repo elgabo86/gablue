@@ -23,16 +23,68 @@ Le câble ne fait que charger tant que la manette tient le MAC ; le HID USB est
 Lancé par udev (apparition/disparition d'un HID Sony) et par un timer de 30 s
 en filet. Aucun démon, aucune lecture continue : deux listes sysfs, un `bind`
 seulement quand il y a un HID USB orphelin.
+
+Option « Appairer les manettes au branchement USB » (Gablue Manager, service
+système/root) : `gablue-pad-usb on|off|status` écrit/relit
+`/etc/gablue/pad-usb.conf` (absent = activé). Le plugin `sixaxis` du BlueZ
+patché Gablue lit ce fichier à chaque branchement : désactivé, il ne touche à
+aucune manette USB (aucune lecture/écriture hidraw, aucun agent BlueZ, aucun
+prompt) ; les manettes déjà appairées ne sont pas touchées. Réactivée, l'option
+rejoue l'événement udev des manettes Sony actuellement branchées.
 """
 
 import fcntl
+import glob
 import os
+import subprocess
 import sys
 
 HID_BUS_DIR = "/sys/bus/hid/devices"
 DRIVER_BIND = "/sys/bus/hid/drivers/playstation/bind"
 VERROU = "/run/gablue-pad/usb.lock"
 SONY_VID = 0x054C
+CONF = "/etc/gablue/pad-usb.conf"
+
+
+def option_active():
+    """Option activée ? Fichier absent/illisible = défaut de l'image (on)."""
+    try:
+        with open(CONF, encoding="ascii") as f:
+            for ligne in f:
+                cle, sep, val = ligne.strip().partition("=")
+                if sep and cle.strip() == "enabled":
+                    return val.strip().lower() not in (
+                        "off", "0", "false", "no",
+                    )
+    except OSError:
+        pass
+    return True
+
+
+def option_ecrire(actif):
+    """Écriture atomique root, 0644 (relu par bluetoothd/le manager)."""
+    dossier = os.path.dirname(CONF)
+    os.makedirs(dossier, exist_ok=True)
+    tmp = os.path.join(dossier, ".pad-usb.conf.tmp")
+    with open(tmp, "w", encoding="ascii") as f:
+        f.write("enabled=%s\n" % ("on" if actif else "off"))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, CONF)
+
+
+def rejouer_udev():
+    """Réévalue les manettes Sony déjà branchées (plugin udev de bluetoothd)."""
+    for hidraw in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            with open(os.path.join(hidraw, "device", "uevent"),
+                      encoding="ascii") as f:
+                uevent = f.read()
+        except OSError:
+            continue
+        if "HID_ID=0003:0000054C:" in uevent:
+            subprocess.run(
+                ["udevadm", "trigger", "--action=add", hidraw], check=False,
+            )
 
 
 def journal(msg):
@@ -88,6 +140,26 @@ def principal():
 
 
 def main():
+    if len(sys.argv) > 1:
+        action = sys.argv[1]
+        if action == "status":
+            actif = option_active()
+            print("on" if actif else "off")
+            return 0 if actif else 1
+        if action in ("on", "off"):
+            if os.geteuid() != 0:
+                journal("option %s : root requis" % action)
+                return 1
+            actif = action == "on"
+            option_ecrire(actif)
+            if actif:
+                rejouer_udev()
+            print("Appairage USB des manettes : %s"
+                  % ("activé" if actif else "désactivé"))
+            return 0
+        print(__doc__, file=sys.stderr)
+        return 2
+
     os.makedirs(os.path.dirname(VERROU), exist_ok=True)
     with open(VERROU, "w") as verrou:
         try:
@@ -95,7 +167,8 @@ def main():
         except OSError:
             return          # une exécution concurrente (timer/udev) est en cours
         principal()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

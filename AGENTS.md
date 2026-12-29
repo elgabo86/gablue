@@ -62,6 +62,7 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── main.c                          # Source amont Lumice/artitux (AGPL-3.0)
 │   │   ├── Makefile                        # Compilation kernel (Kbuild)
 │   │   └── NOTICE                          # Provenance, commit et SHA256
+│   ├── bluez/                              # Patch BlueZ (cable pairing DualSense/DS4, option pad-usb)
 │   ├── composefs-fix/                      # Correction espace libre Dolphin sur composefs
 │   │   ├── composefs-fix.c                 # Hook LD_PRELOAD (intercepte statfs/statvfs)
 │   │   └── Makefile                        # Compilation (.so)
@@ -72,7 +73,7 @@ Le projet construit 6 variantes distinctes :
 │   ├── ds2xbox/                           # Sources C du convertisseur DualSense → Xbox
 │   │   ├── ds2xbox.c                      # Programme principal (evdev, uinput)
 │   │   └── Makefile                       # Compilation
-│   ├── gablue-pad/                        # Overlay manette (remplace gamepadshortcuts)
+│   ├── gablue-pad/                        # Overlay manette + appairage USB/Bluetooth (BlueZ patché)
 │   │   ├── gpad/                          # Overlay Wayland (Rust, layer-shell, shm)
 │   │   ├── trigger/                       # Déclencheur Home / combos / menu système (C)
 │   │   ├── gate/                          # Gate BPF LSM + démon root (coupe les manettes)
@@ -140,6 +141,8 @@ Le projet construit 6 variantes distinctes :
 │   ├── scripts/                           # Scripts d'installation bash
 │   │   ├── AGENTS.md                      # Détail des scripts de build (copr → cpuid-fault)
 │   │   ├── artitux-kmod                   # Compilation module kernel Artitux (XCR0/UMIP)
+│   │   ├── bluez                         # Compilation bluetoothd patché Gablue (étape jetable)
+│   │   ├── bluez-install                 # Installation du bluetoothd patché dans l'image
 │   │   ├── build-c                       # Compilation sources C
 │   │   ├── build-gwine                    # Assemblage script gwine standalone
 │   │   ├── build-retroplayer              # Compilation Rust de RetroPlayer (étape jetée)

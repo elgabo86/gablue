@@ -106,7 +106,7 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 ### build-c / build-gwine / build-manager / build-manager-tray / build-glauncher / build-retroplayer / build-gshine / build-vgmstream / build-tvqt / build-apk-installer / build-lgplaunch / build-share-daemon / build-share — Compilation des sources
 
 **build-c** (après pypi) :
-- Compile `/src/gablue-pad` (`make install` : gpad-trigger, gpad-mouse, gpad-inhibit, gpad-rumble, gpad-login, gpad-shot + l'arborescence de données dans `/usr/libexec/gablue-pad`, dont `login-bridge.sh`), `/src/ds2xbox`, `/src/gablue-dualsense` (`gablue-dualsense-ctl`, hidapi), `/src/gablue-isomount`
+- Compile `/src/gablue-pad` (`make install` : gpad-trigger, gpad-mouse, gpad-inhibit, gpad-rumble, gpad-login, gpad-shot + l'arborescence de données dans `/usr/libexec/gablue-pad`, dont `login-bridge.sh` et `gablue-pad-usb` — ce dernier vérifié exécutable après install), `/src/ds2xbox`, `/src/gablue-dualsense` (`gablue-dualsense-ctl`, hidapi), `/src/gablue-isomount`
 - Les scripts de `DATA` (Makefile gablue-pad) sont vérifiés un par un après `make install` (`recorder.sh`, `replay.sh`, `screenshot.sh`, `vrr.sh`, `mangohud.sh`, `booster.sh`, `session-start.sh`) : un fichier ajouté à `DATA` sans la ligne de `COPY` correspondante dans le Containerfile fait échouer `make install` sur un `cp: cannot stat` (5 images rouges, 27/11/2026) — la liste de `build-c` doit suivre `DATA`
 - `gpad-shot` (capture d'écran) lie `libdbus` (comme `gpad-inhibit`), `zlib` et `libjpeg-turbo` (encodage JPEG des captures, qualité réglable depuis l'overlay et Gablue Manager ; la bibliothèque d'exécution est déjà là via ffmpeg/Qt, seul l'en-tête manquait) : `zlib-ng-compat-devel` et `libjpeg-turbo-devel` sont ajoutés à la liste dnf pour ça seul — contrat → `src/gablue-pad/AGENTS.md`. **Ne jamais demander `zlib-devel`** : ce nom virtuel résout chez terra-extras (priority 3) vers un vrai zlib 1.4 en conflit avec `zlib-ng-compat`, déjà installé → transaction refusée (5 images rouges, 21/11/2026) ; le nom fedora est explicite et le dépôt terra l'exclut aussi (`copr`)
 - `make -C <dir> install DESTDIR=` ; sources nettoyées après (`rm -rf /src/<dir>`)
@@ -241,6 +241,49 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 - Nettoyage fichiers de verrou + `/usr/etc` ; PAS de `ostree container commit` (le rechunk du workflow s'en occupe)
 - **Garde-fou des overrides `/usr`** : `cmp` de chaque override reposé par `post-install` (source `/usr/share/ublue-os/gablue/{kio,udev,selinux}/…` ↔ cible `/usr/share/kio/servicemenus/…`, `/usr/lib/udev/rules.d/…`, `/etc/selinux/targeted/contexts/files/…`) → build en échec si un paquet a repris le dessus. Ajouter la paire à la liste à chaque nouvel override posé hors `COPY`
 - **Substitutions SELinux d'ostree** (`/usr/share/ublue-os/gablue/selinux/file_contexts.subs_dist` → `/etc/selinux/targeted/contexts/files/file_contexts.subs_dist`) : la table de `selinux-policy-targeted` substitue `/var/home → /home`, l'**inverse** de la disposition ostree (`/home` est un lien vers `/var/home`). Les règles de `file_contexts.homedirs`, écrites en `/var/home/...`, ne s'appliquent alors plus : `~/.ssh` est calculé en `default_t`, sshd (qui exige `ssh_home_t`) ne lit plus `authorized_keys`, et l'authentification par clé échoue **sans un mot côté client** — `ssh-copy-id` réussit, la clé est bien dans le fichier, mais la connexion sans mot de passe reste refusée, donc Gablue Manager n'ajoute jamais le poste (vécu 09/12/2026, IdeaPad7). La version corrigée ajoute la substitution d'ostree (`/home → /var/home`, alignée rpm-ostree PR 1754) ; elle ne répare pas les étiquettes déjà posées — c'est `restorecon -RF ~/.ssh` (ou `semanage fcontext` + `restorecon` sur le poste) qui remet `ssh_home_t` en place
+
+### bluez — bluetoothd patché Gablue (stage `bluez-build` + `bluez-install`)
+
+**But** : appairage Bluetooth automatique d'une manette Sony branchée en USB
+(DualSense `0ce6`/Edge `0df2`, DualShock 4 `05c4` et `09cc` + clones) sans redémarrage de `bluetooth.service` ni agent KDE
+(session jeu `gablue-gaming` comprise) — contrat et vécu →
+`src/gablue-pad/AGENTS.md`. Le patch `src/bluez/bluez.patch` (copié dans
+l'étape par `COPY src/bluez /src/bluez`, adapté des commits upstream BlueZ
+`5bc17a3` + `99b6f0c` à 5.88) modifie `plugins/sixaxis.c`,
+`profiles/input/sixaxis.h`, `profiles/input/server.c`, `src/adapter.c` et
+`src/device.c` : gate `/etc/gablue/pad-usb.conf` avant tout `open()` hidraw,
+décision par l'adresse d'hôte stockée dans la manette, préparation synchrone
+(PnP, `CablePairing`, `Trusted`, clé zéro, `server_set_cable_pairing`),
+auto-accept sans agent (`process_auth_queue` / `device_confirm_passkey`) et
+support DualSense `054c:0ce6`/`0df2`.
+
+- **`bluez` (stage jetable `bluez-build`)** : installe `bluez` (même dépôt
+  que l'étape `rpm`), lit sa version `VERSION-RELEASE`, télécharge
+  `https://www.kernel.org/pub/linux/bluetooth/bluez-<VERSION>.tar.xz`, applique
+  le patch avec `patch -p1 --forward`, configure avec les options du spec
+  Fedora (`--enable-tools --enable-library --enable-external-ell
+  --disable-optimization --enable-sixaxis --enable-cups --enable-nfc
+  --enable-mesh --enable-hid2hci --enable-testing --enable-experimental
+  --enable-bap --enable-bass --enable-mcp --enable-micp --enable-csip
+  --enable-vcp --disable-manpages`), produit `src/builtin.h` puis
+  `src/bluetoothd`, strippe le binaire (`--disable-optimization` garde ~7,6 Mo
+  de debug ; strippé ~1,8 Mo comme le RPM), vérifie par `grep -a` la présence
+  de `/etc/gablue/pad-usb.conf` et de « DualSense Edge Wireless Controller »
+  puis écrit `/out/bluetoothd` + `/out/version`. **Toute montée de version
+  BlueZ qui casse le patch échoue ici (build rouge)** : jamais de BlueZ périmé
+  ou non patché livré en silence. Seul le binaire patché sort du stage.
+- **`bluez-install` (image finale, après `rpm`)** : copie `/out/bluetoothd` et
+  `/out/version` par `COPY --from=bluez-build`, compare la version au paquet
+  `bluez` installé (`rpm -q --qf '%{VERSION}-%{RELEASE}'`), écrase
+  `/usr/libexec/bluetooth/bluetoothd` par redirection (`cat` : conserve mode
+  et contexte SELinux du fichier RPM), vérifie le marqueur Gablue, retire les
+  fichiers temporaires. Le paquet `bluez` reste dans rpmdb ; seul le binaire
+  est remplacé. Dépendances dynamiques identiques au RPM (glib, dbus, udev,
+  systemd) — pas de paquet en plus dans l'image.
+- **Réversible** : retirer `bluez-build` (avec son `COPY src/bluez`), les deux
+  `COPY --from=bluez-build`, le `RUN /ctx/bluez-install` du
+  `Containerfile-gablue`, `src/bluez/` et `files/scripts/bluez*` revient au
+  BlueZ stock Fedora.
 
 ### cpuid-fault — Module kernel CPUID faulting
 

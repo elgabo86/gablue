@@ -28,3 +28,4 @@
 %wheel ALL=(ALL) NOPASSWD: /usr/bin/systemctl reboot --firmware-setup
 %wheel ALL=(ALL) NOPASSWD: /usr/libexec/gablue-login status, /usr/libexec/gablue-login pad on, /usr/libexec/gablue-login pad off, /usr/libexec/gablue-login dark on, /usr/libexec/gablue-login dark off
 %wheel ALL=(ALL) NOPASSWD: /usr/libexec/gablue-gshine input
+%wheel ALL=(ALL) NOPASSWD: /usr/libexec/gablue-pad/gablue-pad-usb on, /usr/libexec/gablue-pad/gablue-pad-usb off, /usr/libexec/gablue-pad/gablue-pad-usb status

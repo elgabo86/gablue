@@ -165,6 +165,9 @@ ATUIN_HELPER = "/usr/bin/gablue-atuin"
 GWINE_IMAGE_BINARY = "/usr/bin/gwine"
 
 PAD_HELPER = "/usr/bin/gablue-pad"
+# Option système/root : cable pairing Bluetooth des manettes Sony au
+# branchement USB (fichier /etc/gablue/pad-usb.conf relu par BlueZ).
+PAD_USB_HELPER = "/usr/libexec/gablue-pad/gablue-pad-usb"
 # Service utilisateur Gshine + linger (sans session ouverte) : même helper
 # pour ujust et Gablue Manager.
 GSHINE_HELPER = "/usr/bin/gablue-gshine"

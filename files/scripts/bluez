@@ -1,0 +1,78 @@
+#!/usr/bin/bash
+
+# Construit le bluetoothd patché Gablue (cable pairing DualSense/DS4,
+# autorisation sans agent et interrupteur /etc/gablue/pad-usb.conf).
+#
+# La source est TOUJOURS celle de la version Fedora courante : si le patch ne
+# s'applique plus ou ne compile plus après une montée de version de BlueZ,
+# cette étape échoue (build image rouge) au lieu de livrer un BlueZ périmé ou
+# un binaire non patché. Le paquet BlueZ de Fedora n'est pas remplacé dans
+# rpmdb : seul /usr/libexec/bluetooth/bluetoothd est remplacé dans l'image
+# finale par bluez-install, après vérification de version.
+
+set -eoux pipefail
+
+export HOME=/tmp/bluez-home
+mkdir -p "$HOME"
+
+# Même dépôt et même mise à jour que l'étape rpm de l'image finale.
+# `install` couvre aussi l'absence de bluez dans une image de base minimale
+# (le paquet reste dans l'étape jetable, seul le binaire patché sort).
+dnf5 -y install --refresh --repo=fedora --repo=updates bluez
+VERSION=$(rpm -q --qf '%{VERSION}' bluez)
+RELEASE=$(rpm -q --qf '%{RELEASE}' bluez)
+echo "BlueZ Fedora courant : ${VERSION}-${RELEASE}"
+
+# BuildRequires du spec Fedora (sans docs : --disable-manpages).
+dnf5 -y install --setopt=install_weak_deps=False \
+    gcc make pkgconf-pkg-config curl patch \
+    glib2-devel dbus-devel libell-devel libical-devel readline-devel \
+    json-c-devel systemd-devel cups-devel
+
+WORK=/tmp/bluez-build
+rm -rf "$WORK"
+mkdir -p "$WORK"
+cd "$WORK"
+
+curl -fsSL --retry 3 -o "bluez-${VERSION}.tar.xz" \
+    "https://www.kernel.org/pub/linux/bluetooth/bluez-${VERSION}.tar.xz"
+tar -xf "bluez-${VERSION}.tar.xz"
+cd "bluez-${VERSION}"
+
+# --forward : refuse un patch déjà appliqué (signale aussi une fusion amont).
+patch -p1 --forward < /src/bluez/bluez.patch
+
+./configure --enable-tools --enable-library --enable-external-ell \
+    --disable-optimization --enable-sixaxis --enable-cups --enable-nfc \
+    --enable-mesh --enable-hid2hci --enable-testing --enable-experimental \
+    --enable-bap --enable-bass --enable-mcp --enable-micp --enable-csip \
+    --enable-vcp --disable-manpages
+
+# BUILT_SOURCES n'est généré que par la cible `all` : produire builtin.h
+# avant la cible ciblée.
+make src/builtin.h
+make -j"$(nproc)" src/bluetoothd
+
+# Libtool produit un script enveloppe `src/bluetoothd` et le vrai binaire
+# dans `src/.libs/bluetoothd`.
+BIN=src/bluetoothd
+if [ -f src/.libs/bluetoothd ]; then
+    BIN=src/.libs/bluetoothd
+fi
+# --disable-optimization garde les symboles de debug (~7,6 Mo) ; le RPM
+# Fedora est strippé (~1,8 Mo), même poids d'image minimal.
+strip --strip-unneeded "$BIN"
+
+# Garde-fous : le binaire doit être celui patché (config Gablue + DualSense).
+if ! grep -aq '/etc/gablue/pad-usb.conf' "$BIN"; then
+    echo "ERREUR FATALE : bluetoothd compilé sans le patch Gablue (config absente)" >&2
+    exit 1
+fi
+if ! grep -aq 'DualSense Edge Wireless Controller' "$BIN"; then
+    echo "ERREUR FATALE : bluetoothd compilé sans le support DualSense" >&2
+    exit 1
+fi
+
+install -D -m 0755 "$BIN" /out/bluetoothd
+printf '%s-%s\n' "$VERSION" "$RELEASE" > /out/version
+echo "OK : bluetoothd patché Gablue ${VERSION}-${RELEASE}"

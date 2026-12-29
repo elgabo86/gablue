@@ -1,0 +1,583 @@
+--- a/plugins/sixaxis.c
++++ b/plugins/sixaxis.c
+@@ -20,6 +20,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <linux/hidraw.h>
+ #include <linux/input.h>
+@@ -42,26 +43,45 @@
+ #define DS4_FEATURE_REPORT_PAIRING_INFO		0x12
+ #define DS4_FEATURE_REPORT_PAIRING_INFO_SIZE	16
+ 
+-struct authentication_closure {
+-	guint auth_id;
+-	char *sysfs_path;
+-	struct btd_adapter *adapter;
+-	struct btd_device *device;
+-	int fd;
+-	bdaddr_t bdaddr; /* device bdaddr */
+-	CablePairingType type;
+-};
+-
+-struct authentication_destroy_closure {
+-	struct authentication_closure *closure;
+-	bool remove_device;
+-};
++/* Gablue : interrupteur écrit par /usr/libexec/gablue-pad/gablue-pad-usb
++ * (on/off/status) ; fichier absent = activé (défaut de l'image). */
++#define GABLUE_PAD_USB_CONFIG "/etc/gablue/pad-usb.conf"
+ 
+ static struct udev *ctx = NULL;
+ static struct udev_monitor *monitor = NULL;
+ static guint watch_id = 0;
+-/* key = sysfs_path (const str), value = auth_closure */
+-static GHashTable *pending_auths = NULL;
++
++static bool gablue_pad_usb_enabled(void)
++{
++	gchar *contents = NULL;
++	gchar **lines;
++	bool enabled = true;
++
++	if (!g_file_get_contents(GABLUE_PAD_USB_CONFIG, &contents, NULL, NULL))
++		return true;
++
++	lines = g_strsplit(contents, "\n", -1);
++	for (gchar **l = lines; l && *l; l++) {
++		gchar *line = g_strstrip(*l);
++		const char *v;
++
++		if (!g_str_has_prefix(line, "enabled="))
++			continue;
++
++		v = line + strlen("enabled=");
++		if (!g_ascii_strcasecmp(v, "off") || !g_strcmp0(v, "0") ||
++		    !g_ascii_strcasecmp(v, "false") ||
++		    !g_ascii_strcasecmp(v, "no"))
++			enabled = false;
++		else
++			enabled = true;
++		break;
++	}
++
++	g_strfreev(lines);
++	g_free(contents);
++	return enabled;
++}
+ 
+ #define SIXAXIS_HID_SDP_RECORD "3601920900000A000100000900013503191124090004"\
+ 	"350D35061901000900113503190011090006350909656E09006A090100090009350"\
+@@ -77,20 +97,6 @@
+ 	"07350835060904090901000902082800090209280109020A280109020B090100090"\
+ 	"20C093E8009020D280009020E2800"
+ 
+-/* Make sure to unset auth_id if already handled */
+-static void auth_closure_destroy(struct authentication_closure *closure,
+-				bool remove_device)
+-{
+-	if (closure->auth_id)
+-		btd_cancel_authorization(closure->auth_id);
+-
+-	if (remove_device)
+-		btd_adapter_remove_device(closure->adapter, closure->device);
+-	close(closure->fd);
+-	g_free(closure->sysfs_path);
+-	g_free(closure);
+-}
+-
+ static int sixaxis_get_device_bdaddr(int fd, bdaddr_t *bdaddr)
+ {
+ 	uint8_t buf[18];
+@@ -134,12 +140,36 @@
+ 	return 0;
+ }
+ 
++static int dualsense_get_device_bdaddr(int fd, bdaddr_t *bdaddr)
++{
++	uint8_t buf[20];
++	int ret;
++
++	memset(buf, 0, sizeof(buf));
++
++	buf[0] = 0x09;
++
++	ret = ioctl(fd, HIDIOCGFEATURE(sizeof(buf)), buf);
++	if (ret < 0) {
++		error("sixaxis: failed to read DualSense device address (%s)",
++		      strerror(errno));
++		return ret;
++	}
++
++	/* address is little-endian on DualSense */
++	bacpy(bdaddr, (bdaddr_t *) (buf + 1));
++
++	return 0;
++}
++
+ static int get_device_bdaddr(int fd, bdaddr_t *bdaddr, CablePairingType type)
+ {
+ 	if (type == CABLE_PAIRING_SIXAXIS)
+ 		return sixaxis_get_device_bdaddr(fd, bdaddr);
+ 	else if (type == CABLE_PAIRING_DS4)
+ 		return ds4_get_device_bdaddr(fd, bdaddr);
++	else if (type == CABLE_PAIRING_DUALSENSE)
++		return dualsense_get_device_bdaddr(fd, bdaddr);
+ 	return -1;
+ }
+ 
+@@ -186,12 +216,36 @@
+ 	return 0;
+ }
+ 
++static int dualsense_get_central_bdaddr(int fd, bdaddr_t *bdaddr)
++{
++	uint8_t buf[20];
++	int ret;
++
++	memset(buf, 0, sizeof(buf));
++
++	buf[0] = 0x09;
++
++	ret = ioctl(fd, HIDIOCGFEATURE(sizeof(buf)), buf);
++	if (ret < 0) {
++		error("sixaxis: failed to read DualSense central address (%s)",
++		      strerror(errno));
++		return ret;
++	}
++
++	/* address is little-endian on DualSense */
++	bacpy(bdaddr, (bdaddr_t *) (buf + 10));
++
++	return 0;
++}
++
+ static int get_central_bdaddr(int fd, bdaddr_t *bdaddr, CablePairingType type)
+ {
+ 	if (type == CABLE_PAIRING_SIXAXIS)
+ 		return sixaxis_get_central_bdaddr(fd, bdaddr);
+ 	else if (type == CABLE_PAIRING_DS4)
+ 		return ds4_get_central_bdaddr(fd, bdaddr);
++	else if (type == CABLE_PAIRING_DUALSENSE)
++		return dualsense_get_central_bdaddr(fd, bdaddr);
+ 	return -1;
+ }
+ 
+@@ -226,9 +280,37 @@
+ 	memset(buf + 7, 0, 16);
+ 
+ 	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		error("sixaxis: failed to write DS4 central address (%s)",
+ 		      strerror(errno));
++		return ret;
++	}
++
++	/* Commit de l'appairage, comme la PS4 l'envoie : requis par certains
++	 * clones DS4 (bluez#2678). Best-effort sur une vraie DS4. */
++	memset(buf, 0, sizeof(buf));
++	buf[0] = 0x14;
++	buf[1] = 0x02;
++	if (ioctl(fd, HIDIOCSFEATURE(17), buf) < 0)
++		DBG("sixaxis: DS4 pairing commit ignored (%s)", strerror(errno));
++
++	return ret;
++}
++
++static int dualsense_set_central_bdaddr(int fd, const bdaddr_t *bdaddr)
++{
++	uint8_t buf[27];
++	int ret;
++
++	memset(buf, 0, sizeof(buf));
++	buf[0] = 0x0A;
++	bacpy((bdaddr_t *) (buf + 1), bdaddr);
++	/* Clé de liaison à zéro : BlueZ négocie la vraie au premier
++	 * appairage (impossible de recharger les clés kernel d'ici). */
++	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
++	if (ret < 0)
++		error("sixaxis: failed to write DualSense central address (%s)",
++		      strerror(errno));
+ 
+ 	return ret;
+ }
+@@ -240,157 +322,121 @@
+ 		return sixaxis_set_central_bdaddr(fd, bdaddr);
+ 	else if (type == CABLE_PAIRING_DS4)
+ 		return ds4_set_central_bdaddr(fd, bdaddr);
++	else if (type == CABLE_PAIRING_DUALSENSE)
++		return dualsense_set_central_bdaddr(fd, bdaddr);
+ 	return -1;
+ }
+ 
+-static bool is_auth_pending(struct authentication_closure *closure)
++static int dualsense_set_bluetooth_state(int fd, bool state)
+ {
+-	GHashTableIter iter;
+-	gpointer value;
+-
+-	g_hash_table_iter_init(&iter, pending_auths);
+-	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+-		struct authentication_closure *c = value;
+-		if (c == closure)
+-			return true;
+-	}
+-	return false;
+-}
++	uint8_t buf[48];
++	int ret;
+ 
+-static gboolean auth_closure_destroy_idle(gpointer user_data)
+-{
+-	struct authentication_destroy_closure *destroy = user_data;
++	memset(buf, 0, sizeof(buf));
++	buf[0] = 0x08;
++	buf[1] = state ? 1 : 2;
+ 
+-	auth_closure_destroy(destroy->closure, destroy->remove_device);
+-	g_free(destroy);
++	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
++	if (ret < 0)
++		error("sixaxis: failed to set DualSense Bluetooth state (%s)",
++		      strerror(errno));
+ 
+-	return false;
++	return ret;
+ }
+ 
+-static void agent_auth_cb(DBusError *derr, void *user_data)
++static int set_bluetooth_state(int fd, CablePairingType type, bool state)
+ {
+-	struct authentication_closure *closure = user_data;
+-	struct authentication_destroy_closure *destroy;
+-	char central_addr[18], adapter_addr[18], device_addr[18];
+-	bdaddr_t central_bdaddr;
+-	const bdaddr_t *adapter_bdaddr;
+-	bool remove_device = true;
+-
+-	if (!is_auth_pending(closure))
+-		return;
+-
+-	/* Don't try to remove this auth, we're handling it already */
+-	closure->auth_id = 0;
+-
+-	if (derr != NULL) {
+-		DBG("Agent replied negatively, removing temporary device");
+-		goto out;
+-	}
+-
+-	if (get_central_bdaddr(closure->fd, &central_bdaddr, closure->type) < 0)
+-		goto out;
+-
+-	adapter_bdaddr = btd_adapter_get_address(closure->adapter);
+-	if (bacmp(adapter_bdaddr, &central_bdaddr)) {
+-		if (set_central_bdaddr(closure->fd, adapter_bdaddr,
+-							closure->type) < 0)
+-			goto out;
+-	}
+-
+-	remove_device = false;
+-	btd_device_set_temporary(closure->device, false);
+-
+-	if (closure->type == CABLE_PAIRING_SIXAXIS) {
+-		btd_device_set_record(closure->device, HID_UUID,
+-						 SIXAXIS_HID_SDP_RECORD);
+-	}
+-
+-	device_set_cable_pairing(closure->device, true);
+-
+-	server_set_cable_pairing(adapter_bdaddr, true);
+-
+-	ba2str(&closure->bdaddr, device_addr);
+-	ba2str(&central_bdaddr, central_addr);
+-	ba2str(adapter_bdaddr, adapter_addr);
+-	DBG("remote %s old_central %s new_central %s",
+-				device_addr, central_addr, adapter_addr);
+-
+-out:
+-	g_hash_table_steal(pending_auths, closure->sysfs_path);
+-
+-	/* btd_adapter_remove_device() cannot be called in this
+-	 * callback or it would lead to a double-free in while
+-	 * trying to cancel the authentication that's being processed,
+-	 * so clean up in an idle */
+-	destroy = g_new0(struct authentication_destroy_closure, 1);
+-	destroy->closure = closure;
+-	destroy->remove_device = remove_device;
+-	g_idle_add(auth_closure_destroy_idle, destroy);
++	if (type == CABLE_PAIRING_DUALSENSE)
++		return dualsense_set_bluetooth_state(fd, state);
++	return -1;
+ }
+ 
+ static bool setup_device(int fd, const char *sysfs_path,
+ 			const struct cable_pairing *cp,
+ 			struct btd_adapter *adapter)
+ {
+-	bdaddr_t device_bdaddr;
++	bdaddr_t device_bdaddr, central_bdaddr;
+ 	const bdaddr_t *adapter_bdaddr;
+ 	struct btd_device *device;
+-	struct authentication_closure *closure;
++	char device_addr[18], central_addr[18], adapter_addr[18];
++	bool linked;
+ 
+ 	if (get_device_bdaddr(fd, &device_bdaddr, cp->type) < 0)
+ 		return false;
+ 
++	adapter_bdaddr = btd_adapter_get_address(adapter);
++	memset(&central_bdaddr, 0, sizeof(central_bdaddr));
++	if (get_central_bdaddr(fd, &central_bdaddr, cp->type) < 0)
++		DBG("sixaxis: could not read controller host address, treating as unlinked");
++
++	linked = bacmp(adapter_bdaddr, &central_bdaddr) == 0;
++	ba2str(&device_bdaddr, device_addr);
++	ba2str(&central_bdaddr, central_addr);
++	ba2str(adapter_bdaddr, adapter_addr);
++
+ 	/* This can happen if controller was plugged while already setup and
+ 	 * connected eg. to charge up battery. */
+ 	device = btd_adapter_find_device(adapter, &device_bdaddr,
+ 							BDADDR_BREDR);
+-	if (device && btd_device_has_uuid(device, HID_UUID) &&
++	if (linked && device && btd_device_has_uuid(device, HID_UUID) &&
+ 			(btd_device_is_connected(device) ||
+ 			 btd_device_is_trusted(device))) {
+-		char device_addr[18];
+-		ba2str(&device_bdaddr, device_addr);
+-		DBG("device %s already known, skipping", device_addr);
++		info("sixaxis: device %s already linked to %s, skipping",
++					device_addr, adapter_addr);
+ 		return false;
+ 	}
+ 
+-	device = btd_adapter_get_device(adapter, &device_bdaddr, BDADDR_BREDR);
++	/* Used elsewhere, or BlueZ entry missing/incomplete while the
++	 * controller still stores our address: drop the stale entry and
++	 * regularize with a fresh cable-pairing record. */
++	if (device) {
++		info("sixaxis: replacing stale BlueZ entry %s (controller host %s, adapter %s)",
++				device_addr, central_addr, adapter_addr);
++		btd_adapter_remove_device(adapter, device);
++		device = NULL;
++	}
+ 
++	device = btd_adapter_get_device(adapter, &device_bdaddr, BDADDR_BREDR);
+ 	if (!device) {
+ 		error("sixaxis: unable to set up a new device");
+ 		return false;
+ 	}
+ 
+-	info("sixaxis: setting up new device");
++	info("sixaxis: setting up %s (%s) for %s, old host %s",
++			cp->name, device_addr, adapter_addr, central_addr);
+ 
+ 	btd_device_set_name(device, cp->name);
+ 	btd_device_set_pnpid(device, cp->source, cp->vid, cp->pid, cp->version);
+-	btd_device_set_temporary(device, true);
++	btd_device_set_temporary(device, false);
+ 
+-	closure = g_new0(struct authentication_closure, 1);
+-	if (!closure) {
++	/* Toujours réécrire adresse + clé zéro : seule la clé zéro force une
++	 * nouvelle négociation quand l'entrée BlueZ est absente/périmée. */
++	if (set_central_bdaddr(fd, adapter_bdaddr, cp->type) < 0) {
++		error("sixaxis: failed to write adapter address to %s", device_addr);
+ 		btd_adapter_remove_device(adapter, device);
+ 		return false;
+ 	}
+-	closure->adapter = adapter;
+-	closure->device = device;
+-	closure->sysfs_path = g_strdup(sysfs_path);
+-	closure->fd = fd;
+-	bacpy(&closure->bdaddr, &device_bdaddr);
+-	closure->type = cp->type;
+-	adapter_bdaddr = btd_adapter_get_address(adapter);
+-	closure->auth_id = btd_request_authorization_cable_configured(
+-					adapter_bdaddr, &device_bdaddr,
+-					HID_UUID, agent_auth_cb, closure);
+-
+-	if (closure->auth_id == 0) {
+-		error("sixaxis: could not request cable authorization");
+-		auth_closure_destroy(closure, true);
+-		return false;
++
++	if (cp->type == CABLE_PAIRING_SIXAXIS) {
++		btd_device_set_record(device, HID_UUID,
++						 SIXAXIS_HID_SDP_RECORD);
+ 	}
+ 
+-	g_hash_table_insert(pending_auths, closure->sysfs_path, closure);
++	device_set_cable_pairing(device, true);
++	/* Aucun agent/prompt : le branchement USB vaut autorisation (la
++	 * fonction se coupe par /etc/gablue/pad-usb.conf). */
++	btd_device_set_trusted(device, TRUE);
++
++	server_set_cable_pairing(adapter_bdaddr, true);
+ 
+-	return true;
++	if (cp->type == CABLE_PAIRING_DUALSENSE) {
++		DBG("sixaxis: enabling Bluetooth connection on the DualSense");
++		set_bluetooth_state(fd, cp->type, true);
++	}
++
++	info("sixaxis: %s ready for cable pairing (%s)", device_addr, sysfs_path);
++
++	return false;
+ }
+ 
+ static const struct cable_pairing *
+@@ -429,13 +475,20 @@
+ 	const struct cable_pairing *cp;
+ 	int fd;
+ 
++	if (!gablue_pad_usb_enabled()) {
++		DBG("sixaxis: cable pairing disabled by %s",
++					GABLUE_PAD_USB_CONFIG);
++		return;
++	}
++
+ 	adapter = btd_adapter_get_default();
+ 	if (!adapter)
+ 		return;
+ 
+ 	cp = get_pairing_type_for_device(udevice, &bus, &sysfs_path);
+ 	if (!cp || (cp->type != CABLE_PAIRING_SIXAXIS &&
+-				cp->type != CABLE_PAIRING_DS4)) {
++				cp->type != CABLE_PAIRING_DS4 &&
++				cp->type != CABLE_PAIRING_DUALSENSE)) {
+ 		g_free(sysfs_path);
+ 		return;
+ 	}
+@@ -463,19 +516,9 @@
+ 
+ static void device_removed(struct udev_device *udevice)
+ {
+-	struct authentication_closure *closure;
+-	const char *sysfs_path;
+-
+-	sysfs_path = udev_device_get_syspath(udevice);
+-	if (!sysfs_path)
+-		return;
+-
+-	closure = g_hash_table_lookup(pending_auths, sysfs_path);
+-	if (!closure)
+-		return;
+-
+-	g_hash_table_steal(pending_auths, sysfs_path);
+-	auth_closure_destroy(closure, true);
++	/* Rien à déférer : la préparation est synchrone et l'entrée BlueZ
++	 * (cable pairing, fiable) reste en place après le débranchement. */
++	(void)udevice;
+ }
+ 
+ static gboolean monitor_watch(GIOChannel *source, GIOCondition condition,
+@@ -524,27 +567,13 @@
+ 	watch_id = g_io_add_watch(channel, G_IO_IN, monitor_watch, NULL);
+ 	g_io_channel_unref(channel);
+ 
+-	pending_auths = g_hash_table_new(g_str_hash,
+-					g_str_equal);
+-
+ 	return 0;
+ }
+ 
+ static void sixaxis_exit(void)
+ {
+-	GHashTableIter iter;
+-	gpointer value;
+-
+ 	DBG("");
+ 
+-	g_hash_table_iter_init(&iter, pending_auths);
+-	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+-		struct authentication_closure *closure = value;
+-		auth_closure_destroy(closure, true);
+-	}
+-	g_hash_table_destroy(pending_auths);
+-	pending_auths = NULL;
+-
+ 	g_source_remove(watch_id);
+ 	watch_id = 0;
+ 
+--- a/profiles/input/server.c
++++ b/profiles/input/server.c
+@@ -122,7 +122,8 @@
+ 
+ 	cp = get_pairing(vid, pid, NULL);
+ 	if (cp && (cp->type == CABLE_PAIRING_SIXAXIS ||
+-					cp->type == CABLE_PAIRING_DS4))
++					cp->type == CABLE_PAIRING_DS4 ||
++					cp->type == CABLE_PAIRING_DUALSENSE))
+ 		return true;
+ 
+ 	return false;
+--- a/profiles/input/sixaxis.h
++++ b/profiles/input/sixaxis.h
+@@ -17,6 +17,7 @@
+ 	CABLE_PAIRING_UNSUPPORTED = 0,
+ 	CABLE_PAIRING_SIXAXIS,
+ 	CABLE_PAIRING_DS4,
++	CABLE_PAIRING_DUALSENSE,
+ } CablePairingType;
+ 
+ struct cable_pairing {
+@@ -72,6 +73,22 @@
+ 			.version = 0x0001,
+ 			.type = CABLE_PAIRING_DS4,
+ 		},
++		{
++			.name = "Sony Interactive Entertainment DualSense Wireless Controller",
++			.source = 0x0002,
++			.vid = 0x054c,
++			.pid = 0x0ce6,
++			.version = 0x0001,
++			.type = CABLE_PAIRING_DUALSENSE,
++		},
++		{
++			.name = "Sony Interactive Entertainment DualSense Edge Wireless Controller",
++			.source = 0x0002,
++			.vid = 0x054c,
++			.pid = 0x0df2,
++			.version = 0x0001,
++			.type = CABLE_PAIRING_DUALSENSE,
++		},
+ 	};
+ 	guint i;
+ 
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -8200,6 +8200,13 @@
+ 			goto next;
+ 		}
+ 
++		/* Gablue : manette préparée par le cable pairing USB, déjà
++		 * autorisée par le branchement — aucun agent à solliciter. */
++		if (device_is_cable_pairing(device)) {
++			auth->cb(NULL, auth->user_data);
++			goto next;
++		}
++
+ 		/* If agent is set authorization is already ongoing */
+ 		if (auth->agent)
+ 			return FALSE;
+--- a/src/device.c
++++ b/src/device.c
+@@ -7939,6 +7939,14 @@
+ 	struct authentication_req *auth;
+ 	int err;
+ 
++	/* Gablue : une manette préparée par le cable pairing USB est déjà
++	 * autorisée ; pas de prompt de confirmation à la première connexion. */
++	if (device_is_cable_pairing(device)) {
++		btd_adapter_confirm_reply(device->adapter, &device->bdaddr,
++								type, TRUE);
++		return 0;
++	}
++
+ 	/* Just-Works repairing policy */
+ 	if (confirm_hint && device_is_paired(device, type)) {
+ 		if (btd_opts.jw_repairing == JW_REPAIRING_NEVER) {

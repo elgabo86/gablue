@@ -1,0 +1,33 @@
+#!/usr/bin/bash
+
+# Installe dans l'image finale le bluetoothd patché construit par l'étape
+# bluez-build, après vérification qu'il correspond exactement au paquet bluez
+# installé par /ctx/rpm (une mise à jour Fedora glissée entre les deux étapes
+# échoue ici : build rouge).
+
+set -eoux pipefail
+
+WANT=$(cat /tmp/bluetoothd.gablue.version)
+HAVE=$(rpm -q --qf '%{VERSION}-%{RELEASE}\n' bluez)
+if [ "$WANT" != "$HAVE" ]; then
+    echo "ERREUR FATALE : bluetoothd patché pour ${WANT} mais bluez installé ${HAVE}" >&2
+    exit 1
+fi
+
+if [ ! -x /usr/libexec/bluetooth/bluetoothd ]; then
+    echo "ERREUR FATALE : /usr/libexec/bluetooth/bluetoothd absent" >&2
+    exit 1
+fi
+
+# Écraser sur place (redirection) : conserve le mode et le contexte SELinux
+# du fichier posé par le RPM bluez.
+cat /tmp/bluetoothd.gablue > /usr/libexec/bluetooth/bluetoothd
+chmod 0755 /usr/libexec/bluetooth/bluetoothd
+
+if ! grep -aq '/etc/gablue/pad-usb.conf' /usr/libexec/bluetooth/bluetoothd; then
+    echo "ERREUR FATALE : bluetoothd final sans le patch Gablue" >&2
+    exit 1
+fi
+
+rm -f /tmp/bluetoothd.gablue /tmp/bluetoothd.gablue.version
+echo "OK : bluetoothd Gablue ${HAVE} installé"
