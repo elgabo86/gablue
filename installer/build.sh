@@ -344,6 +344,11 @@ systemctl enable var-lib-flatpak.mount
 # CONFIG ISO POUR IMAGE-BUILDER
 # =============================================================================
 
+# systemd-tmpfiles n'etiquette pas la cible d'installation quand /mnt est un
+# symlink vers var/mnt (Bazzite eea6eb03) : en faire un vrai repertoire.
+rm -f /mnt
+mkdir -p /mnt
+
 mkdir -p /usr/lib/bootc-image-builder
 cp /src/iso.yaml /usr/lib/bootc-image-builder/iso.yaml
 
