@@ -28,8 +28,8 @@ use crate::config::{Config, ViewMode};
 use crate::copy;
 use crate::covers;
 use crate::cursor;
+use crate::chooser;
 use crate::descriptions;
-use crate::dialog;
 use crate::favorites;
 use crate::recent;
 use crate::folders;
@@ -134,6 +134,8 @@ const PICKER_SCROLL: &str = "glauncher-picker";
 /// change la sélection sans que le `scrollable` suive, donc les derniers jeux
 /// restaient sous le panneau (signalé le 27/12/2026).
 const IDENTIFY_SCROLL: &str = "glauncher-identify";
+/// Défilement de la grille du sélecteur de fichiers/dossiers.
+const CHOOSER_SCROLL: &str = "glauncher-chooser";
 const PADDING: f32 = 12.0;
 /// Marge horizontale du launcher (padding de la vue), à gauche. À droite on
 /// ajoute `SCROLLBAR_GUTTER` : la barre de défilement d'iced est une
@@ -750,10 +752,22 @@ pub enum Message {
     /// Carré sur un dossier de sortie : retire la clé de `recorder.conf`
     /// (retour au défaut du démon et de `screenshot.sh`).
     SettingsDefault(&'static str),
-    /// Navigateur de dossiers : navigation, choix, remontée.
-    BrowserNav(i32),
-    BrowserAct,
-    BrowserUp,
+    /// Sélecteur de fichiers/dossiers : navigation grille et panneau d'accès
+    /// rapides, entrée/validation, remontée, fil d'Ariane, montage UDisks2.
+    ChooserGauche,
+    ChooserDroite,
+    ChooserHaut,
+    ChooserBas,
+    ChooserPanneau,
+    ChooserAct,
+    ChooserClick(usize),
+    ChooserAccesClick(usize),
+    ChooserRemonter,
+    ChooserBreadcrumb(PathBuf),
+    ChooserChoisir,
+    ChooserConfirmerMontage,
+    ChooserAnnulerMontage,
+    ChooserEvenement(chooser::Evenement),
     /// La liste des dossiers a changé : écriture de `config.toml`, rescan, et
     /// ce libellé dans le pied de page.
     SettingsChanged(String),
@@ -1452,8 +1466,6 @@ struct Settings {
     selected: usize,
     /// Index (dans `dossiers`) dont le retrait attend confirmation.
     confirm: Option<usize>,
-    /// Navigateur de dossiers ouvert par-dessus la liste.
-    browser: Option<Browser>,
     /// Dossier des enregistrements et des replays (`None` = défaut du démon).
     captures: Option<String>,
     /// Dossier des captures d'écran (`None` = défaut de `screenshot.sh`).
@@ -1477,25 +1489,81 @@ struct Settings {
     disques: bool,
 }
 
-/// Ce que le navigateur de dossiers choisit : un dossier de jeux (ajout à la
-/// liste) ou un dossier de sortie (une seule valeur, écrite dans
-/// `recorder.conf`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choix {
-    Jeux,
-    Captures,
-    Shots,
+/// Ce que le sélecteur choisit : un dossier de jeux (ajout à la liste), un
+/// dossier de sortie (écrit dans `recorder.conf`) ou une image perso pour la
+/// cover/le logo/l'icône d'un jeu (envoyée au worker de visuels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ButChoix {
+    DossierJeux,
+    DossierCaptures,
+    DossierShots,
+    ImagePerso {
+        slug: String,
+        kind: covers::ArtKind,
+    },
 }
 
-/// Navigateur de dossiers à la manette : ligne 0 = « choisir ce dossier »,
-/// puis « .. » et les sous-dossiers. Aucune boîte de dialogue système, donc
-/// utilisable au pad comme au clavier.
-struct Browser {
+impl ButChoix {
+    fn mode(&self) -> chooser::Mode {
+        match self {
+            ButChoix::DossierJeux | ButChoix::DossierCaptures | ButChoix::DossierShots => {
+                chooser::Mode::Dossier
+            }
+            ButChoix::ImagePerso { .. } => chooser::Mode::Fichier(chooser::Filtre::Images),
+        }
+    }
+
+    fn titre(&self) -> &'static str {
+        match self {
+            ButChoix::DossierJeux => "Choisir un dossier de jeux",
+            ButChoix::DossierCaptures => "Choisir le dossier des enregistrements",
+            ButChoix::DossierShots => "Choisir le dossier des captures d'écran",
+            ButChoix::ImagePerso { .. } => "Choisir une image",
+        }
+    }
+
+    fn description(&self) -> &'static str {
+        match self {
+            ButChoix::DossierJeux => {
+                "Le dossier choisi est ajouté à la bibliothèque (.wgp / .lgp) ; son contenu n'est pas modifié."
+            }
+            ButChoix::DossierCaptures => {
+                "Dossier où le démon d'enregistrement et de replay range les vidéos."
+            }
+            ButChoix::DossierShots => "Dossier où les captures d'écran sont enregistrées.",
+            ButChoix::ImagePerso { .. } => {
+                "Images png, jpg, jpeg ou webp — recadrées/adaptées par le launcher selon le type de visuel."
+            }
+        }
+    }
+
+    fn est_dossier(&self) -> bool {
+        !matches!(self, ButChoix::ImagePerso { .. })
+    }
+}
+
+/// Panneau actif du sélecteur (pilotage clavier/manette).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanneauChoix {
+    Acces,
+    Grille,
+}
+
+/// État du sélecteur de fichiers/dossiers (ouvert par-dessus Réglages ou le
+/// menu d'images). Remplace l'ancien navigateur textuel.
+struct Chooser {
+    but: ButChoix,
     chemin: PathBuf,
-    entrees: Vec<folders::Dossier>,
-    selected: usize,
-    /// Ce que la Croix fait en validant ce dossier.
-    choix: Choix,
+    entrees: Vec<chooser::Entree>,
+    acces: Vec<chooser::Acces>,
+    non_montes: Vec<chooser::Volume>,
+    panneau: PanneauChoix,
+    selected_grille: usize,
+    selected_acces: usize,
+    message: Option<(String, bool)>,
+    /// Volume en attente de confirmation de montage (jamais monté sans accord).
+    montage_en_attente: Option<chooser::Volume>,
+    montage_en_cours: bool,
 }
 
 impl Settings {
@@ -1512,7 +1580,6 @@ impl Settings {
             dossiers: config.game_dirs.clone(),
             selected: 0,
             confirm: None,
-            browser: None,
             captures: recorder::dossier(recorder::CLE_CAPTURES),
             shots: recorder::dossier(recorder::CLE_SHOTS),
             musique: config.music,
@@ -1687,6 +1754,8 @@ pub struct App {
     manettes: Option<Manettes>,
     /// Écran Réseau ouvert (filaire / Wi-Fi).
     reseau_ecran: Option<ReseauEcran>,
+    /// Sélecteur de fichiers/dossiers ouvert (au-dessus de tout le reste).
+    chooser: Option<Chooser>,
     /// Poignée de la surveillance des dossiers (liste modifiable à chaud).
     watch: Option<crate::watch::Veille>,
     games: Vec<Game>,
@@ -2078,6 +2147,7 @@ impl App {
             settings: None,
             manettes: None,
             reseau_ecran: None,
+            chooser: None,
             watch: Some(veille),
             games: Vec::new(),
             selected: 0,
@@ -2228,6 +2298,26 @@ impl App {
         // galerie : minuteur de lecture vidéo et de fondu d'aperçu (dort au
         // repos, la galerie fermée)
         gallery::spawn_ticker();
+        // crochet de banc : sélecteur de fichiers/dossiers au démarrage, sans
+        // jeu ni disque réel (`=images` : mode fichier filtré sur les images)
+        match std::env::var("GLAUNCHER_CHOOSER_DEMO").as_deref() {
+            Ok("images") => {
+                let home = crate::config::home_dir();
+                let images = home.join("Images");
+                let depart = if images.is_dir() { images } else { home };
+                app.chooser_ouvrir(
+                    depart,
+                    ButChoix::ImagePerso {
+                        slug: "demo".to_string(),
+                        kind: covers::ArtKind::Grid,
+                    },
+                );
+            }
+            Ok(_) => {
+                app.chooser_ouvrir(crate::config::home_dir(), ButChoix::DossierJeux);
+            }
+            Err(_) => {}
+        }
         app.request_visible_covers();
         app.sweep_thumbs();
         app.sweep_icons();
@@ -2247,13 +2337,13 @@ impl App {
             // crochet de test : --picker ouvre le menu de choix d'image
             tasks.push(Task::done(Message::OpenPicker(covers::ArtKind::Grid)));
         }
-        // crochet de banc : ouvre la page Réglages (puis le navigateur) au
+        // crochet de banc : ouvre la page Réglages (puis le sélecteur) au
         // démarrage, pour la photographier sans clavier ni manette
         match std::env::var("GLAUNCHER_SETTINGS_DEMO").as_deref() {
             Ok("1") => tasks.push(Task::done(Message::SettingsOpen)),
             Ok("browser") => {
                 tasks.push(Task::done(Message::SettingsOpen));
-                // ligne 0 = « ajouter » : ouvre le navigateur sur $HOME
+                // ligne 0 = « ajouter » : ouvre le sélecteur sur $HOME
                 tasks.push(Task::done(Message::SettingsAct));
             }
             // ligne « Son » : musique et son volume (banc, bac à sable)
@@ -2360,6 +2450,7 @@ impl App {
             && self.view_menu.is_none()
             && self.manettes.is_none()
             && self.reseau_ecran.is_none()
+            && self.chooser.is_none()
             && self.sort_menu.is_none()
             && self.year_menu.is_none()
             && self.art_menu.is_none()
@@ -2471,6 +2562,7 @@ impl App {
             || self.view_menu.is_some()
             || self.manettes.is_some()
             || self.reseau_ecran.is_some()
+            || self.chooser.is_some()
             || self.shares_menu.is_some()
             || self.sort_menu.is_some()
             || self.year_menu.is_some()
@@ -3000,6 +3092,7 @@ impl App {
             .reseau_ecran
             .as_ref()
             .is_some_and(|ecran| ecran.invite.is_some()));
+        bit(self.chooser.is_some());
         bit(self.view_menu.is_some());
         bit(self.shares_menu.is_some());
         bit(self.sort_menu.is_some());
@@ -4126,39 +4219,29 @@ impl App {
                 Task::none()
             }
             Message::PickerFile => {
-                // session console : le sélecteur de fichiers du bureau
-                // (kdialog/zenity) n'existe pas, et une image perso se choisit
-                // hors jeu (Plasma). Aucune entrée ne mène ici, c'est une
-                // ceinture en plus — le clavier virtuel pourrait taper « f ».
-                if self.mode.is_console() {
+                // Sélecteur maison, utilisable à la manette comme au clavier
+                // (y compris en session console) : le menu d'images reste
+                // ouvert dessous, on y revient si on annule.
+                if self.running.is_some() {
                     return Task::none();
                 }
                 let Some(picker) = self.picker.as_ref() else {
                     return Task::none();
                 };
                 let (slug, kind) = (picker.slug.clone(), picker.kind);
-                let depart = crate::config::home_dir();
-                let titre = format!("Choisir {}", kind.label());
-                // dialogue système dans un VRAI fil (il reste ouvert tant que
-                // l'utilisateur navigue) ; le résultat revient par un canal,
-                // donc aucun fil de l'UI n'est occupé
-                let (tx, rx) = iced::futures::channel::oneshot::channel();
-                let lance = std::thread::Builder::new()
-                    .name("glauncher-dialogue".into())
-                    .spawn(move || {
-                        let _ = tx.send(dialog::choisir_image(&depart, &titre));
-                    });
-                if lance.is_err() {
-                    self.status = Some(("dialogue d'image indisponible".to_string(), true));
-                    return Task::none();
-                }
-                Task::perform(async move { rx.await.ok().flatten() }, move |path| {
-                    Message::FileChosen {
-                        slug: slug.clone(),
-                        kind,
-                        path,
+                let depart = match self.picker.as_ref() {
+                    Some(_) => {
+                        let images = crate::config::home_dir().join("Images");
+                        if images.is_dir() {
+                            images
+                        } else {
+                            crate::config::home_dir()
+                        }
                     }
-                })
+                    None => crate::config::home_dir(),
+                };
+                self.chooser_ouvrir(depart, ButChoix::ImagePerso { slug, kind });
+                Task::none()
             }
             Message::FileChosen { slug, kind, path } => {
                 // annulé : le menu d'images reste ouvert, rien ne change
@@ -5320,9 +5403,7 @@ impl App {
                 Task::none()
             }
             Message::SettingsNav(delta) => {
-                if let Some(settings) = self.settings.as_mut()
-                    && settings.browser.is_none()
-                {
+                if let Some(settings) = self.settings.as_mut() {
                     let last = settings.lignes().saturating_sub(1) as i32;
                     settings.selected =
                         (settings.selected as i32 + delta).clamp(0, last) as usize;
@@ -5334,18 +5415,14 @@ impl App {
             Message::SettingsArm => {
                 // dossier de sortie : Carré remet le défaut (la clé disparaît,
                 // le démon et le script reprennent leur chemin habituel)
-                let sortie = self.settings.as_ref().and_then(|settings| {
-                    settings
-                        .browser
-                        .is_none()
-                        .then(|| settings.cle_sortie(settings.selected))
-                        .flatten()
-                });
+                let sortie = self
+                    .settings
+                    .as_ref()
+                    .and_then(|settings| settings.cle_sortie(settings.selected));
                 if let Some(cle) = sortie {
                     return Task::done(Message::SettingsDefault(cle));
                 }
                 if let Some(settings) = self.settings.as_mut()
-                    && settings.browser.is_none()
                     // seules les lignes de dossier se retirent : ni « ajouter »,
                     // ni les dossiers de sortie, ni la préférence d'écran
                     && settings.selected > 0
@@ -5451,12 +5528,12 @@ impl App {
                                 .map(PathBuf::from)
                                 .unwrap_or_else(|| PathBuf::from("/"))
                         });
-                    let choix = if cle == recorder::CLE_CAPTURES {
-                        Choix::Captures
+                    let but = if cle == recorder::CLE_CAPTURES {
+                        ButChoix::DossierCaptures
                     } else {
-                        Choix::Shots
+                        ButChoix::DossierShots
                     };
-                    self.ouvrir_navigateur(depart, choix);
+                    self.chooser_ouvrir(depart, but);
                     return Task::none();
                 }
                 let cible = if settings.selected == 0 {
@@ -5469,7 +5546,7 @@ impl App {
                     };
                     folders::resolu(Path::new(dossier))
                 };
-                self.ouvrir_navigateur(cible, Choix::Jeux);
+                self.chooser_ouvrir(cible, ButChoix::DossierJeux);
                 Task::none()
             }
             Message::SettingsChanged(message) => self.persist_dirs(message),
@@ -5484,9 +5561,7 @@ impl App {
                     let Some(settings) = self.settings.as_mut() else {
                         return Task::none();
                     };
-                    if settings.browser.is_some() {
-                        None
-                    } else if settings.selected == settings.ligne_sortie()
+                    if settings.selected == settings.ligne_sortie()
                         && !settings.sorties.is_empty()
                     {
                         let n = settings.sorties.len() as i32;
@@ -5526,7 +5601,7 @@ impl App {
                     let Some(settings) = self.settings.as_mut() else {
                         return Task::none();
                     };
-                    if settings.browser.is_some() || settings.selected != settings.ligne_volume() {
+                    if settings.selected != settings.ligne_volume() {
                         None
                     } else {
                         let pas = 5 * delta.signum();
@@ -5542,7 +5617,7 @@ impl App {
                     let Some(settings) = self.settings.as_mut() else {
                         return Task::none();
                     };
-                    if settings.browser.is_some() || settings.selected != settings.ligne_ecran() {
+                    if settings.selected != settings.ligne_ecran() {
                         return Task::none();
                     }
                     let nombre = ECRANS.len() as i32;
@@ -5557,95 +5632,60 @@ impl App {
                 });
                 Task::none()
             }
-            Message::BrowserNav(delta) => {
-                if let Some(browser) = self.settings.as_mut().and_then(|s| s.browser.as_mut()) {
-                    let last = browser.entrees.len() as i32; // ligne 0 = choisir
-                    browser.selected = (browser.selected as i32 + delta).clamp(0, last) as usize;
+            Message::ChooserGauche => self.chooser_horizontal(-1),
+            Message::ChooserDroite => self.chooser_horizontal(1),
+            Message::ChooserHaut => self.chooser_vertical(-1),
+            Message::ChooserBas => self.chooser_vertical(1),
+            Message::ChooserPanneau => {
+                if let Some(chooser) = self.chooser.as_mut() {
+                    chooser.panneau = match chooser.panneau {
+                        PanneauChoix::Acces => PanneauChoix::Grille,
+                        PanneauChoix::Grille => PanneauChoix::Acces,
+                    };
                 }
                 Task::none()
             }
-            Message::BrowserAct => {
-                let Some((choisir, chemin)) = self.browser_cible() else {
-                    return Task::none();
-                };
-                if !choisir {
-                    self.naviguer_vers(chemin, None);
-                    return Task::none();
-                }
-                let Some(settings) = self.settings.as_mut() else {
-                    return Task::none();
-                };
-                let choix = settings
-                    .browser
+            Message::ChooserAct => self.chooser_activer(),
+            Message::ChooserClick(index) => {
+                let deja = self
+                    .chooser
                     .as_ref()
-                    .map(|browser| browser.choix)
-                    .unwrap_or(Choix::Jeux);
-                if choix != Choix::Jeux {
-                    let (cle, quoi, ligne) = if choix == Choix::Captures {
-                        (
-                            recorder::CLE_CAPTURES,
-                            "enregistrements",
-                            settings.ligne_captures(),
-                        )
-                    } else {
-                        (recorder::CLE_SHOTS, "captures d'écran", settings.ligne_shots())
-                    };
-                    let valeur = chemin.display().to_string();
-                    return match recorder::definir(cle, Some(&valeur)) {
-                        Ok(()) => {
-                            if choix == Choix::Captures {
-                                settings.captures = Some(valeur.clone());
-                            } else {
-                                settings.shots = Some(valeur.clone());
-                            }
-                            settings.browser = None;
-                            settings.selected = ligne;
-                            self.status =
-                                Some((format!("{quoi} : {}", folders::affiche(&chemin)), false));
-                            Task::none()
-                        }
-                        Err(err) => {
-                            self.status = Some((format!("écriture impossible ({err})"), true));
-                            Task::none()
-                        }
-                    };
+                    .is_some_and(|chooser| chooser.selected_grille == index);
+                if deja {
+                    return Task::done(Message::ChooserAct);
                 }
-                match folders::ajouter(&mut settings.dossiers, &chemin) {
-                    Ok(()) => {
-                        settings.browser = None;
-                        settings.selected = settings.lignes() - 1;
-                        let libelle = folders::affiche(&chemin);
-                        Task::done(Message::SettingsChanged(format!("{libelle} ajouté")))
-                    }
-                    Err(err) => {
-                        self.status = Some((err, true));
-                        Task::none()
-                    }
+                if let Some(chooser) = self.chooser.as_mut()
+                    && index < chooser.entrees.len()
+                {
+                    chooser.selected_grille = index;
+                    chooser.panneau = PanneauChoix::Grille;
                 }
+                self.chooser_snap()
             }
-            Message::BrowserUp => {
-                let Some(chemin) = self
-                    .settings
-                    .as_ref()
-                    .and_then(|s| s.browser.as_ref())
-                    .map(|b| b.chemin.clone())
-                else {
-                    return Task::none();
-                };
-                match chemin.parent() {
-                    Some(parent) => {
-                        self.naviguer_vers(parent.to_path_buf(), Some(&chemin));
-                        Task::none()
-                    }
-                    // racine : Rond referme le navigateur, on ne reste pas coincé
-                    None => {
-                        if let Some(settings) = self.settings.as_mut() {
-                            settings.browser = None;
-                        }
-                        Task::none()
-                    }
+            Message::ChooserAccesClick(index) => {
+                if let Some(chooser) = self.chooser.as_mut()
+                    && index < chooser.acces.len()
+                {
+                    chooser.selected_acces = index;
+                    chooser.panneau = PanneauChoix::Acces;
                 }
+                self.chooser_activer_acces()
             }
+            Message::ChooserRemonter => self.chooser_remonter(),
+            Message::ChooserBreadcrumb(chemin) => {
+                self.chooser_aller_a(chemin, None, true);
+                Task::none()
+            }
+            Message::ChooserChoisir => self.chooser_valider_dossier(),
+            Message::ChooserConfirmerMontage => self.chooser_confirmer_montage(),
+            Message::ChooserAnnulerMontage => {
+                if let Some(chooser) = self.chooser.as_mut() {
+                    chooser.montage_en_attente = None;
+                    chooser.message = Some(("montage annulé".to_string(), false));
+                }
+                Task::none()
+            }
+            Message::ChooserEvenement(ev) => self.chooser_evenement(ev),
             Message::Update(event) => {
                 let Some(update) = self.update.as_mut() else {
                     return Task::none();
@@ -6639,7 +6679,7 @@ impl App {
         self.sweep_icons();
     }
 
-    /// (Re)monte le navigateur sur `chemin`, ligne 0 sélectionnée.
+    /// (Re)monte le sélecteur de fichiers sur `chemin`, ligne 0 sélectionnée.
     /// Lignes de l'écran Manettes : scan, puis manettes connectées, puis les
     /// appareils Bluetooth qui ne sont pas déjà montrés comme connectés.
     fn manettes_lignes(&self) -> Vec<LigneManettes> {
@@ -7190,44 +7230,378 @@ impl App {
         Task::none()
     }
 
-    fn ouvrir_navigateur(&mut self, chemin: PathBuf, choix: Choix) {
-        let entrees = folders::lister(&chemin);
-        if let Some(settings) = self.settings.as_mut() {
-            settings.browser = Some(Browser {
-                chemin,
-                entrees,
-                selected: 0,
-                choix,
-            });
-            settings.confirm = None;
+    /// Dossiers de jeux configurés, résolus pour le panneau d'accès rapides.
+    fn chooser_jeux(&self) -> Vec<PathBuf> {
+        self.config
+            .game_dirs
+            .iter()
+            .map(|dossier| folders::resolu(Path::new(dossier)))
+            .collect()
+    }
+
+    /// Largeur de la grille du sélecteur (même formule que `chooser_view`).
+    fn chooser_colonnes(&self) -> usize {
+        let panel_w = (self.viewport.0 - 96.0).clamp(760.0, 1180.0);
+        let grille_w = (panel_w - 48.0 - 230.0 - 18.0 - 18.0).max(300.0);
+        chooser::colonnes(grille_w)
+    }
+
+    /// Ouvre le sélecteur sur `depart` pour le choix `but`.
+    fn chooser_ouvrir(&mut self, depart: PathBuf, but: ButChoix) {
+        let home = crate::config::home_dir();
+        let chemin = {
+            let resolu = folders::resolu(&depart);
+            if resolu.is_dir() {
+                resolu
+            } else {
+                home.clone()
+            }
+        };
+        let entrees = chooser::lister(&chemin, but.mode());
+        let jeux = self.chooser_jeux();
+        let (montes, non_montes) = chooser::volumes(&home);
+        let acces = chooser::acces_rapides(&jeux, &home, &montes, &non_montes);
+        self.chooser = Some(Chooser {
+            but,
+            chemin,
+            entrees,
+            acces,
+            non_montes,
+            panneau: PanneauChoix::Grille,
+            selected_grille: 0,
+            selected_acces: 0,
+            message: None,
+            montage_en_attente: None,
+            montage_en_cours: false,
+        });
+    }
+
+    fn chooser_rafraichir_acces(&mut self) {
+        let home = crate::config::home_dir();
+        let jeux = self.chooser_jeux();
+        let (montes, non_montes) = chooser::volumes(&home);
+        let acces = chooser::acces_rapides(&jeux, &home, &montes, &non_montes);
+        if let Some(chooser) = self.chooser.as_mut() {
+            chooser.acces = acces;
+            chooser.non_montes = non_montes;
+            chooser.selected_acces = chooser
+                .selected_acces
+                .min(chooser.acces.len().saturating_sub(1));
         }
     }
 
-    /// Entre dans un dossier (le navigateur reste ouvert). `depuis` : dossier
-    /// quitté — au retour on se pose dessus, comme un gestionnaire de fichiers.
-    fn naviguer_vers(&mut self, chemin: PathBuf, depuis: Option<&Path>) {
-        let entrees = folders::lister(&chemin);
+    /// Va dans `chemin` (dossier), en se posant sur `depuis` au retour.
+    fn chooser_aller_a(&mut self, chemin: PathBuf, depuis: Option<&Path>, grille: bool) {
+        let Some(chooser) = self.chooser.as_ref() else {
+            return;
+        };
+        let mode = chooser.but.mode();
+        let entrees = chooser::lister(&chemin, mode);
         let selection = depuis
-            .and_then(|ancien| folders::index_retour(&entrees, ancien))
-            .map_or(0, |index| index + 1); // ligne 0 = « choisir ce dossier »
-        if let Some(browser) = self.settings.as_mut().and_then(|s| s.browser.as_mut()) {
-            browser.chemin = chemin;
-            browser.entrees = entrees;
-            browser.selected = selection;
+            .and_then(|ancien| chooser::index_retour(&entrees, ancien))
+            .unwrap_or(0);
+        if let Some(chooser) = self.chooser.as_mut() {
+            chooser.chemin = chemin;
+            chooser.entrees = entrees;
+            chooser.selected_grille = selection;
+            chooser.montage_en_attente = None;
+            chooser.message = None;
+            if grille {
+                chooser.panneau = PanneauChoix::Grille;
+            }
         }
     }
 
-    /// Ce que ferait la Croix dans le navigateur : `(choisir le dossier
-    /// courant, chemin visé)` ; `None` = ligne vide, rien à faire.
-    fn browser_cible(&self) -> Option<(bool, PathBuf)> {
-        let browser = self.settings.as_ref()?.browser.as_ref()?;
-        if browser.selected == 0 {
-            return Some((true, browser.chemin.clone()));
+    /// Fait défiler la grille jusqu'à la sélection (arrondi relatif).
+    fn chooser_snap(&self) -> Task<Message> {
+        let Some(chooser) = self.chooser.as_ref() else {
+            return Task::none();
+        };
+        let cols = self.chooser_colonnes().max(1);
+        let total = chooser.entrees.len();
+        if total <= cols {
+            return Task::none();
         }
-        browser
-            .entrees
-            .get(browser.selected - 1)
-            .map(|entree| (false, entree.chemin.clone()))
+        let lignes = total.div_ceil(cols);
+        let rangee = chooser.selected_grille / cols;
+        let y = if lignes > 1 {
+            rangee as f32 / (lignes - 1) as f32
+        } else {
+            0.0
+        };
+        operation::snap_to(
+            Id::new(CHOOSER_SCROLL),
+            RelativeOffset {
+                x: None,
+                y: Some(y),
+            },
+        )
+    }
+
+    fn chooser_horizontal(&mut self, delta: i32) -> Task<Message> {
+        let cols = self.chooser_colonnes().max(1);
+        let Some(chooser) = self.chooser.as_mut() else {
+            return Task::none();
+        };
+        match chooser.panneau {
+            PanneauChoix::Acces => {
+                if delta > 0 && !chooser.entrees.is_empty() {
+                    chooser.panneau = PanneauChoix::Grille;
+                }
+                Task::none()
+            }
+            PanneauChoix::Grille => {
+                if delta < 0 && chooser.selected_grille % cols == 0 {
+                    chooser.panneau = PanneauChoix::Acces;
+                    return Task::none();
+                }
+                let total = chooser.entrees.len();
+                if total == 0 {
+                    return Task::none();
+                }
+                chooser.selected_grille = (chooser.selected_grille as i32 + delta)
+                    .clamp(0, total as i32 - 1) as usize;
+                self.chooser_snap()
+            }
+        }
+    }
+
+    fn chooser_vertical(&mut self, delta: i32) -> Task<Message> {
+        let cols = self.chooser_colonnes().max(1);
+        let Some(chooser) = self.chooser.as_mut() else {
+            return Task::none();
+        };
+        match chooser.panneau {
+            PanneauChoix::Acces => {
+                if !chooser.acces.is_empty() {
+                    chooser.selected_acces = (chooser.selected_acces as i32 + delta)
+                        .clamp(0, chooser.acces.len() as i32 - 1)
+                        as usize;
+                }
+                Task::none()
+            }
+            PanneauChoix::Grille => {
+                let total = chooser.entrees.len();
+                if total == 0 {
+                    return Task::none();
+                }
+                chooser.selected_grille =
+                    chooser::deplacer_vertical(chooser.selected_grille, delta, cols, total);
+                self.chooser_snap()
+            }
+        }
+    }
+
+    fn chooser_remonter(&mut self) -> Task<Message> {
+        let Some(chemin) = self.chooser.as_ref().map(|chooser| chooser.chemin.clone()) else {
+            return Task::none();
+        };
+        match chemin.parent() {
+            Some(parent) => {
+                let parent = parent.to_path_buf();
+                self.chooser_aller_a(parent, Some(&chemin), false);
+                Task::none()
+            }
+            // racine : le retour referme le sélecteur, jamais de cul-de-sac
+            None => {
+                self.chooser = None;
+                Task::none()
+            }
+        }
+    }
+
+    fn chooser_activer(&mut self) -> Task<Message> {
+        let Some(chooser) = self.chooser.as_ref() else {
+            return Task::none();
+        };
+        if chooser.montage_en_attente.is_some() {
+            return Task::done(Message::ChooserConfirmerMontage);
+        }
+        if chooser.montage_en_cours {
+            return Task::none();
+        }
+        match chooser.panneau {
+            PanneauChoix::Acces => self.chooser_activer_acces(),
+            PanneauChoix::Grille => {
+                let Some(entree) = chooser.entrees.get(chooser.selected_grille).cloned() else {
+                    return Task::none();
+                };
+                if entree.genre == chooser::GenreEntree::Dossier {
+                    let courant = chooser.chemin.clone();
+                    self.chooser_aller_a(entree.chemin, Some(&courant), true);
+                    Task::none()
+                } else {
+                    self.chooser_choisir_chemin(entree.chemin)
+                }
+            }
+        }
+    }
+
+    fn chooser_activer_acces(&mut self) -> Task<Message> {
+        let Some(acces) = self
+            .chooser
+            .as_ref()
+            .and_then(|chooser| chooser.acces.get(chooser.selected_acces).cloned())
+        else {
+            return Task::none();
+        };
+        if acces.genre == chooser::GenreAcces::NonMonte {
+            let Some(device) = acces.device.clone() else {
+                return Task::none();
+            };
+            let volume = self.chooser.as_ref().and_then(|chooser| {
+                chooser
+                    .non_montes
+                    .iter()
+                    .find(|volume| volume.device == device)
+                    .cloned()
+            });
+            if let Some(volume) = volume {
+                if let Some(chooser) = self.chooser.as_mut() {
+                    let label = volume.label.clone();
+                    chooser.montage_en_attente = Some(volume);
+                    chooser.message = Some((
+                        format!("Monter le volume « {label} » ({device}) ?"),
+                        false,
+                    ));
+                }
+            }
+            return Task::none();
+        }
+        if let Some(chemin) = acces.chemin {
+            self.chooser_aller_a(chemin, None, true);
+        }
+        Task::none()
+    }
+
+    fn chooser_confirmer_montage(&mut self) -> Task<Message> {
+        let Some(chooser) = self.chooser.as_mut() else {
+            return Task::none();
+        };
+        if chooser.montage_en_cours {
+            return Task::none();
+        }
+        let Some(volume) = chooser.montage_en_attente.take() else {
+            return Task::none();
+        };
+        chooser.montage_en_cours = true;
+        chooser.message = Some((format!("montage de {}…", volume.device), false));
+        let device = volume.device.clone();
+        chooser::monter_async(device, |ev| post(Message::ChooserEvenement(ev)));
+        Task::none()
+    }
+
+    fn chooser_evenement(&mut self, ev: chooser::Evenement) -> Task<Message> {
+        let chooser::Evenement::Monte { device, resultat } = ev;
+        let mut message = None;
+        if let Some(chooser) = self.chooser.as_mut() {
+            chooser.montage_en_cours = false;
+            match &resultat {
+                Ok(point) => {
+                    message = Some((
+                        format!("{} monté sur {}", device, folders::affiche(point)),
+                        false,
+                    ));
+                }
+                Err(err) => {
+                    chooser.message = Some((format!("montage de {device} impossible : {err}"), true));
+                }
+            }
+        }
+        if let Ok(point) = resultat {
+            self.chooser_rafraichir_acces();
+            self.chooser_aller_a(point, None, true);
+            if let Some(chooser) = self.chooser.as_mut() {
+                chooser.message = message;
+            }
+        }
+        Task::none()
+    }
+
+    /// Valide le dossier courant (mode dossier) ou le fichier sélectionné
+    /// (mode fichier).
+    fn chooser_valider_dossier(&mut self) -> Task<Message> {
+        let Some(chooser) = self.chooser.as_ref() else {
+            return Task::none();
+        };
+        if chooser.but.est_dossier() {
+            let chemin = chooser.chemin.clone();
+            return self.chooser_choisir_chemin(chemin);
+        }
+        let Some(entree) = chooser.entrees.get(chooser.selected_grille).cloned() else {
+            return Task::none();
+        };
+        if entree.genre == chooser::GenreEntree::Dossier {
+            let courant = chooser.chemin.clone();
+            self.chooser_aller_a(entree.chemin, Some(&courant), true);
+            return Task::none();
+        }
+        self.chooser_choisir_chemin(entree.chemin)
+    }
+
+    /// Termine le choix : met à jour `game_dirs`/`recorder.conf` ou lance
+    /// l'application de l'image perso.
+    fn chooser_choisir_chemin(&mut self, chemin: PathBuf) -> Task<Message> {
+        let Some(mut chooser) = self.chooser.take() else {
+            return Task::none();
+        };
+        match chooser.but.clone() {
+            ButChoix::DossierJeux => {
+                let Some(settings) = self.settings.as_mut() else {
+                    self.chooser = Some(chooser);
+                    return Task::none();
+                };
+                match folders::ajouter(&mut settings.dossiers, &chemin) {
+                    Ok(()) => {
+                        settings.selected = settings.lignes() - 1;
+                        settings.confirm = None;
+                        let libelle = folders::affiche(&chemin);
+                        Task::done(Message::SettingsChanged(format!("{libelle} ajouté")))
+                    }
+                    Err(err) => {
+                        chooser.message = Some((err, true));
+                        self.chooser = Some(chooser);
+                        Task::none()
+                    }
+                }
+            }
+            ButChoix::DossierCaptures | ButChoix::DossierShots => {
+                let captures = matches!(chooser.but, ButChoix::DossierCaptures);
+                let (cle, quoi) = if captures {
+                    (recorder::CLE_CAPTURES, "enregistrements")
+                } else {
+                    (recorder::CLE_SHOTS, "captures d'écran")
+                };
+                let valeur = chemin.display().to_string();
+                match recorder::definir(cle, Some(&valeur)) {
+                    Ok(()) => {
+                        if let Some(settings) = self.settings.as_mut() {
+                            if captures {
+                                settings.captures = Some(valeur.clone());
+                                settings.selected = settings.ligne_captures();
+                            } else {
+                                settings.shots = Some(valeur.clone());
+                                settings.selected = settings.ligne_shots();
+                            }
+                            settings.confirm = None;
+                        }
+                        self.status =
+                            Some((format!("{quoi} : {}", folders::affiche(&chemin)), false));
+                        Task::none()
+                    }
+                    Err(err) => {
+                        chooser.message = Some((format!("écriture impossible ({err})"), true));
+                        self.chooser = Some(chooser);
+                        Task::none()
+                    }
+                }
+            }
+            ButChoix::ImagePerso { slug, kind } => Task::done(Message::FileChosen {
+                slug,
+                kind,
+                path: Some(chemin),
+            }),
+        }
     }
 
     /// Écrit `game_dirs` dans `config.toml` (seule cette clé change), met la
@@ -7986,6 +8360,46 @@ impl App {
                 _ => Task::none(),
             };
         }
+        // sélecteur de fichiers/dossiers : il capte tout tant qu'il est ouvert
+        if self.chooser.is_some() {
+            let keyboard::Event::KeyPressed { key, .. } = event else {
+                return Task::none();
+            };
+            let confirmation = self
+                .chooser
+                .as_ref()
+                .is_some_and(|chooser| chooser.montage_en_attente.is_some());
+            if confirmation {
+                return match key {
+                    keyboard::Key::Named(Named::Escape)
+                    | keyboard::Key::Named(Named::Backspace) => {
+                        Task::done(Message::ChooserAnnulerMontage)
+                    }
+                    keyboard::Key::Named(Named::Enter)
+                    | keyboard::Key::Named(Named::Space) => {
+                        Task::done(Message::ChooserConfirmerMontage)
+                    }
+                    _ => Task::none(),
+                };
+            }
+            return match &key {
+                keyboard::Key::Named(Named::Escape)
+                | keyboard::Key::Named(Named::Backspace) => Task::done(Message::ChooserRemonter),
+                keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                    Task::done(Message::ChooserAct)
+                }
+                keyboard::Key::Named(Named::ArrowLeft) => Task::done(Message::ChooserGauche),
+                keyboard::Key::Named(Named::ArrowRight) => Task::done(Message::ChooserDroite),
+                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::ChooserHaut),
+                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::ChooserBas),
+                keyboard::Key::Named(Named::Tab) => Task::done(Message::ChooserPanneau),
+                keyboard::Key::Character(ch) if ch.as_ref() == "c" => {
+                    Task::done(Message::ChooserChoisir)
+                }
+                _ => Task::none(),
+            };
+        }
+
         // prompt « mot de passe Wi-Fi » : le champ prend les touches, on
         // n'intercepte que l'annulation (Entrée passe par `on_submit`)
         if self
@@ -8191,21 +8605,6 @@ impl App {
 
         // page RÉGLAGES : elle capte tout tant qu'elle est ouverte
         if let Some(settings) = self.settings.as_ref() {
-            if settings.browser.is_some() {
-                return match &key {
-                    // Rond/Échap remonte d'un niveau (le navigateur se referme
-                    // à la racine, sinon on resterait coincé)
-                    keyboard::Key::Named(Named::Escape) => Task::done(Message::BrowserUp),
-                    keyboard::Key::Named(Named::Backspace)
-                    | keyboard::Key::Named(Named::ArrowLeft) => Task::done(Message::BrowserUp),
-                    keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
-                        Task::done(Message::BrowserAct)
-                    }
-                    keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::BrowserNav(1)),
-                    keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::BrowserNav(-1)),
-                    _ => Task::none(),
-                };
-            }
             return match &key {
                 // une confirmation armée se désarme avant de fermer
                 keyboard::Key::Named(Named::Escape) => Task::done(if settings.confirm.is_some() {
@@ -8550,10 +8949,40 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                // sélecteur de fichiers/dossiers : Croix entre/valide, Rond
+                // remonte (ou annule la confirmation de montage), gâchettes
+                // L1/R1 changent de panneau, Triangle/Y choisit le dossier.
+                if self.chooser.is_some() {
+                    let confirmation = self
+                        .chooser
+                        .as_ref()
+                        .is_some_and(|chooser| chooser.montage_en_attente.is_some());
+                    if confirmation {
+                        return match button {
+                            PadButton::Confirm => Task::done(Message::ChooserConfirmerMontage),
+                            PadButton::Back => Task::done(Message::ChooserAnnulerMontage),
+                            _ => Task::none(),
+                        };
+                    }
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::ChooserAct),
+                        PadButton::Back => Task::done(Message::ChooserRemonter),
+                        PadButton::Up => Task::done(Message::ChooserHaut),
+                        PadButton::Down => Task::done(Message::ChooserBas),
+                        PadButton::Left => Task::done(Message::ChooserGauche),
+                        PadButton::Right => Task::done(Message::ChooserDroite),
+                        PadButton::PageUp | PadButton::PageDown | PadButton::View => {
+                            Task::done(Message::ChooserPanneau)
+                        }
+                        PadButton::North => Task::done(Message::ChooserChoisir),
+                        _ => Task::none(),
+                    };
+                }
                 if self.picker.is_some() {
                     return match button {
                         PadButton::Confirm => Task::done(Message::PickerPick),
                         PadButton::Back => Task::done(Message::ClosePicker),
+                        PadButton::Menu => Task::done(Message::PickerFile),
                         PadButton::Left => Task::done(Message::PickerNav(Nav::Prev)),
                         PadButton::Right => Task::done(Message::PickerNav(Nav::Next)),
                         PadButton::Up => Task::done(Message::PickerNav(Nav::Up)),
@@ -8599,43 +9028,20 @@ impl App {
                         _ => Task::none(),
                     };
                 }
-                // page RÉGLAGES : Croix valide, Rond annule ou remonte
+                // page RÉGLAGES : Croix valide, Rond annule ou ferme
                 if let Some(settings) = self.settings.as_ref() {
-                    let navigateur = settings.browser.is_some();
                     let arme = settings.confirm.is_some();
                     return match button {
-                        PadButton::Confirm => Task::done(if navigateur {
-                            Message::BrowserAct
-                        } else {
-                            Message::SettingsAct
-                        }),
-                        PadButton::Back => Task::done(if navigateur {
-                            Message::BrowserUp
-                        } else if arme {
+                        PadButton::Confirm => Task::done(Message::SettingsAct),
+                        PadButton::Back => Task::done(if arme {
                             Message::SettingsNav(0)
                         } else {
                             Message::SettingsClose
                         }),
-                        PadButton::Up => Task::done(if navigateur {
-                            Message::BrowserNav(-1)
-                        } else {
-                            Message::SettingsNav(-1)
-                        }),
-                        PadButton::Down => Task::done(if navigateur {
-                            Message::BrowserNav(1)
-                        } else {
-                            Message::SettingsNav(1)
-                        }),
-                        PadButton::Left => Task::done(if navigateur {
-                            Message::BrowserNav(-1)
-                        } else {
-                            Message::SettingsChoix(-1)
-                        }),
-                        PadButton::Right => Task::done(if navigateur {
-                            Message::BrowserNav(1)
-                        } else {
-                            Message::SettingsChoix(1)
-                        }),
+                        PadButton::Up => Task::done(Message::SettingsNav(-1)),
+                        PadButton::Down => Task::done(Message::SettingsNav(1)),
+                        PadButton::Left => Task::done(Message::SettingsChoix(-1)),
+                        PadButton::Right => Task::done(Message::SettingsChoix(1)),
                         // carré : armé le retrait (jamais direct)
                         PadButton::Menu => Task::done(Message::SettingsArm),
                         _ => Task::none(),
@@ -8902,6 +9308,9 @@ impl App {
             .is_some_and(|ecran| ecran.invite.is_some())
         {
             menus = stack![menus, self.wifi_mot_de_passe_view()].into();
+        }
+        if self.chooser.is_some() {
+            menus = stack![menus, self.chooser_view()].into();
         }
         if self.view_menu.is_some() {
             menus = stack![menus, self.view_menu_view()].into();
@@ -10967,10 +11376,6 @@ impl App {
         let Some(settings) = self.settings.as_ref() else {
             return Row::new().into();
         };
-        if let Some(browser) = settings.browser.as_ref() {
-            return self.browser_view(settings, browser);
-        }
-
         // deux lignes de moins que la liste nue : les trois en-têtes occupent
         // la place, et la fenêtre doit garder le curseur visible
         let visibles = self.lignes_visibles().saturating_sub(2).max(3);
@@ -11390,7 +11795,7 @@ impl App {
         } else if settings.selected == 0 {
             "Croix = parcourir et ajouter un dossier de jeux (.wgp / .lgp).".to_string()
         } else {
-            "Croix = ouvrir le dossier dans le navigateur · Carré = retirer de la liste · Rond = fermer".to_string()
+            "Croix = ouvrir le sélecteur de dossiers · Carré = retirer de la liste · Rond = fermer".to_string()
         };
 
         // glyphes de l'aide, selon la ligne courante (le texte reste pour le
@@ -11485,124 +11890,312 @@ impl App {
     /// compteur, lignes en pastilles, aide en glyphes). Le chemin courant est
     /// écrit en **fil d'Ariane**, et « Choisir ce dossier » est la première
     /// ligne, détachée : c'est l'action pour laquelle on est venu.
-    fn browser_view(&self, _settings: &Settings, browser: &Browser) -> Element<'_, Message> {
-        let visibles = self.lignes_visibles().saturating_sub(2).max(3);
-        let total = browser.entrees.len() + 1;
-        let (top, fin) = fenetre(browser.selected, total, visibles);
-        let mut rows = Column::new().spacing(2);
+    /// Sélecteur de fichiers/dossiers : panneau d'accès rapides à gauche,
+    /// grille de dossiers/fichiers à droite, fil d'Ariane cliquable, montage
+    /// UDisks2 avec confirmation.
+    fn chooser_view(&self) -> Element<'_, Message> {
+        let Some(chooser) = self.chooser.as_ref() else {
+            return Row::new().into();
+        };
+        let panel_w = (self.viewport.0 - 96.0).clamp(760.0, 1180.0);
+        let cols = self.chooser_colonnes().max(1);
+        let grille_w = (panel_w - 48.0 - 230.0 - 18.0 - 18.0).max(300.0);
+        let gap = 12.0;
+        let tile_w = ((grille_w - gap * (cols as f32 - 1.0)) / cols as f32).max(90.0);
 
-        for index in top..fin {
-            let selected = index == browser.selected;
-            // ligne 0 : l'action, en accent ; ensuite « .. » puis les dossiers
-            let (prefixe, label, couleur) = if index == 0 {
-                ("✓", "Choisir ce dossier".to_string(), ACCENT)
+        // fil d'Ariane : ancêtres depuis ~ (ou /) jusqu'au dossier courant
+        let home = crate::config::home_dir();
+        let tous: Vec<PathBuf> = chooser.chemin.ancestors().map(Path::to_path_buf).collect();
+        let mut niveaux: Vec<PathBuf> = tous.into_iter().rev().collect();
+        if chooser.chemin.starts_with(&home)
+            && let Some(position) = niveaux.iter().position(|prefixe| prefixe == &home)
+        {
+            niveaux.drain(..position);
+        }
+        let cachés = niveaux.len().saturating_sub(4);
+        let mut fil = Row::new().spacing(4).align_y(Alignment::Center);
+        if cachés > 0 {
+            fil = fil.push(text("… /").size(14).color(MUTED));
+        }
+        for (rang, prefixe) in niveaux.iter().enumerate().skip(cachés) {
+            if rang > cachés {
+                fil = fil.push(text("/").size(14).color(MUTED));
+            }
+            let dernier = rang + 1 == niveaux.len();
+            let label = if prefixe == &home {
+                "~".to_string()
+            } else if prefixe == Path::new("/") {
+                "/".to_string()
             } else {
-                let entree = &browser.entrees[index - 1];
-                if entree.remonter {
-                    ("↰", "Remonter d'un niveau".to_string(), MUTED)
-                } else {
-                    ("▸", entree.nom.clone(), TEXT)
-                }
+                prefixe
+                    .file_name()
+                    .map(|nom| nom.to_string_lossy().to_string())
+                    .unwrap_or_else(|| prefixe.display().to_string())
             };
+            let bouton = container(
+                text(label)
+                    .size(14)
+                    .color(if dernier { ACCENT } else { MUTED }),
+            )
+            .padding([4.0, 7.0])
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color { a: 0.25, ..BG })),
+                border: Border {
+                    radius: 7.0.into(),
+                    ..Border::default()
+                },
+                ..container::Style::default()
+            });
+            fil = fil.push(
+                mouse_area(bouton).on_press(Message::ChooserBreadcrumb(prefixe.clone())),
+            );
+        }
+        let remonter = mouse_area(
+            container(text("↰ Remonter").size(14).color(TEXT)).padding([5.0, 10.0]).style(|_| {
+                action_style(false)
+            }),
+        )
+        .on_press(Message::ChooserRemonter);
+
+        // barre de titre : titre, description, bouton de choix
+        let libelle_choix = if chooser.but.est_dossier() {
+            "✓ Choisir ce dossier"
+        } else if chooser
+            .entrees
+            .get(chooser.selected_grille)
+            .is_some_and(|entree| entree.genre != chooser::GenreEntree::Dossier)
+        {
+            "✓ Choisir cette image"
+        } else {
+            "Ouvrir le dossier"
+        };
+        let bouton_choix = mouse_area(
+            container(text(libelle_choix).size(15).color(Color::BLACK))
+                .padding([7.0, 14.0])
+                .style(|_| action_style(true)),
+        )
+        .on_press(Message::ChooserChoisir);
+
+        // panneau d'accès rapides (fenêtre glissante autour du curseur)
+        let visibles_acces = (((self.viewport.1 - 360.0) / 46.0).floor() as usize).clamp(4, 11);
+        let (haut_acces, fin_acces) = fenetre(
+            chooser.selected_acces,
+            chooser.acces.len(),
+            visibles_acces,
+        );
+        let mut liste_acces = Column::new().spacing(2);
+        let mut section = "";
+        for index in haut_acces..fin_acces {
+            let acces = &chooser.acces[index];
+            let courante = match acces.genre {
+                chooser::GenreAcces::NonMonte => "Volumes non montés",
+                chooser::GenreAcces::DisqueInterne | chooser::GenreAcces::DisqueExterne => {
+                    "Disques"
+                }
+                _ => "Dossiers",
+            };
+            if courante != section {
+                section = courante;
+                liste_acces = liste_acces.push(
+                    container(text(section).size(11).color(ACCENT)).width(Fill).padding(Padding {
+                        top: if index == haut_acces { 0.0 } else { 10.0 },
+                        right: 6.0,
+                        bottom: 3.0,
+                        left: 6.0,
+                    }),
+                );
+            }
+            let selectionne = index == chooser.selected_acces
+                && chooser.panneau == PanneauChoix::Acces;
             let ligne = container(
                 row![
-                    text(prefixe)
-                        .size(15)
-                        .width(Length::Fixed(18.0))
-                        .color(if selected { Color::BLACK } else { couleur }),
-                    text(label)
-                        .size(17)
-                        .width(Fill)
-                        .color(if selected { Color::BLACK } else { couleur }),
+                    pastille_acces(acces.genre),
+                    column![
+                        text(short(&acces.label, 24))
+                            .size(14)
+                            .color(if selectionne { Color::BLACK } else { TEXT }),
+                        text(short(&acces.detail, 30))
+                            .size(11)
+                            .color(if selectionne { Color::BLACK } else { MUTED }),
+                    ]
+                    .spacing(1)
+                    .width(Fill),
                 ]
+                .spacing(8)
                 .align_y(Alignment::Center),
             )
             .width(Fill)
-            .padding([11.0, 14.0])
-            .style(move |_| action_style(selected));
-            rows = rows.push(mouse_area(ligne).on_press(if selected {
-                Message::BrowserAct
-            } else {
-                Message::Nothing
-            }));
-        }
-
-        // dossier vide : on le dit, plutôt que de laisser un panneau nu
-        if browser.entrees.iter().all(|entree| entree.remonter) {
-            rows = rows.push(
-                container(text("Aucun sous-dossier ici").size(14).color(MUTED))
-                    .width(Fill)
-                    .padding([10.0, 14.0]),
+            .padding([7.0, 8.0])
+            .style(move |_| action_style(selectionne));
+            liste_acces = liste_acces.push(
+                mouse_area(ligne).on_press(Message::ChooserAccesClick(index)),
             );
         }
+        if chooser.acces.is_empty() {
+            liste_acces = liste_acces.push(
+                container(text("Aucun accès rapide").size(13).color(MUTED))
+                    .padding([8.0, 6.0]),
+            );
+        }
+        let panneau_acces = container(
+            column![
+                text("Accès rapides").size(15).color(TEXT),
+                liste_acces,
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fixed(230.0))
+        .padding(10)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color { a: 0.5, ..BG })),
+            border: Border {
+                color: CELL_BORDER,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..container::Style::default()
+        });
 
-        let quoi = match browser.choix {
-            Choix::Jeux => "Dossier de jeux à ajouter à la bibliothèque",
-            Choix::Captures => "Dossier des enregistrements et replays",
-            Choix::Shots => "Dossier des captures d'écran",
+        // grille des dossiers / fichiers
+        let grille: Element<'_, Message> = if chooser.entrees.is_empty() {
+            container(
+                column![
+                    text(if chooser.but.est_dossier() {
+                        "Aucun sous-dossier"
+                    } else {
+                        "Aucune image dans ce dossier"
+                    })
+                    .size(17)
+                    .color(TEXT),
+                    text("Utilisez les accès rapides ou remontez d'un niveau.")
+                        .size(13)
+                        .color(MUTED),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .width(Fill)
+            .height(Fill)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into()
+        } else {
+            let mut lignes_grille = Column::new().spacing(10);
+            let mut index = 0usize;
+            for rangee in chooser.entrees.chunks(cols) {
+                let mut ligne = Row::new().spacing(gap);
+                for entree in rangee {
+                    let selectionne = index == chooser.selected_grille
+                        && chooser.panneau == PanneauChoix::Grille;
+                    let detail = match entree.genre {
+                        chooser::GenreEntree::Dossier => "dossier".to_string(),
+                        chooser::GenreEntree::Image => entree
+                            .taille
+                            .map(|taille| format!("image · {}", copy::poids(taille)))
+                            .unwrap_or_else(|| "image".to_string()),
+                        chooser::GenreEntree::Fichier => entree
+                            .taille
+                            .map(|taille| copy::poids(taille))
+                            .unwrap_or_default(),
+                    };
+                    let tuile = container(
+                        column![
+                            chooser_icone(entree.genre),
+                            text(short(&entree.nom, 22))
+                                .size(14)
+                                .color(if selectionne { ACCENT } else { TEXT })
+                                .align_x(Alignment::Center),
+                            text(detail).size(11).color(MUTED),
+                        ]
+                        .spacing(5)
+                        .align_x(Alignment::Center),
+                    )
+                    .width(Length::Fixed(tile_w))
+                    .height(Length::Fixed(124.0))
+                    .padding([10.0, 6.0])
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(move |_| chooser_tile_style(selectionne));
+                    ligne = ligne.push(mouse_area(tuile).on_press(Message::ChooserClick(index)));
+                    index += 1;
+                }
+                lignes_grille = lignes_grille.push(ligne);
+            }
+            scrollable(lignes_grille)
+                .id(Id::new(CHOOSER_SCROLL))
+                .style(barre_style(self.barre))
+                .height(Fill)
+                .into()
         };
 
-        // fil d'Ariane : les trois derniers niveaux, le courant en accent
-        let complet = folders::affiche(&browser.chemin);
-        let niveaux: Vec<&str> = complet
-            .split('/')
-            .filter(|partie| !partie.is_empty())
-            .collect();
-        let premiers = niveaux.len().saturating_sub(3);
-        let mut fil = Row::new().spacing(6).align_y(Alignment::Center);
-        if premiers > 0 {
-            fil = fil.push(text("… /").size(15).color(MUTED));
-        }
-        for (rang, niveau) in niveaux.iter().enumerate().skip(premiers) {
-            if rang > premiers {
-                fil = fil.push(text("/").size(15).color(MUTED));
-            }
-            let dernier = rang + 1 == niveaux.len();
-            fil = fil.push(
-                text((*niveau).to_string())
-                    .size(15)
-                    .color(if dernier { ACCENT } else { MUTED }),
+        // aide contextuelle
+        let choisir = if chooser.but.est_dossier() {
+            "Choisir le dossier"
+        } else {
+            "Choisir l'image"
+        };
+        let aide: Element<'_, Message> = if self.pad_hints() {
+            row![
+                hint(self.glyphs.confirm.clone(), "Entrer / ouvrir"),
+                hint(self.glyphs.sort.clone(), choisir),
+                hint(self.glyphs.back.clone(), "Remonter / annuler"),
+                text("L1/R1 = panneau").size(13).color(MUTED),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                key_hint(&["Entrée"], "entrer / ouvrir"),
+                key_hint(&["C"], choisir),
+                key_hint(&["Échap"], "remonter / annuler"),
+                key_hint(&["Tab"], "panneau"),
+                key_hint(&["←↑↓→"], "naviguer"),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into()
+        };
+
+        let mut message = Column::new();
+        if let Some((texte, erreur)) = &chooser.message {
+            message = message.push(
+                container(
+                    text(texte.clone())
+                        .size(13)
+                        .color(if *erreur { DANGER } else { ACCENT }),
+                )
+                .width(Fill)
+                .padding([4.0, 2.0]),
             );
         }
 
-        let glyphes: Vec<(&image::Handle, &'static str)> = vec![
-            (&self.glyphs.confirm, "Entrer / choisir"),
-            (&self.glyphs.back, "Remonter"),
-        ];
-        let aide = "Croix = entrer dans le dossier (ou le choisir, première ligne) · Rond = remonter d'un niveau, et refermer à la racine";
-
-        let panel = container(
+        let panneau = container(
             column![
                 row![
-                    text("Choisir un dossier").size(26).color(TEXT).width(Fill),
-                    text(format!(
-                        "{} / {}",
-                        browser.selected.saturating_add(1),
-                        total
-                    ))
-                    .size(13)
-                    .color(MUTED),
+                    column![
+                        text(chooser.but.titre()).size(24).color(TEXT),
+                        text(chooser.but.description()).size(12).color(MUTED),
+                    ]
+                    .spacing(3)
+                    .width(Fill),
+                    bouton_choix,
                 ]
+                .spacing(12)
                 .align_y(Alignment::Center),
-                text(quoi).size(13).color(MUTED),
-                container(fil).padding([8.0, 12.0]).style(|_| container::Style {
-                    background: Some(Background::Color(Color { a: 0.45, ..BG })),
-                    border: Border {
-                        radius: 10.0.into(),
-                        ..Border::default()
-                    },
-                    ..container::Style::default()
-                }),
-                rows,
-                self.aide_menu(&glyphes, aide, false),
+                row![remonter, fil].spacing(10).align_y(Alignment::Center),
+                row![panneau_acces, grille].spacing(18).height(Fill),
+                message,
+                aide,
             ]
             .spacing(10),
         )
-        .padding(24)
-        .width(Length::Fixed(780.0))
+        .padding(20)
+        .width(Length::Fixed(panel_w))
+        .height(Length::Fill)
         .style(|_| picker_panel_style());
 
-        container(panel)
+        let mut base: Element<'_, Message> = container(panneau)
             .width(Fill)
             .height(Fill)
             .padding(24)
@@ -11610,12 +12203,57 @@ impl App {
             .center_y(Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(Color {
-                    a: 0.82,
+                    a: 0.88,
                     ..Color::BLACK
                 })),
                 ..container::Style::default()
             })
-            .into()
+            .into();
+
+        // confirmation de montage : aucun disque monté sans accord explicite
+        if let Some(volume) = chooser.montage_en_attente.as_ref() {
+            let glyphes: Vec<(&image::Handle, &'static str)> = vec![
+                (&self.glyphs.confirm, "Monter"),
+                (&self.glyphs.back, "Annuler"),
+            ];
+            let confirmation = container(
+                column![
+                    text(format!("Monter le volume « {} » ?", volume.label))
+                        .size(18)
+                        .color(TEXT),
+                    text(format!(
+                        "{} · {} · montage par UDisks2 (udisksctl), sans root ni sudo",
+                        volume.device, volume.fstype
+                    ))
+                    .size(13)
+                    .color(MUTED),
+                    self.aide_menu(
+                        &glyphes,
+                        "Entrée = monter · Échap = annuler",
+                        false
+                    ),
+                ]
+                .spacing(12),
+            )
+            .padding(20)
+            .width(Length::Fixed(520.0))
+            .style(|_| picker_panel_style());
+            let voile = container(confirmation)
+                .width(Fill)
+                .height(Fill)
+                .padding(24)
+                .center_x(Fill)
+                .center_y(Fill)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color {
+                        a: 0.62,
+                        ..Color::BLACK
+                    })),
+                    ..container::Style::default()
+                });
+            base = stack![base, voile].into();
+        }
+        base
     }
 
     fn gallery_view(&self) -> Element<'_, Message> {
@@ -12781,17 +13419,8 @@ impl App {
         let help: Element<'_, Message> = if self.pad_hints() {
             row![
                 hint(self.glyphs.confirm.clone(), "Utiliser cette image"),
+                hint(self.glyphs.menu.clone(), "Choisir un fichier"),
                 hint(self.glyphs.back.clone(), "Annuler"),
-            ]
-            .spacing(18)
-            .align_y(Alignment::Center)
-            .into()
-        } else if self.mode.is_console() {
-            // session console : aucun sélecteur de fichiers (pas de kdialog
-            // ni de zenity), donc aucune touche à proposer pour ça
-            row![
-                key_hint(&["Entrée"], "utiliser cette image"),
-                key_hint(&["Échap"], "annuler"),
             ]
             .spacing(18)
             .align_y(Alignment::Center)
@@ -12828,18 +13457,16 @@ impl App {
             )
             .spacing(10)
             .align_y(Alignment::Center);
-        // session console : pas de sélecteur de fichiers, donc pas de bouton
-        // « Choisir un fichier… » (une image perso se choisit sous Plasma)
-        if !self.mode.is_console() {
-            barre = barre.push(
-                mouse_area(
-                    container(text("Choisir un fichier…").size(14).color(TEXT))
-                        .padding([5.0, 12.0])
-                        .style(|_| action_style(false)),
-                )
-                .on_press(Message::PickerFile),
-            );
-        }
+        // le sélecteur maison remplace kdialog/zenity : disponible partout,
+        // y compris en session console
+        barre = barre.push(
+            mouse_area(
+                container(text("Choisir un fichier…").size(14).color(TEXT))
+                    .padding([5.0, 12.0])
+                    .style(|_| action_style(false)),
+            )
+            .on_press(Message::PickerFile),
+        );
 
         let panel = container(
             column![
@@ -14469,6 +15096,119 @@ fn picker_panel_style() -> container::Style {
         },
         ..container::Style::default()
     }
+}
+
+/// Case de la grille du sélecteur : surface constante, cadre d'accent sur la
+/// sélection (même langage que la bibliothèque de jeux, en plus compact).
+fn chooser_tile_style(selected: bool) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(if selected {
+            CELL_BG_SELECTED
+        } else {
+            CELL_BG
+        })),
+        border: Border {
+            color: if selected { ACCENT } else { CELL_BORDER },
+            width: if selected { FOCUS_BORDER } else { 1.0 },
+            radius: 12.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Petite icône dessinée sans image embarquée : dossier (onglet + corps
+/// jaune), image (tuile verte « IMG »), fichier (tuile grise « DOC »).
+fn chooser_icone(genre: chooser::GenreEntree) -> Element<'static, Message> {
+    match genre {
+        chooser::GenreEntree::Dossier => {
+            let jaune = Color::from_rgb(0.95, 0.72, 0.28);
+            let onglet = container(Row::new())
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(8.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(jaune)),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            let corps = container(Row::new())
+                .width(Length::Fixed(60.0))
+                .height(Length::Fixed(40.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(jaune)),
+                    border: Border {
+                        radius: 5.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                });
+            column![onglet, corps]
+                .spacing(1)
+                .align_x(Alignment::Center)
+                .into()
+        }
+        chooser::GenreEntree::Image => {
+            let teinte = Color::from_rgb(0.22, 0.62, 0.52);
+            container(text("IMG").size(12).color(Color::WHITE))
+                .width(Length::Fixed(54.0))
+                .height(Length::Fixed(52.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(teinte)),
+                    border: Border {
+                        color: ACCENT,
+                        width: 1.0,
+                        radius: 7.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+                .into()
+        }
+        chooser::GenreEntree::Fichier => {
+            container(text("DOC").size(12).color(MUTED))
+                .width(Length::Fixed(46.0))
+                .height(Length::Fixed(54.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(Color::from_rgb(0.12, 0.14, 0.19))),
+                    border: Border {
+                        color: MUTED,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..container::Style::default()
+                })
+                .into()
+        }
+    }
+}
+
+/// Pastille colorée d'un accès rapide (dossier, jeux, disque, non monté).
+fn pastille_acces(genre: chooser::GenreAcces) -> Element<'static, Message> {
+    let couleur = match genre {
+        chooser::GenreAcces::Accueil => ACCENT,
+        chooser::GenreAcces::Dossier => TEXT,
+        chooser::GenreAcces::Jeux => Color::from_rgb(0.95, 0.72, 0.28),
+        chooser::GenreAcces::DisqueInterne => Color::from_rgb(0.55, 0.80, 0.95),
+        chooser::GenreAcces::DisqueExterne => Color::from_rgb(0.45, 0.85, 0.60),
+        chooser::GenreAcces::NonMonte => MUTED,
+    };
+    container(Row::new())
+        .width(Length::Fixed(9.0))
+        .height(Length::Fixed(9.0))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(couleur)),
+            border: Border {
+                radius: 999.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// Ligne de liste : aucun cadre, fond teinté seulement pour la sélection.

@@ -3,11 +3,11 @@
 mod app;
 mod assets;
 mod audio;
+mod chooser;
 mod config;
 mod covers;
 mod cursor;
 mod descriptions;
-mod dialog;
 mod favorites;
 mod folders;
 mod gallery;

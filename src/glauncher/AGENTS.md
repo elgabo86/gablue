@@ -98,8 +98,12 @@ leurs icônes, pour l'interface.
   `short_description`) puis Wikipédia FR, filtres langue/motifs promotionnels,
   année Steam reprise dans `years.txt`, fichier partagé
   `assets/descriptions.txt` (clé du jeu, comme `years.txt`)
-- `src/dialog.rs` — sélecteur de fichiers du système pour les images perso
-  (`kdialog`, puis `zenity`), lancé hors de l'UI
+- `src/chooser.rs` — sélecteur de fichiers/dossiers : listage borné du dossier
+  courant (`BUDGET_ENTREES`), tri dossiers puis fichiers, filtre images, accès
+  rapides (XDG, jeux, disques montés d'après `/proc/self/mountinfo` filtré par
+  type/source, volumes non montés via `lsblk`), montage UDisks2 par
+  `udisksctl mount` (sans sudo, après confirmation), géométrie de la grille ;
+  logique pure testée + test réel ignoré `volumes_reels`
 - `src/thumbs.rs` — miniatures 320 px de la grille (deux voies : `now`
   puis `sweep`), invalidation par `.settings` et mtime
 - `src/updates.rs` — mise à jour de l'image : commande en tâche de fond, lue
@@ -114,10 +118,9 @@ leurs icônes, pour l'interface.
   sous `$XDG_RUNTIME_DIR/glauncher/partages/<poste>-<id>`, démontage
 - `src/watch.rs` — surveillance inotify : rafale → chemins touchés ; sa
   `Veille` accepte une **nouvelle liste de dossiers à chaud**
-- `src/folders.rs` — choix des dossiers de jeux : listage trié (dossiers
-  seuls, cachés écartés, « .. » en tête), chemins en `~/…`, ajout sans doublon
-  (comparaison sur le chemin résolu) et retrait qui ne touche **jamais** au
-  disque
+- `src/folders.rs` — chemins des dossiers de jeux : affichage en `~/…`,
+  résolution, ajout sans doublon (comparaison sur le chemin résolu) et retrait
+  qui ne touche **jamais** au disque
 - `src/recorder.rs` — dossiers de sortie dans `~/.config/gablue/recorder.conf`
   (clés `dossier` et `dossier_screenshot`) : lecture, écriture conservatrice,
   « remettre par défaut » = retirer la clé (aucun chemin en dur)
@@ -199,15 +202,10 @@ suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) �
   ligne passe en rouge ; `Croix` retire, `Rond` désarme. Formulation à l'écran
   explicite : le dossier **et son contenu ne sont pas touchés**, seule la liste
   change. Changer de ligne désarme aussi (on ne confirme que ce qu'on voit).
-- **Navigateur** (redessiné le 22/11, il était une simple liste de noms) :
-  même présentation que la page Réglages — titre, compteur « ligne / total »,
-  **fil d'Ariane** (trois derniers niveaux, le courant en accent), puis
-  « ✓ Choisir ce dossier » en tête (l'action pour laquelle on est venu),
-  « ↰ Remonter d'un niveau » et les dossiers préfixés « ▸ » (cachés écartés,
-  tri alphabétique). Dossier sans sous-dossier : une ligne le dit. `Croix`
-  entre (ou choisit la ligne 0), `Rond` remonte d'un niveau et **referme à la
-  racine** (jamais de cul-de-sac). En remontant, le curseur se pose sur le
-  dossier quitté.
+- **Sélecteur de fichiers/dossiers** : tous les choix de chemin passent par le
+  sélecteur maison pilotable à la manette (`src/chooser.rs`, voir *Sélecteur de
+  fichiers et de dossiers*) — ajout d'un dossier de jeux, dossiers
+  d'enregistrements et de captures, image perso.
 - **Écriture** : `config::save_game_dirs` ne réécrit **que la clé
   `game_dirs`** — commentaires, ordre et clés inconnues du fichier sont
   conservés, comme l'écrivain de Gablue Manager : deux écrivains sur le fichier
@@ -219,13 +217,13 @@ suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) �
 - **Dossiers de sortie** : deux lignes après les dossiers de jeux — *Dossier
   des enregistrements* (`dossier` de `~/.config/gablue/recorder.conf`, partagé
   avec `gpad-rec`, `grec` et Gablue Manager) et *Dossier des captures d'écran*
-  (`dossier_screenshot`). `Croix` ouvre le **même navigateur** à partir du
-  dossier courant (ou du défaut) ; `Carré` **retire la clé** : le dossier
+  (`dossier_screenshot`). `Croix` ouvre le **même sélecteur** de dossiers à
+  partir du dossier courant (ou du défaut) ; `Carré` **retire la clé** : le dossier
   redevient le défaut du démon et de `screenshot.sh`, sans écrire un chemin en
   dur (le défaut peut changer avec l'image). L'écriture ne touche qu'à sa clé,
   commentaires et clés inconnues préservés (`src/recorder.rs`, même contrat que
   `save_game_dirs`). Un `~` littéral n'est jamais écrit : les chemins viennent
-  du navigateur, donc absolus.
+  du sélecteur, donc absolus.
 - **Audio** (25/11/2026) : deux lignes ouvrent le bloc « Son » — *Sortie
   audio* et *Entrée audio* — réglées au **gauche/droite**, appliquées tout de
   suite par `pactl set-default-sink|source` (`src/audio.rs`). C'est le
@@ -253,22 +251,85 @@ suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) �
   invocation atomique). Le launcher ne parle jamais à KWin directement pour ça :
   il appelle `gablue-display` (`status`/`set`), seule vérité du format et de la
   validation (`GLAUNCHER_DISPLAY_HELPER` pour le banc).
-- **Session console : pas d'image perso.** Le menu d'images n'affiche pas
-  « Choisir un fichier… » (ni la touche `F`) : le sélecteur du bureau
-  (`kdialog`/`zenity`) n'existe pas dans une session KWin nue, et une image
-  perso se choisit sous Plasma. `Message::PickerFile` est inerte par sécurité
-  (le clavier virtuel pourrait taper `f`).
+- **Image perso disponible partout** : le sélecteur maison (`src/chooser.rs`)
+  remplace `kdialog`/`zenity` et se pilote aussi à la manette, y compris en
+  session console. Le menu d'images propose « Choisir un fichier… » (`F` ou
+  Carré/X) ; `Message::PickerFile` ouvre le sélecteur en mode fichier filtré
+  sur les images (png, jpg, jpeg, webp).
 - **Session console : clavier virtuel automatique.** Les prompts de saisie
   (identification SteamGridDB, date de sortie) n'ont pas de clavier physique :
   `IdentifyOpen`/`DateOpen` lancent `gpad-clavier`, qui ouvre le clavier de
   l'overlay **résident** (frappe uinput dans le champ qui a le focus).
   Surcharge : `GLAUNCHER_KBD_CMD` (banc). Au bureau, rien n'est lancé.
 - **Banc** : `GLAUNCHER_SETTINGS_DEMO=1` ouvre la page, `=browser` ouvre en
-  plus le navigateur sur `$HOME`, `=son` pose le curseur sur la ligne de la
+  plus le sélecteur de dossiers sur `$HOME`, `=son` pose le curseur sur la ligne de la
   musique (vérifié au banc : `Croix` → `music = false` écrit, commentaires
   conservés ; volume → `music_volume = 65`) ; la fenêtre glissante (`fenetre()`) remplace
   une zone défilante à état, donc rien à reconstruire d'un rendu à l'autre.
   `GLAUNCHER_RECORDER_CONF` redirige `recorder.conf` vers un bac à sable.
+
+## Sélecteur de fichiers et de dossiers
+
+Remplace l'ancien navigateur textuel (`folders::lister`) et le dialogue système
+des images (`dialog.rs` supprimé). Ouvert par-dessus Réglages ou le menu
+d'images (même couche `menus`, il capte tout clavier/manette jusque-là).
+`ButChoix` porte le mode : dossier de jeux, dossier des enregistrements,
+dossier des captures d'écran, ou image perso (mode fichier filtré).
+
+- **Grille** : dossiers puis fichiers du dossier **courant seulement** (aucun
+  parcours récursif), entrées cachées écartées, budget `BUDGET_ENTREES` (2000
+  entrées lues au plus). Icônes dessinées (dossier jaune, tuile `IMG`, tuile
+  `DOC`), nom tronqué, sélection en cadre d'accent + surface (langage visuel de
+  la bibliothèque), défilement glissant sur la sélection (`snap_to`,
+  `CHOOSER_SCROLL`).
+- **Fil d'Ariane** cliquable (depuis `~` quand on est dessous, 4 derniers
+  niveaux sinon, le courant en accent) + bouton « ↰ Remonter ». `Rond`/Échap/
+  Retour arrière remonte d'un niveau et **referme à la racine** (jamais de
+  cul-de-sac) ; en remontant, la sélection se pose sur le dossier quitté
+  (`chooser::index_retour`).
+- **Accès rapides** (panneau gauche) : Dossier personnel, Téléchargements,
+  Documents, Images (lus dans `~/.config/user-dirs.dirs`, repli
+  `~/Téléchargements`/`~/Downloads`, `~/Documents`, `~/Images`/`~/Pictures`),
+  dossiers de jeux configurés, **disques montés** internes et amovibles, puis
+  **volumes non montés**. Les disques montés viennent de
+  `/proc/self/mountinfo`, filtrés par **type de système de fichiers et source
+  `/dev/…`**, jamais par préfixe de point de montage : `/run/media/<utilisateur>/…`,
+  `/media/<utilisateur>/…`, `/var/mnt/…`, `/var/data/…`, `/var/hdd1`… sont des
+  volumes ; racine `/`, pseudo-fs (`proc`, `sysfs`, `tmpfs`, `overlay`,
+  `composefs`, `fuse.*`…), `/boot`, `/usr`, `/etc`, `/sysroot`, conteneurs et
+  bind-mounts d'un même disque (même `maj:min` + même racine) sont écartés.
+  Les volumes non montés viennent de `lsblk -b -P -o …` (types `part`/`disk`,
+  `FSTYPE` exploitable : vfat, ext4, btrfs, ntfs… ; swap, LUKS, LVM, RAID
+  exclus). Un volume non monté affiche clairement son état ; le monter demande
+  **confirmation** (Croix = monter, Rond/Échap = annuler) puis passe par
+  `udisksctl mount -b <dev> --no-user-interaction` dans un fil de fond —
+  **jamais de sudo/root**. En cas de succès, les accès sont relus et le
+  sélecteur s'ouvre sur le point de montage ; un échec affiche la raison
+  exacte.
+- **Touches** : flèches/stick/croix déplacent (gauche depuis la première
+  colonne passe au panneau d'accès rapides, droite revient à la grille),
+  `Entrée`/Croix entre dans un dossier ou choisit un fichier, `C` ou
+  Triangle/Y (`North`) choisit le dossier courant en mode dossier (ou le
+  fichier sélectionné en mode fichier), `Tab` ou L1/R1/Start changent de
+  panneau, `Échap`/Rond remontent ou annulent. En mode fichier, le bouton de
+  validation devient « ✓ Choisir cette image » quand un fichier image est
+  sélectionné (« Ouvrir le dossier » sur un dossier). Clic souris : sélectionne
+  puis active au second clic. Aides en glyphes de manette ou `key_hint` clavier
+  selon le dernier périphérique utilisé.
+- **Usage** : mode dossier pour Réglages ▸ Ajouter un dossier…, dossiers
+  d'enregistrements/captures (écrits dans `recorder.conf`), mode fichier filtré
+  images pour « Choisir un fichier… » du menu d'images (cover perso, logo,
+  icône), qui ouvre le sélecteur sur `~/Images` (ou `~`) et laisse le menu
+  d'images dessous si on annule.
+- **Preuve headless** : tests unitaires de `src/chooser.rs` (tri dossiers puis
+  fichiers, filtre images, montages `/var` inclus + bind-mount dédoublonné,
+  `lsblk` avec LUKS/swap écartés, accès rapides sans doublon, parsing
+  `udisksctl`, déplacements grille) ; test réel ignoré `volumes_reels`
+  (`cargo test -- --ignored volumes_reels`), vérifié sur le poste : 5 volumes
+  montés (`/run/media/gab/t5`, `/var/hdd1-3`, `/var/ssdtemp`) et 2 non montés.
+  Crochet de banc : `GLAUNCHER_CHOOSER_DEMO=1` ouvre le sélecteur en mode
+  dossier au démarrage (sans jeu ni disque réel requis), `=images` en mode
+  fichier filtré sur `~/Images` (ou `~`).
 
 ## Écran Manettes
 
@@ -997,8 +1058,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `~/Games` ou `~/Windows/Games` de sa propre initiative. Liste vide =
   bibliothèque vide (demandé, 19/11/2026).
 - **Dossiers de jeux** : `game_dirs` vit dans `config.toml`. Le choix se fait
-  à la manette dans **Réglages ▸ Ajouter un dossier…** (navigateur, voir la
-  section Réglages) : `config::save_game_dirs` ne réécrit que cette clé, en
+  à la manette dans **Réglages ▸ Ajouter un dossier…** (sélecteur, voir la
+  section dédiée) : `config::save_game_dirs` ne réécrit que cette clé, en
   préservant commentaires et clés inconnues (même contrat que Gablue Manager,
   qui peut aussi l'écrire). Le veilleur inotify, lui, reste ici.
 - **Miniatures (grille)** : `assets/thumbs/<slug>.jpg` — 320 px de large, JPEG
@@ -1583,10 +1644,11 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `marks/` (propre à la machine : `.miss` ne doit jamais être synchronisé). Pour les icônes, l'icône du paquet est proposée
   **en tête** du menu (`file://`), donc sélectionnable même après un choix
   distant.
-- **Image perso** : « Choisir un fichier… » (bouton du menu d'images, ou `F`)
-  ouvre le sélecteur du système (`src/dialog.rs` : `kdialog` puis `zenity`,
-  lancé dans un fil à part — le dialogue reste ouvert tant qu'on navigue, l'UI
-  ne gèle pas) et prend une image locale à la place de SteamGridDB. Elle est
+- **Image perso** : « Choisir un fichier… » (bouton du menu d'images, `F` au
+  clavier ou Carré/X à la manette) ouvre le sélecteur maison en mode fichier
+  filtré sur les images (`src/chooser.rs`, voir la section dédiée ; disponible
+  aussi en session console) et prend une image locale à la place de
+  SteamGridDB. Elle est
   **adaptée au type** avant écriture (`covers::adapter`, pas `normaliser`) :
   recadrée au centre et remplie exactement — grid 600×900, héros 1920×620,
   icône 256×256 — parce qu'une photo 16:9 posée en cover laisserait deux bandes
@@ -1914,9 +1976,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   seuls la croix gauche/droite, A et B agissent (« Options ▸ » est une
   pastille comme les autres). Dans les menus qui suivent (images, identification,
   « remplacer les visuels ? »), A valide le choix courant et B l'annule —
-  « Choisir un fichier… » reste au clavier/souris, un sélecteur de fichiers
-  n'a pas de sens à la croix. Glyphes Xbox ou
-  PlayStation selon le vendor (`0x045e` / `0x054c`).
+  « Choisir un fichier… » s'ouvre au clavier (`F`) ou avec Carré/X et mène au
+  sélecteur maison, pilotable à la manette. Glyphes Xbox ou PlayStation selon
+  le vendor (`0x045e` / `0x054c`).
 - **Roulette de la souris** : tout défilement reçu devient la **cible**
   (`scroll_target = offset`) et arrête l'animation. Nos propres défilements
   n'entrent pas dans cette branche : `tick()` pose `self.scroll` avant de
@@ -2029,8 +2091,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   sous le pointeur (ni pendant les 2 s qui suivent), flèche de retour au
   premier vrai déplacement, disparue ~2 s après.
 - **Langage visuel commun avec l'overlay** : le launcher et `gpad` sont un
-  **écosystème**, pas deux applications. Les options (`Réglages`, navigateur de
-  dossiers, galerie) utilisent les **mêmes contrôles** que l'overlay — ligne
+  **écosystème**, pas deux applications. Les options (`Réglages`, sélecteur de
+  fichiers/dossiers, galerie) utilisent les **mêmes contrôles** que l'overlay — ligne
   sélectionnée en pastille d'accent, **interrupteur** (pilule + bouton) pour un
   état on/off, **barre de réglage** (piste arrondie + remplissage d'accent) pour
   un pourcentage, aide du bas en **glyphes de manette** — et non du texte
