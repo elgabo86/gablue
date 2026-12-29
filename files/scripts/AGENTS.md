@@ -254,8 +254,10 @@ l'étape par `COPY src/bluez /src/bluez`, adapté des commits upstream BlueZ
 `src/device.c` : gate `/etc/gablue/pad-usb.conf` avant tout `open()` hidraw,
 décision par l'adresse d'hôte stockée dans la manette, préparation synchrone
 (PnP, `CablePairing`, `Trusted`, clé zéro, `server_set_cable_pairing`),
-auto-accept sans agent (`process_auth_queue` / `device_confirm_passkey`) et
-support DualSense `054c:0ce6`/`0df2`.
+auto-accept sans agent (`process_auth_queue` / `device_confirm_passkey`),
+`Connectable=true` garanti au démarrage de l'adaptateur (même avec
+`KERNEL_CONN_CONTROL` : sans ça BlueZ 5.88 laissait le page scan éteint après
+boot) et support DualSense `054c:0ce6`/`0df2`.
 
 - **`bluez` (stage jetable `bluez-build`)** : installe `bluez` (même dépôt
   que l'étape `rpm`), lit sa version `VERSION-RELEASE`, télécharge

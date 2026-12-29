@@ -239,6 +239,9 @@ l'image par l'étape `bluez-build` — voir `files/scripts/AGENTS.md`) :
   `CablePairing` et `device_confirm_passkey` confirme automatiquement ; le
   serveur input abaisse son niveau de sécurité comme pour le cable pairing
   DS4 stock ; `server_set_cable_pairing` est appelé sans redémarrage ;
+  `Adapter1.Connectable` est forcé à `true` au démarrage de l'adaptateur
+  (sinon BlueZ 5.88 avec contrôle de connexion côté noyau laisse le page scan
+  éteint après boot et un appui PS ne reconnecte pas — constaté 30/12/2026) ;
 - la manette reste **jouable en USB** pendant la préparation (lecture/écriture
   de feature reports hidraw, sans toucher au pilote `hid-playstation`) ;
 - **toutes les versions DS4** gardent le flux stock `sixaxis` (table `05c4` et
