@@ -217,21 +217,35 @@ fn caption_middle(cell: f32) -> f32 {
 /// Switch Online) ; le zoom agit sur cette taille comme sur la grille.
 const MOSAIC_SCALE: f32 = 0.55;
 
-/// Borne le facteur de respiration pour que le visuel (`art`) reste dans la
-/// bande `[top, bottom]` : la mise à l'échelle se fait autour de `pivot_y` (le
-/// centre du titre), donc le bord haut recule de `(facteur - 1) × (pivot_y -
-/// art.y)` et le bord bas avance d'autant sous le pivot. On rend le plus petit
-/// facteur qui tient, jamais sous `1.0` (au repos, on ne rétrécit pas).
-fn breath_borne(factor: f32, art: Rectangle, pivot_y: f32, top: f32, bottom: f32) -> f32 {
+/// Borne le facteur de respiration pour que le rectangle `zone` (la vignette
+/// entière : fond, cover, tranche, étoile ; le cadre d'accent est à l'intérieur)
+/// grossi autour de `pivot` reste dans `bounds` sur les **quatre bords**.
+///
+/// La mise à l'échelle se fait autour du centre du titre : pour chaque côté, le
+/// bord s'éloigne de `(facteur - 1) × distance au pivot`. On rend le plus petit
+/// facteur qui tient, jamais sous `1.0` (au repos, on ne rétrécit pas ; une
+/// vignette déjà hors zone ne respire pas plutôt que d'être rognée). Si la
+/// vignette au repos est dans la zone, chaque rapport est ≥ 1 et le facteur
+/// reste dans `[1, factor]`.
+fn breath_borne(factor: f32, zone: Rectangle, pivot: Point, bounds: Rectangle) -> f32 {
     let mut borne = factor.max(1.0);
-    let haut = pivot_y - art.y;
-    if haut > 0.0 {
-        borne = borne.min(((pivot_y - top) / haut).max(1.0));
-    }
-    let bas = art.y + art.height - pivot_y;
-    if bas > 0.0 {
-        borne = borne.min(((bottom - pivot_y) / bas).max(1.0));
-    }
+    let mut limiter = |distance: f32, marge: f32| {
+        if distance > 0.0 {
+            borne = borne.min((marge / distance).max(1.0));
+        }
+    };
+    // haut / bas
+    limiter(pivot.y - zone.y, pivot.y - bounds.y);
+    limiter(
+        zone.y + zone.height - pivot.y,
+        bounds.y + bounds.height - pivot.y,
+    );
+    // gauche / droite
+    limiter(pivot.x - zone.x, pivot.x - bounds.x);
+    limiter(
+        zone.x + zone.width - pivot.x,
+        bounds.x + bounds.width - pivot.x,
+    );
     borne
 }
 /// Fenêtre de double appui sur « retour » pour quitter le launcher.
@@ -6902,17 +6916,26 @@ impl App {
         if base <= 1.0 {
             return base;
         }
-        let Some((_, art)) = self.slot_rect(self.selected) else {
+        let Some((card, _)) = self.slot_rect(self.selected) else {
             return 1.0;
         };
-        let (cell, _, _) = self.metrics();
-        let pivot_y = art.y + art.height + caption_middle(cell);
-        breath_borne(
-            base,
-            art,
-            pivot_y,
-            self.list_top(),
-            self.viewport.1 - FOOTER_BAND,
+        // pivot partagé avec la carte et le cadre du canvas (centre du titre)
+        let pivot = card.position() + Vector::new(card.width * 0.5, self.caption_pivot());
+        breath_borne(base, card, pivot, self.breath_bounds())
+    }
+
+    /// Zone de contenu visible de la grille : marges gauche/droite de la page,
+    /// sous l'en-tête d'un partage et la bannière de recherche (`list_top`), et
+    /// au-dessus du pied de page. La vignette qui respire (fond compris) reste
+    /// confinée dedans sur les quatre bords.
+    fn breath_bounds(&self) -> Rectangle {
+        let top = self.list_top();
+        Rectangle::new(
+            Point::new(PAGE_PADDING_X, top),
+            Size::new(
+                (self.viewport.0 - PAGE_PADDING_X - PAGE_PADDING_X_RIGHT).max(1.0),
+                (self.viewport.1 - top - FOOTER_BAND).max(1.0),
+            ),
         )
     }
 
@@ -6935,16 +6958,20 @@ impl App {
         if !self.canvas_frame() || self.returning {
             return false;
         }
-        let Some((_, art)) = self.slot_rect(self.selected) else {
+        let Some((card, _)) = self.slot_rect(self.selected) else {
             return false;
         };
-        // hors de la bande visible (défilement, rangée coupée), pas de
-        // respiration : `breath_borne` rapproche déjà le facteur des bords
-        // quand la vignette y touche. Sous le voile du lancement, elle
-        // s'arrête aussi (la cover ne « flotte » pas dans un écran noir).
-        art.y >= self.list_top() - 0.5
-            && art.y + art.height <= self.viewport.1 - FOOTER_BAND
-            && self.fade <= sparkles::VEIL_CLEAR
+        let bounds = self.breath_bounds();
+        // respiration seulement si la vignette entière (fond compris) tient
+        // dans la zone visible ; en bord de zone elle respire moins fort
+        // (`breath_borne`), hors zone (défilement, rangée coupée) elle s'arrête
+        // au lieu d'être rognée. Sous le voile du lancement, elle s'arrête
+        // aussi (la cover ne « flotte » pas dans un écran noir).
+        let contenue = card.x >= bounds.x - 0.5
+            && card.y >= bounds.y - 0.5
+            && card.x + card.width <= bounds.x + bounds.width + 0.5
+            && card.y + card.height <= bounds.y + bounds.height + 0.5;
+        contenue && self.fade <= sparkles::VEIL_CLEAR
     }
 
     /// La vignette sélectionnée confiée au canvas : il ne redessine que son
@@ -16327,37 +16354,62 @@ mod tests {
     /// même avec de grandes couvers où l'amplitude pleine le ferait sortir de
     /// l'écran (constaté le 27/12/2026 en plein écran).
     #[test]
-    fn respiration_bornee_a_la_bande_visible() {
-        // grande couver de 3 colonnes en 1080p : sans borne, 5 % de 852 px
-        // font 42 px pour une marge de 21 px au-dessus de l'image
-        let art = Rectangle::new(Point::new(26.0, 39.0), Size::new(562.0, 843.0));
-        let pivot = art.y + art.height + caption_middle(562.0);
-        let top = PAGE_PADDING_Y;
-        let bottom = 1080.0 - FOOTER_BAND;
-        let f = breath_borne(1.05, art, pivot, top, bottom);
-        assert!(f >= 1.0 && f < 1.05);
-        let haut = pivot + (art.y - pivot) * f;
-        assert!(haut >= top - 0.001, "bord haut : {haut} < {top}");
-        // rangée du milieu : aucune borne ne mord
-        let art_milieu = Rectangle::new(Point::new(26.0, 400.0), Size::new(562.0, 843.0));
-        let pivot_milieu = art_milieu.y + art_milieu.height + caption_middle(562.0);
-        assert_eq!(
-            breath_borne(1.05, art_milieu, pivot_milieu, 0.0, 2000.0),
-            1.05
+    fn respiration_bornee_a_la_zone_visible() {
+        // zone de contenu en 1080p : marges de page, sous l'en-tête (ici
+        // bannière de recherche comprise : list_top = 60), au-dessus du pied
+        let bounds = Rectangle::new(
+            Point::new(PAGE_PADDING_X, 60.0),
+            Size::new(1920.0 - PAGE_PADDING_X - PAGE_PADDING_X_RIGHT, 1080.0 - 60.0 - FOOTER_BAND),
         );
-        // dernière rangée près du pied : le bord bas est borné aussi
-        let art_bas = Rectangle::new(Point::new(26.0, 100.0), Size::new(562.0, 843.0));
-        let pivot_bas = art_bas.y + art_bas.height + caption_middle(562.0);
-        let f = breath_borne(1.05, art_bas, pivot_bas, 0.0, 950.0);
-        let bas = pivot_bas + (art_bas.y + art_bas.height - pivot_bas) * f;
-        assert!(bas <= 950.0 + 0.001, "bord bas : {bas} > 950");
-        // au repos ou hors bande (facteur déjà 1.0), jamais sous 1.0
-        assert_eq!(breath_borne(1.0, art, pivot, top, bottom), 1.0);
-        let art_hors = Rectangle::new(Point::new(26.0, -50.0), Size::new(562.0, 843.0));
-        assert_eq!(
-            breath_borne(1.05, art_hors, art_hors.y + 852.0, top, bottom),
-            1.0
+        // grande carte de 3 colonnes en 1080p, première rangée : au repos elle
+        // est bien dans la zone, mais 5 % la feraient sortir en haut (fond et
+        // cadre compris) si on ne bornait que la cover
+        let cell = 590.0;
+        let art_w = cell - 2.0 * (PADDING + CARD_INSET);
+        let art_h = art_w * ART_RATIO;
+        let card_h = art_h + 2.0 * PADDING + card_caption(cell);
+        let card = Rectangle::new(
+            Point::new(PAGE_PADDING_X + CARD_INSET, 60.0 + CARD_INSET),
+            Size::new(cell - 2.0 * CARD_INSET, card_h),
         );
+        let pivot = card.position()
+            + Vector::new(card.width * 0.5, PADDING + art_h + caption_middle(cell));
+        let f = breath_borne(1.05, card, pivot, bounds);
+        assert!(f >= 1.0 && f < 1.05, "facteur borné : {f}");
+        let transforme = |rect: Rectangle, f: f32| {
+            Rectangle::new(
+                Point::new(pivot.x + (rect.x - pivot.x) * f, pivot.y + (rect.y - pivot.y) * f),
+                Size::new(rect.width * f, rect.height * f),
+            )
+        };
+        let z = transforme(card, f);
+        assert!(z.y >= bounds.y - 0.001, "haut : {} < {}", z.y, bounds.y);
+        assert!(z.y + z.height <= bounds.y + bounds.height + 0.001);
+        assert!(z.x >= bounds.x - 0.001, "gauche : {} < {}", z.x, bounds.x);
+        assert!(z.x + z.width <= bounds.x + bounds.width + 0.001);
+        // rangée du milieu loin des bords : aucune borne ne mord
+        let milieu = Rectangle::new(Point::new(300.0, 300.0), Size::new(200.0, 300.0));
+        let p_milieu = Point::new(400.0, 450.0);
+        assert_eq!(breath_borne(1.05, milieu, p_milieu, bounds), 1.05);
+        // dernière rangée près du pied : bord bas borné aussi
+        let bas = Rectangle::new(Point::new(300.0, 800.0), Size::new(200.0, 219.0));
+        let p_bas = Point::new(400.0, 900.0);
+        let f_bas = breath_borne(1.05, bas, p_bas, bounds);
+        let bas_scaled = p_bas.y + (bas.y + bas.height - p_bas.y) * f_bas;
+        assert!(bas_scaled <= bounds.y + bounds.height + 0.001);
+        assert!(f_bas >= 1.0 && f_bas < 1.05, "bas : {f_bas}");
+        // card près du bord gauche/droit : limites horizontales respectées
+        let gauche = Rectangle::new(Point::new(bounds.x + 2.0, 200.0), Size::new(200.0, 250.0));
+        let p_gauche = Point::new(bounds.x + 102.0, 325.0);
+        let f_gauche = breath_borne(1.05, gauche, p_gauche, bounds);
+        assert!(f_gauche >= 1.0 && f_gauche < 1.05);
+        let x_scaled = p_gauche.x + (gauche.x - p_gauche.x) * f_gauche;
+        assert!(x_scaled >= bounds.x - 0.001, "gauche : {x_scaled}");
+        // carte déjà hors zone au repos : facteur ramené à 1.0, jamais rognée
+        let hors = Rectangle::new(Point::new(300.0, 0.0), Size::new(200.0, 300.0));
+        assert_eq!(breath_borne(1.05, hors, Point::new(400.0, 150.0), bounds), 1.0);
+        // au repos, jamais sous 1.0
+        assert_eq!(breath_borne(1.0, card, pivot, bounds), 1.0);
     }
 
     /// La résolution forcée n'apparaît que si gamescope est activé, et juste

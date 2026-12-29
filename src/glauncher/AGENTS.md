@@ -2039,14 +2039,29 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   de cover/tranche/étoile rejouées par le canvas, plus de vignette sans cover à
   traiter à part) et le canvas n'a plus qu'**une géométrie** — le cadre étant
   un tracé, il passe sous les particules (images), ordre voulu. Le cadre
-  entoure la cover seule, pas le titre (demandé le 20/11). La respiration
-  s'arrête hors de la bande visible ou sous le voile du lancement
-  (`VEIL_CLEAR`), et son facteur est **borné** par `breath_borne` à la bande
-  `[list_top, hauteur - FOOTER_BAND]` : comme elle grossit autour du centre du
-  titre, le bord haut remonte de `(facteur - 1) × distance au pivot` et sortait
-  de l'écran sur la première rangée avec de grandes covers en plein écran
-  (constaté le 27/12/2026) ; près des bords, l'amplitude se réduit au lieu de
-  déborder (même borne basse pour le pied de page).
+  entoure la cover seule, pas le titre (demandé le 20/11). **Confinement en
+  bord de zone (29/12/2026)** : la respiration s'arrête hors de la zone
+  visible ou sous le voile du lancement (`VEIL_CLEAR`), et son facteur est
+  borné par `breath_borne(base, card, pivot, breath_bounds())` pour que la
+  **carte entière** (fond teinté/ombre, cover, tranche, étoile ; le cadre
+  d'accent du canvas est à l'intérieur) grossie autour du centre du titre reste
+  dans `breath_bounds` = `[PAGE_PADDING_X, largeur - PAGE_PADDING_X_RIGHT]` ×
+  `[list_top, hauteur - FOOTER_BAND]` sur les **quatre bords** : marges de
+  page, en-tête de partage et bannière de recherche compris (`list_top`), et
+  pied de page en bas. Comme le bord s'éloigne de `(facteur - 1) × distance au
+  pivot`, chaque côté impose son rapport `marge / distance` ; on prend le plus
+  petit, jamais sous `1,0` (une carte déjà hors zone ne respire pas plutôt que
+  d'être rognée). En première rangée, l'amplitude pleine de 5 % est donc
+  réduite (~2,9 % max en 720p, ~2,2 % en 1080p à 6 colonnes, moins encore avec
+  une grande cover/3 colonnes) sans jamais désactiver le zoom ni sortir de la
+  zone. `breath_pulses` n'anime que si la carte entière tient dans
+  `breath_bounds` (hors zone/défilement : arrêt, aucune image à 60 Hz inutile).
+  Aucune mise en page par image : même `Pose` + canvas, même cadence. Test pur
+  `respiration_bornee_a_la_zone_visible` (haut avec bannière, bas, gauche,
+  hors zone) ; captures headless 1280×720 avec bannière de recherche
+  (`/tmp/opencode/tk14-confine-720/apres.png`) et 1920×1080 3 colonnes
+  (`/tmp/opencode/tk14-confine-1080-3col/apres.png`) : cadre et fond contenus
+  sous la bannière.
   **Cadence : 60 Hz, pas le minuteur de particules** (retour du 22/11 : « pas
   assez fluide »). `App::breath_pulses` alimente `animating`, donc
   `window::frames` redessine à la fréquence de l'écran pendant que la sélection
