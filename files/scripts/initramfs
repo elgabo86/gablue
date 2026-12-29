@@ -33,7 +33,9 @@ TMP_OS_RELEASE=$(mktemp --tmpdir 'os-release-XXXXXXXXXX')
 cp "${OS_RELEASE}" "${TMP_OS_RELEASE}"
 sed -Ei -e '/^((OSTREE_)?(IMAGE_)?VERSION|PRETTY_NAME|BUILD_ID)=/d' "${OS_RELEASE}"
 
-DRACUT_NO_XATTR=1 /usr/bin/dracut --no-hostonly --kver "$QUALIFIED_KERNEL" --reproducible --zstd -v --add ostree --add fido2 -f "${INITRAMFS}"
+# --zstd est le défaut depuis F43 et ostree/bootc est déjà inclus par
+# 20-atomic-bootc-ostree.conf en F45 (Bazzite 3110f3c5) : ne garder que fido2.
+DRACUT_NO_XATTR=1 /usr/bin/dracut --no-hostonly --kver "$QUALIFIED_KERNEL" --reproducible -v --add fido2 -f "${INITRAMFS}"
 
 cp "${TMP_OS_RELEASE}" "${OS_RELEASE}"
 rm "${TMP_OS_RELEASE}"
