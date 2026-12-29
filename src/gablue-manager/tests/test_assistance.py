@@ -65,6 +65,10 @@ class TextesEtLiensTest(unittest.TestCase):
             "VideoDecoder", "EncodedVideoChunk", "navigator.clipboard",
             "Copier ici", "Coller ici", "clipboard_enabled", "MAX_CLIP",
             "new WebSocket", "grant=",
+            "Envoyer des fichiers", "Télécharger…", "/api/files/upload",
+            "/api/files/download", "/api/files/clipboard", "X-Gremote-Xfer",
+            "window.confirm", "Annuler", "MAX_FILE_BYTES", "dropOverlay",
+            "xferKey",
         ):
             self.assertIn(needle, html)
         # Aucune information locale (nom d'hôte, utilisateur) figée dans la page.

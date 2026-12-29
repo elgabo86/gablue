@@ -37,8 +37,8 @@ core/src/gst_helper.py helper GStreamer persistant (key/bitrate/scale/fps à cha
 core/src/stream.rs     file vidéo bornée, fenêtre en vol acquittée, SessionQuality, session encodeur par spectateur, audio Opus
 core/src/settings.rs   réglages et courbes de qualité ; core/src/auth.rs constant_eq/token_from_query ; core/src/util.rs
 remote/src/bin/streamd.rs  gremote-streamd : screencast KWin + fake_input + WS /ws?token= + audio/bureau + presse-papiers (+ --assistance : consentement local, page web, jeton à usage unique)
-remote/src/bin/client/     gremote-client : main.rs, proto.rs (WS), decoder.rs (GStreamer), audio.rs (Opus→pacat), render.rs
-remote/src/{kwin,output,keymap,clipboard}.rs  pont KWin Wayland, kscreen-doctor, mapping DOM→evdev, wl-clipboard
+remote/src/bin/client/     gremote-client : main.rs, proto.rs (WS), decoder.rs (GStreamer), audio.rs (Opus→pacat), render.rs, transfer.rs (envoi/téléchargement HTTP), wl_dnd.rs (dépôt Wayland wl_data_device)
+remote/src/{kwin,output,keymap,clipboard,transfer}.rs  pont KWin Wayland, kscreen-doctor, mapping DOM→evdev, wl-clipboard/uri-list, assainissement/limites/URI de transfert
 server.py              lanceur mince -> binaire Rust (mêmes arguments, alias d'env)
 web/index.html,app.js,adaptive.js  client WS+WebCodecs + Gamepad API -> WebSocket
 web/assistance.html    page du mode assistance à la demande (embarquée dans gremote-streamd par include_str!)
@@ -124,6 +124,33 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   d'après le `hello`. Elle est embarquée dans le binaire par `include_str!`
   (`src/gshine/web/assistance.html`) ; le mode classique (sans `--assistance`)
   garde la capture immédiate et l'auth `token`.
+- **Transfert de fichiers (TK-19)** : canal **HTTP séparé** du WebSocket
+  vidéo/entrée (jamais de gel du flux) : `GET /api/files/check?path=`,
+  `POST /api/files/upload?path=&overwrite=`, `GET /api/files/download?path=`,
+  `POST /api/files/clipboard` (JSON `paths` → `text/uri-list` distant via
+  `wl-copy --type text/uri-list`, collage Dolphin), authentifiés par le jeton
+  `xfer` remis seulement dans `hello` (après auth WS/acceptation assistance ;
+  en-tête `X-Gremote-Xfer`). `remote/src/transfer.rs` (partagé, testé :
+  assainissement des noms/chemins contre `..` et chemins absolus, `file://`
+  encodé, `text/uri-list` CRLF, destination `~/Téléchargements` sinon
+  `~/Downloads` sinon `$XDG_RUNTIME_DIR/gremote-files`, plafonds 2 Gio/fichier
+  et 4 Gio/session) ; dépôt serveur atomique (`.gremote-part-*` supprimé par
+  garde si annulation/erreur), conflit `409` sans `overwrite=1`, liens
+  symboliques distants refusés, aucun fichier exécuté/ouvert. `gremote-client`
+  (Wayland natif) : dépôt de fichiers/dossiers sur la fenêtre via un
+  `wl_data_device` greffé sur la connexion `wl_display` de winit dans un fil
+  dédié (`client/wl_dnd.rs` ; winit 0.30 n'implémente pas le DnD Wayland ;
+  backend X11 garde `DroppedFile`), dossiers parcourus récursivement,
+  progression en barre + titre, `Échap` annule, confirmation d'écrasement
+  `kdialog` (repli `zenity`, sinon refus), `notify-send` à la fin ;
+  téléchargement inverse par `Ctrl+Maj+D` sur un `file://`/chemin absolu du
+  presse-papiers distant (destination `--download-dir`/`GREMOTE_DOWNLOAD_DIR`,
+  défaut `~/Téléchargements`, `.part` nettoyé, confirmation avant écrasement).
+  Page web d'assistance : dépôt de fichiers sur la page (XHR + progression +
+  Annuler + `window.confirm` avant écrasement), bouton **Télécharger…**
+  (chemin prérempli depuis le presse-papiers distant, flux Blob/`download`,
+  annulation), mêmes plafonds ; hooks de banc
+  `GREMOTE_CLIENT_TEST_DROP`/`GREMOTE_CLIENT_TEST_DOWNLOAD`.
 - **Intégration gremote** : `files/system/all/usr/bin/gremote` garde la
   machinerie de session (`gremote-session@`, drop-in KWin `--virtual`,
   polkit) et lance `gremote-streamd` avec `GREMOTE_STREAMD_BIN` /

@@ -10,11 +10,14 @@ mod audio;
 mod decoder;
 mod proto;
 mod render;
+mod transfer;
+mod wl_dnd;
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -23,7 +26,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use gshine_core::util::now_ms;
@@ -33,6 +36,7 @@ use audio::{AudioCmd, spawn_audio};
 use decoder::{DecodeCmd, FrameSink, spawn_decoder};
 use proto::{NetConfig, spawn_net};
 use render::DestRect;
+use transfer::{TransferContext, TransferUi};
 
 pub enum UserEvent {
     /// Une nouvelle image décodée est disponible.
@@ -43,6 +47,7 @@ pub enum UserEvent {
         height: u32,
         audio: bool,
         clipboard: bool,
+        xfer: String,
     },
     VideoInit {
         width: u32,
@@ -62,6 +67,10 @@ pub enum UserEvent {
         height: u32,
     },
     Closed(String),
+    /// État de transfert de fichiers mis à jour (progression/annulation).
+    Transfer,
+    /// Fichiers déposés sur la fenêtre via Wayland (`text/uri-list`).
+    FilesDropped(Vec<PathBuf>),
 }
 
 struct Args {
@@ -78,6 +87,7 @@ struct Args {
     size_explicit: bool,
     exit_after: Option<f64>,
     stats: bool,
+    download_dir: Option<PathBuf>,
 }
 
 fn parse_test_resize() -> Option<(u32, u32)> {
@@ -101,6 +111,10 @@ fn usage() -> ! {
            --width W --height H  taille initiale si le serveur ne l'annonce pas\n\
            --stats            journaliser débit/images/s/RTT toutes les 2 s\n\
            --exit-after S     quitter après S secondes (banc)\n\
+           --download-dir D   destination locale des téléchargements (défaut ~/Téléchargements)\n\
+           Transfert : déposer des fichiers/dossiers sur la fenêtre les envoie\n\
+           vers le poste distant ; Ctrl+Maj+D télécharge le fichier/chemin copié\n\
+           dans le presse-papiers distant ; Échap annule un transfert en cours.\n\
            -h, --help"
     );
     std::process::exit(2);
@@ -121,6 +135,7 @@ fn parse_args() -> Args {
         size_explicit: false,
         exit_after: None,
         stats: false,
+        download_dir: std::env::var_os("GREMOTE_DOWNLOAD_DIR").map(PathBuf::from),
     };
     let mut i = 0usize;
     let val = |i: &mut usize, name: &str| -> String {
@@ -161,6 +176,7 @@ fn parse_args() -> Args {
                 args.exit_after = val(&mut i, "--exit-after").parse().ok();
             }
             "--stats" => args.stats = true,
+            "--download-dir" => args.download_dir = Some(PathBuf::from(val(&mut i, "--download-dir"))),
             "-h" | "--help" => usage(),
             other if other.starts_with("ws://") && args.url.is_empty() => {
                 args.url = other.to_string();
@@ -308,7 +324,7 @@ fn dom_code(code: KeyCode) -> Option<&'static str> {
 }
 
 struct App {
-    _proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     outbox: Sender<String>,
     sink: Arc<FrameSink>,
     decoder_tx: Sender<DecodeCmd>,
@@ -336,6 +352,18 @@ struct App {
     display_ages: Vec<f64>,
     last_display_stats: Instant,
     exit_code: i32,
+    xfer_token: String,
+    http_base: Option<String>,
+    transfer_ui: Arc<Mutex<TransferUi>>,
+    transfer_cancel: Arc<AtomicBool>,
+    pending_drops: Vec<PathBuf>,
+    drop_deadline: Option<Instant>,
+    modifiers: ModifiersState,
+    test_drop_done: bool,
+    test_download_done: bool,
+    base_title: String,
+    wl_dnd_stop: Option<Arc<AtomicBool>>,
+    wl_dnd_join: Option<std::thread::JoinHandle<()>>,
 }
 
 impl App {
@@ -381,6 +409,62 @@ impl App {
             return;
         }
         self.pending_resize = Some((w, h, Instant::now()));
+    }
+
+    fn transfer_context(&self) -> Option<TransferContext> {
+        if self.xfer_token.is_empty() {
+            return None;
+        }
+        let http_base = self.http_base.clone()?;
+        Some(TransferContext {
+            http_base,
+            xfer: self.xfer_token.clone(),
+            ui: self.transfer_ui.clone(),
+            cancel: self.transfer_cancel.clone(),
+            proxy: self.proxy.clone(),
+            download_dir: self.args.download_dir.clone(),
+        })
+    }
+
+    fn transfer_active(&self) -> bool {
+        self.transfer_ui.lock().map(|u| u.active).unwrap_or(false)
+    }
+
+    fn start_upload(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.transfer_active() {
+            eprintln!("[XFER] transfert déjà en cours — dépôt ignoré");
+            return;
+        }
+        let Some(ctx) = self.transfer_context() else {
+            eprintln!("[XFER] session sans jeton de transfert");
+            return;
+        };
+        transfer::spawn_upload(ctx, paths);
+    }
+
+    fn start_download_clipboard(&mut self) {
+        if self.transfer_active() {
+            eprintln!("[XFER] transfert déjà en cours");
+            return;
+        }
+        let Some(ctx) = self.transfer_context() else {
+            eprintln!("[XFER] session sans jeton de transfert");
+            return;
+        };
+        transfer::spawn_download_clipboard(ctx);
+    }
+
+    fn start_download_text(&mut self, text: String) {
+        if self.transfer_active() {
+            return;
+        }
+        let Some(ctx) = self.transfer_context() else {
+            return;
+        };
+        transfer::spawn_download_text(ctx, text);
     }
 
     fn draw(&mut self) {
@@ -453,6 +537,11 @@ impl App {
             render::fill(&mut buffer, 0x0014_181c);
             self.dest = None;
         }
+        if let Ok(ui) = self.transfer_ui.lock() {
+            if ui.active {
+                render::progress_bar(&mut buffer, ww as usize, wh as usize, ui.fraction());
+            }
+        }
         let _ = buffer.present();
         if first_frame {
             // Session virtuelle : aligne la sortie distante sur la zone
@@ -501,6 +590,21 @@ impl ApplicationHandler<UserEvent> for App {
         }
         window.focus_window();
         window.request_redraw();
+        // Wayland : winit 0.30 n'émet pas DroppedFile ; on greffe un
+        // wl_data_device sur la connexion/la surface de winit pour le dépôt
+        // natif de fichiers. X11 garde les événements DroppedFile de winit.
+        #[cfg(target_os = "linux")]
+        if self.wl_dnd_stop.is_none() {
+            use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+            if let Ok(handle) = window.display_handle() {
+                if let RawDisplayHandle::Wayland(wl) = handle.as_raw() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let ptr = wl.display.as_ptr();
+                    self.wl_dnd_join = wl_dnd::spawn(ptr, self.proxy.clone(), stop.clone());
+                    self.wl_dnd_stop = Some(stop);
+                }
+            }
+        }
         self.window = Some(window);
     }
 
@@ -517,7 +621,10 @@ impl ApplicationHandler<UserEvent> for App {
                 height,
                 audio,
                 clipboard,
+                xfer,
             } => {
+                self.xfer_token = xfer;
+                self.http_base = transfer::http_base_from_ws(&self.args.url);
                 self.kind = kind.clone();
                 if width > 0 && height > 0 {
                     self.remote_size = (width, height);
@@ -587,6 +694,24 @@ impl ApplicationHandler<UserEvent> for App {
                 let (ww, wh) = self.window_size;
                 self.schedule_virtual_resize(PhysicalSize::new(ww, wh));
             }
+            UserEvent::FilesDropped(paths) => {
+                self.start_upload(paths);
+            }
+            UserEvent::Transfer => {
+                if let Some(window) = self.window.as_ref() {
+                    let title = match self.transfer_ui.lock() {
+                        Ok(ui) if ui.active => format!(
+                            "{} — {} {} % (Échap : annuler)",
+                            self.base_title,
+                            ui.label,
+                            ui.percent()
+                        ),
+                        _ => self.base_title.clone(),
+                    };
+                    window.set_title(&title);
+                    window.request_redraw();
+                }
+            }
             UserEvent::Closed(reason) => {
                 if reason != "durée de test écoulée" {
                     self.exit_code = 1;
@@ -615,6 +740,19 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::DroppedFile(path) => {
+                self.pending_drops.push(path);
+                self.drop_deadline = Some(Instant::now() + Duration::from_millis(150));
+            }
+            WindowEvent::HoveredFile(_) => {}
+            WindowEvent::HoveredFileCancelled => {
+                if !self.pending_drops.is_empty() {
+                    self.drop_deadline = Some(Instant::now());
+                }
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods.state();
+            }
             WindowEvent::Focused(focused) => {
                 if std::env::var("GREMOTE_CLIENT_DEBUG").ok().as_deref() == Some("1") {
                     eprintln!("[CLIENT] focus {}", focused);
@@ -663,10 +801,33 @@ impl ApplicationHandler<UserEvent> for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
+                let down = event.state == ElementState::Pressed;
+                // Échap : annule le transfert en cours sans l'envoyer au distant.
+                if down && code == KeyCode::Escape {
+                    let active = self
+                        .transfer_ui
+                        .lock()
+                        .map(|u| u.active)
+                        .unwrap_or(false);
+                    if active {
+                        self.transfer_cancel.store(true, Ordering::SeqCst);
+                        eprintln!("[XFER] annulation demandée (Échap)");
+                        return;
+                    }
+                }
+                // Ctrl+Maj+D : télécharge le fichier/chemin copié dans le
+                // presse-papiers distant (raccourci local, non transféré).
+                if down
+                    && code == KeyCode::KeyD
+                    && self.modifiers.control_key()
+                    && self.modifiers.shift_key()
+                {
+                    self.start_download_clipboard();
+                    return;
+                }
                 let Some(dom) = dom_code(code) else {
                     return;
                 };
-                let down = event.state == ElementState::Pressed;
                 if std::env::var("GREMOTE_CLIENT_DEBUG").ok().as_deref() == Some("1") {
                     eprintln!("[CLIENT] touche {} {}", dom, down);
                 }
@@ -680,6 +841,38 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let mut next_deadline: Option<Instant> = None;
+        if !self.test_drop_done && !self.xfer_token.is_empty() && self.http_base.is_some() {
+            if let Ok(raw) = std::env::var("GREMOTE_CLIENT_TEST_DROP") {
+                if !raw.is_empty() {
+                    self.test_drop_done = true;
+                    let paths: Vec<PathBuf> = raw.split(':').map(PathBuf::from).collect();
+                    self.start_upload(paths);
+                }
+            }
+        }
+        if !self.test_download_done
+            && !self.xfer_token.is_empty()
+            && self.http_base.is_some()
+        {
+            if let Ok(raw) = std::env::var("GREMOTE_CLIENT_TEST_DOWNLOAD") {
+                if !raw.is_empty() {
+                    self.test_download_done = true;
+                    self.start_download_text(raw);
+                }
+            }
+        }
+        if let Some(due) = self.drop_deadline {
+            if Instant::now() >= due {
+                self.drop_deadline = None;
+                let drops = std::mem::take(&mut self.pending_drops);
+                self.start_upload(drops);
+            } else {
+                next_deadline = Some(match next_deadline {
+                    Some(d) if d < due => d,
+                    _ => due,
+                });
+            }
+        }
         if let Some((w, h)) = self.test_resize {
             if !self.test_resize_done && self.header_logged {
                 let at = *self
@@ -721,6 +914,13 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(stop) = self.wl_dnd_stop.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        if let Some(join) = self.wl_dnd_join.take() {
+            let _ = join.join();
+        }
+        self.transfer_cancel.store(true, Ordering::SeqCst);
         let _ = self.decoder_tx.send(DecodeCmd::Shutdown);
         if let Some(tx) = self.audio_tx.as_ref() {
             let _ = tx.try_send(AudioCmd::Shutdown);
@@ -731,6 +931,8 @@ impl ApplicationHandler<UserEvent> for App {
 
 fn main() {
     let args = parse_args();
+    // Wayland par défaut quand WAYLAND_DISPLAY est présent (bureau Gablue) ;
+    // X11/XWayland seulement si winit n'a pas de Wayland (ou X11 seul).
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
@@ -781,8 +983,9 @@ fn main() {
         sink.clone(),
         clock_offset.clone(),
     );
+    let base_title = args.title.clone();
     let mut app = App {
-        _proxy: proxy,
+        proxy,
         outbox: outbox_tx,
         sink,
         decoder_tx,
@@ -809,6 +1012,18 @@ fn main() {
         display_ages: Vec::new(),
         last_display_stats: Instant::now(),
         exit_code: 0,
+        xfer_token: String::new(),
+        http_base: None,
+        transfer_ui: Arc::new(Mutex::new(TransferUi::default())),
+        transfer_cancel: Arc::new(AtomicBool::new(false)),
+        pending_drops: Vec::new(),
+        drop_deadline: None,
+        modifiers: ModifiersState::empty(),
+        test_drop_done: false,
+        test_download_done: false,
+        base_title,
+        wl_dnd_stop: None,
+        wl_dnd_join: None,
         args,
     };
     event_loop.set_control_flow(ControlFlow::Wait);

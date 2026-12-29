@@ -28,6 +28,12 @@
     #view { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#000; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
     canvas { max-width:100%; max-height:100%; width:auto; height:auto; display:block; outline:none; cursor:default; }
     #waiting { color:var(--muted); }
+    #xfer { display:none; align-items:center; gap:10px; padding:6px 10px; background:var(--panel); border:1px solid var(--border); border-radius:8px; }
+    #xferLabel { font-size:12px; color:var(--muted); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+    #xferBar { width:220px; height:10px; background:#263044; border-radius:5px; overflow:hidden; }
+    #xferFill { width:0%; height:100%; background:var(--accent); transition:width .1s linear; }
+    #xferStatus { color:var(--muted); font-size:12px; }
+    #dropOverlay { display:none; position:fixed; inset:0; z-index:50; background:rgba(11,14,20,.86); border:3px dashed var(--accent); align-items:center; justify-content:center; font-size:22px; font-weight:700; pointer-events:none; }
   </style>
 </head>
 <body>
@@ -47,6 +53,15 @@
         <button id="clipCopy" class="secondary" disabled>Copier ici</button>
         <button id="clipPaste" class="secondary" disabled>Coller ici</button>
         <span id="clipStatus"></span>
+        <button id="uploadBtn" class="secondary">Envoyer des fichiers…</button>
+        <input type="file" id="fileInput" multiple hidden>
+        <button id="downloadBtn" class="secondary">Télécharger…</button>
+        <span id="xferStatus"></span>
+      </div>
+      <div id="xfer">
+        <span id="xferLabel"></span>
+        <div id="xferBar"><div id="xferFill"></div></div>
+        <button id="xferCancel" class="secondary">Annuler</button>
       </div>
       <div id="view">
         <canvas id="canvas" tabindex="0"></canvas>
@@ -54,15 +69,21 @@
       </div>
     </section>
   </main>
+  <div id="dropOverlay">Déposez les fichiers pour les envoyer au poste aidé</div>
   <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
   const landing = $("landing"), stage = $("stage"), statusEl = $("status"), peerEl = $("peer");
   const canvas = $("canvas"), ctx = canvas.getContext("2d");
   const clipToggle = $("clipToggle"), clipCopy = $("clipCopy"), clipPaste = $("clipPaste"), clipStatus = $("clipStatus");
+  const uploadBtn = $("uploadBtn"), fileInput = $("fileInput"), downloadBtn = $("downloadBtn"), xferStatus = $("xferStatus");
+  const xferEl = $("xfer"), xferLabel = $("xferLabel"), xferFill = $("xferFill"), xferCancel = $("xferCancel"), dropOverlay = $("dropOverlay");
   const params = new URLSearchParams(location.search);
   const token = params.get("token") || "";
   const MAX_CLIP = 256 * 1024;
+  const MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+  const MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024;
+  let xferKey = "", xferBusy = false, xferCanceled = false, xferXhr = null, xferAbort = null;
   let ws = null, lastRemoteClip = "", wsClosed = false;
   let videoDecoder = null, videoConfig = null, videoConfigKey = "";
   let sps = new Uint8Array(), pps = new Uint8Array();
@@ -234,6 +255,7 @@
       let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
       const typ = msg.t || msg.type || "";
       if (typ === "hello") {
+        if (msg.xfer) xferKey = String(msg.xfer);
         peerEl.textContent = msg.peer ? "Tu contrôles le poste de " + msg.peer : "Tu contrôles le poste aidé";
         setStatus(`${msg.width || "?"}×${msg.height || "?"} · ${msg.audio ? "son" : "sans son"}`);
         sendInput({ t: "audio", enabled: false });
@@ -367,6 +389,208 @@
       sendInput({ t: "clipboard", text });
       clipStatus.textContent = "texte envoyé au poste aidé";
     } catch (_) { clipStatus.textContent = "lecture refusée par le navigateur"; }
+  });
+
+  // --- transfert de fichiers (TK-19 : HTTP séparé, progression, annulation) ---
+  function xferShow(label, fraction, busy) {
+    xferEl.style.display = "flex";
+    xferLabel.textContent = label || "";
+    xferFill.style.width = Math.round(Math.max(0, Math.min(1, fraction || 0)) * 100) + "%";
+    xferCancel.style.display = busy ? "inline-block" : "none";
+  }
+  function xferHide() { xferEl.style.display = "none"; }
+  function xferCleanName(raw) {
+    let name = String(raw || "").trim();
+    name = name.replace(/[\\/\x00-\x1f\x7f]/g, "_");
+    if (!name || name === "." || name === ".." || new TextEncoder().encode(name).length > 255) {
+      throw new Error("nom de fichier invalide");
+    }
+    return name;
+  }
+  function xferError(code, fallback) {
+    return fallback || ("erreur " + code);
+  }
+  async function xferCheck(rel) {
+    const resp = await fetch("/api/files/check?path=" + encodeURIComponent(rel), {
+      headers: { "X-Gremote-Xfer": xferKey }, cache: "no-store"
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok) throw new Error(xferError(resp.status, data.error));
+    return data;
+  }
+  function xferUploadOne(file, rel, overwrite, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xferXhr = xhr;
+      const q = "path=" + encodeURIComponent(rel) + "&overwrite=" + (overwrite ? "1" : "0");
+      xhr.open("POST", "/api/files/upload?" + q, true);
+      xhr.setRequestHeader("X-Gremote-Xfer", xferKey);
+      xhr.upload.onprogress = (ev) => { if (ev.lengthComputable) onProgress(ev.loaded); };
+      xhr.onload = () => {
+        xferXhr = null;
+        let data = {};
+        try { data = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+        if (xhr.status !== 200) { reject(new Error(xferError(xhr.status, data.error))); return; }
+        resolve(data);
+      };
+      xhr.onerror = () => { xferXhr = null; reject(new Error("envoi interrompu (réseau)")); };
+      xhr.onabort = () => { xferXhr = null; reject(new Error("Envoi annulé.")); };
+      xhr.send(file);
+    });
+  }
+  async function xferUploadFiles(files) {
+    if (!xferKey) { xferStatus.textContent = "session non prête"; return; }
+    if (xferBusy) { xferStatus.textContent = "transfert déjà en cours"; return; }
+    if (!files.length) return;
+    let total = 0;
+    for (const f of files) {
+      if (f.size > MAX_FILE_BYTES) { xferStatus.textContent = "fichier trop gros (plafond 2 Gio)"; return; }
+      total += f.size;
+      if (total > MAX_TOTAL_BYTES) { xferStatus.textContent = "transfert trop volumineux (plafond 4 Gio)"; return; }
+    }
+    xferBusy = true; xferCanceled = false;
+    const paths = [];
+    let done = 0, label = "dossier temporaire";
+    try {
+      for (let i = 0; i < files.length; i++) {
+        if (xferCanceled) throw new Error("Envoi annulé.");
+        const file = files[i];
+        const rel = xferCleanName(file.name);
+        xferShow("Envoi " + (i + 1) + "/" + files.length + " — " + rel, total ? done / total : 0, true);
+        const info = await xferCheck(rel);
+        if (info.label) label = info.label;
+        if (info.symlink) throw new Error("lien symbolique distant refusé : " + rel);
+        let overwrite = false;
+        if (info.exists) {
+          if (!window.confirm("« " + rel + " » existe déjà sur le poste aidé. Remplacer ?")) {
+            throw new Error("Envoi annulé : « " + rel + " » existe déjà.");
+          }
+          overwrite = true;
+        }
+        const res = await xferUploadOne(file, rel, overwrite, (loaded) => {
+          xferShow("Envoi " + (i + 1) + "/" + files.length + " — " + rel, total ? (done + loaded) / total : 0, true);
+        });
+        done += file.size;
+        paths.push(res.path);
+      }
+      if (xferCanceled) throw new Error("Envoi annulé.");
+      xferShow("Copie des chemins dans le presse-papiers distant…", 1, true);
+      const resp = await fetch("/api/files/clipboard", {
+        method: "POST", cache: "no-store",
+        headers: { "X-Gremote-Xfer": xferKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ paths })
+      });
+      let data = {};
+      try { data = await resp.json(); } catch (_) {}
+      if (!resp.ok) throw new Error(data.error || ("presse-papiers distant : erreur " + resp.status));
+      const msg = (paths.length === 1 ? "1 fichier envoyé" : paths.length + " fichiers envoyés") + " dans " + label;
+      xferStatus.textContent = msg;
+      setStatus(msg);
+      xferHide();
+    } catch (err) {
+      xferStatus.textContent = err.message || "transfert impossible";
+      setStatus(xferStatus.textContent);
+      xferHide();
+    } finally {
+      xferBusy = false; xferXhr = null; xferAbort = null;
+    }
+  }
+  function xferDecodePath(raw) {
+    const text = raw.trim().replace(/^"|"$/g, "");
+    if (text.startsWith("file://")) {
+      let rest = text.slice("file://".length);
+      if (!rest.startsWith("/")) { const idx = rest.indexOf("/"); if (idx < 0) return ""; rest = rest.slice(idx); }
+      return decodeURIComponent(rest);
+    }
+    return text;
+  }
+  function xferBaseName(path) {
+    const parts = path.split("/").filter(Boolean);
+    return xferCleanName(parts[parts.length - 1] || "fichier");
+  }
+  async function xferDownloadText(text) {
+    if (!xferKey) { xferStatus.textContent = "session non prête"; return; }
+    if (xferBusy) { xferStatus.textContent = "transfert déjà en cours"; return; }
+    const paths = text.split(/\r?\n/).map(xferDecodePath).filter((p) => p.startsWith("/"));
+    if (!paths.length) { xferStatus.textContent = "chemin distant absolu attendu (file:///… ou /chemin)"; return; }
+    xferBusy = true; xferCanceled = false;
+    try {
+      for (let i = 0; i < paths.length; i++) {
+        if (xferCanceled) throw new Error("Téléchargement annulé.");
+        const path = paths[i];
+        const name = xferBaseName(path);
+        xferShow("Téléchargement " + (i + 1) + "/" + paths.length + " — " + name, 0, true);
+        xferAbort = new AbortController();
+        const resp = await fetch("/api/files/download?path=" + encodeURIComponent(path), {
+          headers: { "X-Gremote-Xfer": xferKey }, cache: "no-store", signal: xferAbort.signal
+        });
+        if (!resp.ok) {
+          let data = {};
+          try { data = await resp.json(); } catch (_) {}
+          throw new Error(data.error || ("téléchargement : erreur " + resp.status));
+        }
+        const total = Number(resp.headers.get("Content-Length")) || 0;
+        if (total > MAX_FILE_BYTES) throw new Error("fichier distant trop gros (plafond 2 Gio)");
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let got = 0;
+        for (;;) {
+          if (xferCanceled) { try { await reader.cancel(); } catch (_) {} throw new Error("Téléchargement annulé."); }
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          got += value.length;
+          xferShow("Téléchargement " + (i + 1) + "/" + paths.length + " — " + name, total ? got / total : 0, true);
+        }
+        if (total && got !== total) throw new Error("téléchargement incomplet (" + got + "/" + total + " octets)");
+        const blob = new Blob(chunks, { type: "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+      }
+      const msg = paths.length === 1 ? "1 fichier téléchargé dans le navigateur" : paths.length + " fichiers téléchargés dans le navigateur";
+      xferStatus.textContent = msg;
+      setStatus(msg);
+      xferHide();
+    } catch (err) {
+      const msg = err && err.name === "AbortError" ? "Téléchargement annulé." : (err.message || "téléchargement impossible");
+      xferStatus.textContent = msg;
+      setStatus(msg);
+      xferHide();
+    } finally {
+      xferBusy = false; xferAbort = null; xferXhr = null;
+    }
+  }
+  xferCancel.addEventListener("click", () => {
+    xferCanceled = true;
+    if (xferXhr) { try { xferXhr.abort(); } catch (_) {} }
+    if (xferAbort) { try { xferAbort.abort(); } catch (_) {} }
+  });
+  uploadBtn.addEventListener("click", () => fileInput.click());
+  fileInput.addEventListener("change", () => { const files = [...fileInput.files]; fileInput.value = ""; xferUploadFiles(files); });
+  downloadBtn.addEventListener("click", () => {
+    const def = (lastRemoteClip || "").split(/\r?\n/)[0] || "";
+    const text = window.prompt("Chemin ou fichier distant à télécharger (file:///… ou /chemin) :", def);
+    if (text !== null) xferDownloadText(text);
+  });
+  window.addEventListener("dragover", (ev) => {
+    if (!xferKey || stage.style.display === "none") return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+    dropOverlay.style.display = "flex";
+  });
+  window.addEventListener("dragleave", (ev) => {
+    if (!ev.relatedTarget) dropOverlay.style.display = "none";
+  });
+  window.addEventListener("drop", (ev) => {
+    dropOverlay.style.display = "none";
+    if (!xferKey || stage.style.display === "none") return;
+    ev.preventDefault();
+    const files = ev.dataTransfer ? [...ev.dataTransfer.files] : [];
+    if (files.length) xferUploadFiles(files);
   });
 
   main();

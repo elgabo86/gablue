@@ -103,3 +103,31 @@ pub fn blit(frame: &Frame, buffer: &mut [u32], win_w: usize, win_h: usize) -> De
     }
     rect
 }
+
+/// Barre de progression de transfert en bas de la fenêtre (bandeau sombre et
+/// jauge bleue), dessinée par-dessus l'image distante.
+pub fn progress_bar(buffer: &mut [u32], win_w: usize, win_h: usize, fraction: f32) {
+    if win_w < 8 || win_h < 8 || buffer.len() < win_w * win_h {
+        return;
+    }
+    let band_h = 34usize.min(win_h);
+    let y0 = win_h - band_h;
+    let bg = 0x0010_1720u32;
+    for y in y0..win_h {
+        for x in 0..win_w {
+            buffer[y * win_w + x] = bg;
+        }
+    }
+    let margin = 12usize.min(win_w / 4);
+    let bar_w = win_w.saturating_sub(margin * 2);
+    let bar_h = 10usize;
+    let by0 = y0 + (band_h.saturating_sub(bar_h)) / 2;
+    let fill_w = ((bar_w as f32) * fraction.clamp(0.0, 1.0)).round() as usize;
+    let track = 0x0026_3044u32;
+    let accent = 0x005b_8defu32;
+    for y in by0..(by0 + bar_h).min(win_h) {
+        for x in margin..(margin + bar_w).min(win_w) {
+            buffer[y * win_w + x] = if x < margin + fill_w { accent } else { track };
+        }
+    }
+}

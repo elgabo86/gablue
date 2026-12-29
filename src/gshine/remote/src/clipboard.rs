@@ -16,6 +16,9 @@ pub const MAX_CLIP_BYTES: usize = 256 * 1024;
 
 pub enum ClipboardCmd {
     SetRemote(String),
+    /// Écrit un contenu typé dans le presse-papiers distant sans passer par
+    /// l'interrupteur de synchronisation (ex. `text/uri-list` après transfert).
+    SetRemoteMime { mime: String, text: String },
     Shutdown,
 }
 
@@ -54,9 +57,13 @@ impl Drop for ClipboardHandle {
     }
 }
 
-fn wl_paste() -> Option<String> {
-    let out = Command::new("wl-paste")
-        .args(["--no-newline"])
+fn wl_paste_type(mime: Option<&str>) -> Option<String> {
+    let mut cmd = Command::new("wl-paste");
+    cmd.arg("--no-newline");
+    if let Some(mime) = mime {
+        cmd.args(["--type", mime]);
+    }
+    let out = cmd
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -72,11 +79,24 @@ fn wl_paste() -> Option<String> {
     }
 }
 
-fn wl_copy(text: &str) {
+/// Lit la sélection : d'abord `text/uri-list` (fichiers copiés dans Dolphin),
+/// sinon texte brut (UTF-8 puis défaut).
+fn wl_paste() -> Option<String> {
+    wl_paste_type(Some("text/uri-list"))
+        .or_else(|| wl_paste_type(Some("text/plain;charset=utf-8")))
+        .or_else(|| wl_paste_type(Some("text/plain")))
+        .or_else(|| wl_paste_type(None))
+}
+
+fn wl_copy(text: &str, mime: Option<&str>) {
     if text.len() > MAX_CLIP_BYTES {
         return;
     }
-    if let Ok(mut child) = Command::new("wl-copy")
+    let mut cmd = Command::new("wl-copy");
+    if let Some(mime) = mime {
+        cmd.args(["--type", mime]);
+    }
+    if let Ok(mut child) = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -115,9 +135,21 @@ fn clipboard_loop(
                 if last_seen.as_deref() == Some(text.as_str()) {
                     continue;
                 }
-                wl_copy(&text);
+                wl_copy(&text, None);
                 last_seen = Some(text.clone());
                 from_client = Some(text);
+            }
+            Ok(ClipboardCmd::SetRemoteMime { mime, text }) => {
+                // Écriture explicite (ex. chemins déposés en `text/uri-list`) :
+                // autorisée même si la synchronisation automatique est coupée.
+                if text.len() > MAX_CLIP_BYTES || text.is_empty() {
+                    continue;
+                }
+                if last_seen.as_deref() != Some(text.as_str()) {
+                    wl_copy(&text, Some(&mime));
+                    last_seen = Some(text.clone());
+                    from_client = Some(text);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
         }

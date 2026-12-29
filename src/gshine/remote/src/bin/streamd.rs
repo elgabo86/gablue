@@ -16,14 +16,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc as tokio_mpsc, Notify};
 
 use gshine_core::auth::{constant_eq, token_from_query};
@@ -39,6 +41,10 @@ use gremote_stream::kwin::{
     InputEvent, KwinBridge, KwinCmd, KwinConfig, KwinEvent, KwinMode,
 };
 use gremote_stream::output;
+use gremote_stream::transfer::{
+    check_limits, safe_join, sanitize_rel_path, server_deposit_dir, uri_list, MAX_FILE_BYTES,
+    MAX_TOTAL_BYTES, MAX_URI_PATHS,
+};
 
 const KEY_INT_MAX_FPS: u32 = 60;
 /// Durée de vie d'un lien d'assistance (secondes) et délai d'acceptation.
@@ -86,6 +92,10 @@ struct ServerState {
     ever_connected: AtomicBool,
     shutdown: Notify,
     next_source_id: AtomicU64,
+    /// Jeton de transfert remis uniquement dans `hello` (après auth WS) ;
+    /// protège `POST /api/files/*` et `GET /api/files/*` hors WebSocket.
+    xfer_token: String,
+    xfer_uploaded: AtomicU64,
 }
 
 impl ServerState {
@@ -666,6 +676,410 @@ fn ws_response(status: StatusCode, body: &str) -> Response {
     (status, body.to_string()).into_response()
 }
 
+// ---------------------------------------------------------------------------
+// Transfert de fichiers (TK-19) : canal HTTP séparé du WebSocket vidéo/entrée
+// pour ne jamais geler le flux pendant un envoi ou un téléchargement.
+// ---------------------------------------------------------------------------
+
+fn xfer_authorized(state: &ServerState, headers: &HeaderMap) -> bool {
+    headers
+        .get("x-gremote-xfer")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| constant_eq(v.as_bytes(), state.xfer_token.as_bytes()))
+        .unwrap_or(false)
+}
+
+fn file_json(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, body.to_string()).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn xfer_query_path(query: &HashMap<String, String>) -> Result<String, Response> {
+    let raw = query
+        .get("path")
+        .cloned()
+        .unwrap_or_default();
+    sanitize_rel_path(&raw).map_err(|e| file_json(StatusCode::BAD_REQUEST, json!({"error": e})))
+}
+
+/// Vérifie si un fichier existe déjà dans le dossier de dépôt (avant envoi).
+async fn files_check(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !xfer_authorized(&state, &headers) {
+        return file_json(StatusCode::UNAUTHORIZED, json!({"error": "jeton de transfert invalide"}));
+    }
+    let rel = match xfer_query_path(&query) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let (dir, label) = server_deposit_dir();
+    let dest = match safe_join(&dir, &rel) {
+        Ok(p) => p,
+        Err(e) => return file_json(StatusCode::BAD_REQUEST, json!({"error": e})),
+    };
+    let exists = tokio::fs::symlink_metadata(&dest).await.is_ok();
+    let symlink = tokio::fs::symlink_metadata(&dest)
+        .await
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    file_json(
+        StatusCode::OK,
+        json!({
+            "exists": exists,
+            "symlink": symlink,
+            "path": dest.to_string_lossy(),
+            "label": label,
+            "dir": dir.to_string_lossy(),
+        }),
+    )
+}
+
+struct PartGuard {
+    path: std::path::PathBuf,
+    armed: bool,
+}
+
+impl Drop for PartGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Reçoit un fichier en flux (corps brut) vers le dossier de dépôt ; jamais de
+/// traversée de chemin, plafonds fichier/session, fichier temporaire nettoyé
+/// si annulation/erreur, remplacement seulement sur `overwrite=1`.
+async fn files_upload(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+    body: Body,
+) -> Response {
+    if !xfer_authorized(&state, &headers) {
+        return file_json(StatusCode::UNAUTHORIZED, json!({"error": "jeton de transfert invalide"}));
+    }
+    let rel = match xfer_query_path(&query) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let overwrite = matches!(
+        query.get("overwrite").map(|v| v.as_str()),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let (dir, label) = server_deposit_dir();
+    if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+        return file_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("dossier de dépôt impossible : {}", e)}),
+        );
+    }
+    let dest = match safe_join(&dir, &rel) {
+        Ok(p) => p,
+        Err(e) => return file_json(StatusCode::BAD_REQUEST, json!({"error": e})),
+    };
+    if let Ok(meta) = tokio::fs::symlink_metadata(&dest).await {
+        if meta.file_type().is_symlink() {
+            return file_json(
+                StatusCode::CONFLICT,
+                json!({"error": "dst symlink refusé", "exists": true, "symlink": true}),
+            );
+        }
+        if meta.file_type().is_dir() {
+            return file_json(
+                StatusCode::CONFLICT,
+                json!({"error": "un dossier porte déjà ce nom", "exists": true}),
+            );
+        }
+        if !overwrite {
+            return file_json(
+                StatusCode::CONFLICT,
+                json!({"error": "le fichier existe déjà", "exists": true, "path": dest.to_string_lossy()}),
+            );
+        }
+    }
+    let parent = dest
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| dir.clone());
+    if let Err(e) = tokio::fs::create_dir_all(&parent).await {
+        return file_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("dossier parent impossible : {}", e)}),
+        );
+    }
+    let temp = parent.join(format!(".gremote-part-{}", token_urlsafe(8)));
+    let mut guard = PartGuard {
+        path: temp.clone(),
+        armed: true,
+    };
+    let mut file = match tokio::fs::File::create(&temp).await {
+        Ok(f) => f,
+        Err(e) => {
+            return file_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("création du fichier impossible : {}", e)}),
+            )
+        }
+    };
+    let mut written: u64 = 0;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                return file_json(
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": format!("envoi interrompu : {}", e)}),
+                )
+            }
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        written = written.saturating_add(bytes.len() as u64);
+        if written > MAX_FILE_BYTES {
+            return file_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "fichier trop gros (plafond 2 Gio)"}),
+            );
+        }
+        let already = state.xfer_uploaded.load(Ordering::SeqCst);
+        if already.saturating_add(written) > MAX_TOTAL_BYTES {
+            return file_json(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({"error": "plafond de session dépassé (4 Gio)"}),
+            );
+        }
+        if let Err(e) = file.write_all(&bytes).await {
+            return file_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({"error": format!("écriture impossible : {}", e)}),
+            );
+        }
+    }
+    if let Err(e) = file.flush().await {
+        return file_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("écriture impossible : {}", e)}),
+        );
+    }
+    drop(file);
+    // Re-vérification juste avant le remplacement (course possible).
+    if let Ok(meta) = tokio::fs::symlink_metadata(&dest).await {
+        if meta.file_type().is_symlink() || (!overwrite && meta.file_type().is_file()) {
+            return file_json(
+                StatusCode::CONFLICT,
+                json!({"error": "le fichier existe déjà", "exists": true}),
+            );
+        }
+        if meta.file_type().is_dir() {
+            return file_json(
+                StatusCode::CONFLICT,
+                json!({"error": "un dossier porte déjà ce nom", "exists": true}),
+            );
+        }
+    }
+    if let Err(e) = tokio::fs::rename(&temp, &dest).await {
+        return file_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("dépôt impossible : {}", e)}),
+        );
+    }
+    guard.armed = false;
+    state.xfer_uploaded.fetch_add(written, Ordering::SeqCst);
+    log(
+        "FILES",
+        &format!("reçu {} ({} octets) dans {}", rel, written, label),
+    );
+    file_json(
+        StatusCode::OK,
+        json!({
+            "ok": true,
+            "path": dest.to_string_lossy(),
+            "name": rel,
+            "label": label,
+            "dir": dir.to_string_lossy(),
+            "size": written,
+        }),
+    )
+}
+
+/// Envoie un fichier du poste distant vers le client (flux, lecture seule).
+async fn files_download(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !xfer_authorized(&state, &headers) {
+        return file_json(StatusCode::UNAUTHORIZED, json!({"error": "jeton de transfert invalide"}));
+    }
+    let raw = query.get("path").cloned().unwrap_or_default();
+    let path = std::path::PathBuf::from(&raw);
+    if !path.is_absolute() {
+        return file_json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "chemin absolu requis"}),
+        );
+    }
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) => m,
+        Err(e) => {
+            return file_json(
+                StatusCode::NOT_FOUND,
+                json!({"error": format!("fichier introuvable : {}", e)}),
+            )
+        }
+    };
+    if !meta.is_file() {
+        return file_json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": "seuls les fichiers réguliers sont téléchargeables"}),
+        );
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return file_json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({"error": "fichier trop gros (plafond 2 Gio)"}),
+        );
+    }
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(e) => {
+            return file_json(
+                StatusCode::FORBIDDEN,
+                json!({"error": format!("lecture impossible : {}", e)}),
+            )
+        }
+    };
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("fichier")
+        .to_string();
+    let encoded = gremote_stream::transfer::percent_encode_path(&name);
+    let stream = futures_util::stream::unfold((file, false), |(mut file, done)| async move {
+        if done {
+            return None;
+        }
+        let mut buf = vec![0u8; 64 * 1024];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(buf), (file, false)))
+            }
+            Err(e) => Some((Err(e), (file, true))),
+        }
+    });
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = StatusCode::OK;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(value) = HeaderValue::from_str(&format!(
+        "attachment; filename*=UTF-8''{}",
+        encoded
+    )) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    log(
+        "FILES",
+        &format!("envoi de {} ({} octets)", name, meta.len()),
+    );
+    response
+}
+
+/// Copie des chemins distants dans le presse-papiers distant en `text/uri-list`
+/// (collage direct dans Dolphin), plafonné et réservé au jeton de transfert.
+async fn files_clipboard(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !xfer_authorized(&state, &headers) {
+        return file_json(StatusCode::UNAUTHORIZED, json!({"error": "jeton de transfert invalide"}));
+    }
+    if !state.config.clipboard {
+        return file_json(
+            StatusCode::CONFLICT,
+            json!({"error": "presse-papiers désactivé sur cette session"}),
+        );
+    }
+    let bytes = match axum::body::to_bytes(body, 64 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return file_json(StatusCode::BAD_REQUEST, json!({"error": "corps invalide"}))
+        }
+    };
+    let msg: Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return file_json(StatusCode::BAD_REQUEST, json!({"error": "JSON invalide"}))
+        }
+    };
+    let Some(items) = msg.get("paths").and_then(|v| v.as_array()) else {
+        return file_json(StatusCode::BAD_REQUEST, json!({"error": "champ paths manquant"}));
+    };
+    if items.is_empty() || items.len() > MAX_URI_PATHS {
+        return file_json(
+            StatusCode::BAD_REQUEST,
+            json!({"error": format!("1 à {} chemins attendus", MAX_URI_PATHS)}),
+        );
+    }
+    let mut paths = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(raw) = item.as_str() else {
+            return file_json(StatusCode::BAD_REQUEST, json!({"error": "chemin non texte"}));
+        };
+        let path = std::path::PathBuf::from(raw);
+        if !path.is_absolute() {
+            return file_json(StatusCode::BAD_REQUEST, json!({"error": "chemin absolu requis"}));
+        }
+        if tokio::fs::symlink_metadata(&path).await.is_err() {
+            return file_json(
+                StatusCode::NOT_FOUND,
+                json!({"error": format!("chemin introuvable : {}", raw)}),
+            );
+        }
+        paths.push(path);
+    }
+    let text = match uri_list(&paths) {
+        Ok(t) => t,
+        Err(e) => return file_json(StatusCode::BAD_REQUEST, json!({"error": e})),
+    };
+    let _ = state.clipboard_tx.send(ClipboardCmd::SetRemoteMime {
+        mime: "text/uri-list".to_string(),
+        text,
+    });
+    log(
+        "FILES",
+        &format!("{} chemin(s) copiés dans le presse-papiers distant (text/uri-list)", paths.len()),
+    );
+    file_json(StatusCode::OK, json!({"ok": true, "count": paths.len()}))
+}
+
+/// Variante conservée pour les tests de plafond (mêmes règles que le client).
+#[allow(dead_code)]
+fn upload_limits_ok(sizes: &[u64]) -> bool {
+    check_limits(sizes).is_ok()
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<ServerState>>,
@@ -756,6 +1170,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         "height": h,
         "audio": state.audio_enabled,
         "clipboard": state.config.clipboard,
+        "xfer": state.xfer_token,
     });
     if state.config.assistance {
         if let Some(obj) = welcome.as_object_mut() {
@@ -1199,6 +1614,8 @@ async fn main() {
         ever_connected: AtomicBool::new(false),
         shutdown: Notify::new(),
         next_source_id: AtomicU64::new(1),
+        xfer_token: token_urlsafe(24),
+        xfer_uploaded: AtomicU64::new(0),
     });
     if !state.config.assistance {
         if let Err(e) = start_kwin_session(&state) {
@@ -1252,6 +1669,10 @@ async fn main() {
         .route("/api/assistance/status", get(assistance_status))
         .route("/api/assistance/decision", post(assistance_decision))
         .route("/api/assistance/local-status", get(assistance_local_status))
+        .route("/api/files/check", get(files_check))
+        .route("/api/files/upload", post(files_upload))
+        .route("/api/files/download", get(files_download))
+        .route("/api/files/clipboard", post(files_clipboard))
         .with_state(state.clone());
     let serve = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

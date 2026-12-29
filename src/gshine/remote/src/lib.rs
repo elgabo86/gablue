@@ -6,3 +6,4 @@ pub mod clipboard;
 pub mod keymap;
 pub mod kwin;
 pub mod output;
+pub mod transfer;

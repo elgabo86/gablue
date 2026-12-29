@@ -49,6 +49,33 @@ class TestStatic(unittest.TestCase):
         ):
             self.assertIn(needle, js)
 
+    def test_assistance_web_assets(self) -> None:
+        html = (ROOT / "web" / "assistance.html").read_text(encoding="utf-8")
+        for needle in (
+            "Envoyer des fichiers",
+            "Télécharger…",
+            "/api/files/upload",
+            "/api/files/download",
+            "/api/files/clipboard",
+            "X-Gremote-Xfer",
+            "window.confirm",
+            "xferKey",
+            "dropOverlay",
+        ):
+            self.assertIn(needle, html)
+        import re
+        import subprocess
+        script = re.search(r"<script>(.*?)</script>", html, re.S)
+        self.assertIsNotNone(script)
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
+            handle.write(script.group(1))
+            path = Path(handle.name)
+        try:
+            r = subprocess.run(["node", "--check", str(path)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        finally:
+            path.unlink(missing_ok=True)
+
     def test_server_invariants(self) -> None:
         srv = rust_sources()
         for needle in (

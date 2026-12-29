@@ -190,6 +190,11 @@ fn net_loop(
                             .get("clipboard")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
+                        let xfer = msg
+                            .get("xfer")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         send_text(
                             &mut ws,
                             &json!({"t": "audio", "enabled": cfg.audio_enabled}).to_string(),
@@ -208,6 +213,7 @@ fn net_loop(
                             height,
                             audio,
                             clipboard,
+                            xfer,
                         });
                     }
                     "video_init" => {
