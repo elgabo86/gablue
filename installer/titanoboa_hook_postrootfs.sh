@@ -116,6 +116,9 @@ keyboard --vckeymap=ch-fr --xlayouts='ch (fr)'
 
 ostreecontainer --url=$imageref:$imagetag --transport=containers-storage --no-signature-verification
 %include /usr/share/anaconda/post-scripts/install-configure-upgrade.ks
+# Home de l'utilisateur créé : /var/home/<user> (Bazzite 37834e01) — avant
+# install-extra.ks qui lit /etc/passwd du déploiement.
+%include /usr/share/anaconda/post-scripts/set-user-home.ks
 %include /usr/share/anaconda/post-scripts/disable-fedora-flatpak.ks
 %include /usr/share/anaconda/post-scripts/install-flatpaks.ks
 %include /usr/share/anaconda/post-scripts/restore-flatpak-selinux.ks
