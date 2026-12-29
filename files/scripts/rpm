@@ -37,6 +37,7 @@ dnf5 -y install \
     ublue-os-update-services \
     ublue-os-luks \
     distrobox \
+    toolbox \
     fedora-repos-archive
 
 # Paquets multimédia, utilitaires et matériel (précédemment hérités de kinoite-main)
@@ -478,8 +479,9 @@ dnf5 -y install tesseract-langpack-fra
 # =============================================================================
 
 # Suppression des paquets non désirés
-# toolbox : distrobox fait déjà le travail (Bazzite 304bb1e0, Konsole 26.08 ne
-# en dépend plus).
+# toolbox N'EST PAS retiré : Bazzite a annulé sa suppression (49406b02,
+# 15/12/2026, régression Konsole) et l'installe explicitement — Gablue
+# l'installe aussi dans le bloc uBlue ci-dessus.
 # xwaylandvideobridge N'EST PAS retiré (contrairement à Bazzite 1c4f5f19) :
 # c'est lui qui permet aux applications X11 — Discord en XWayland, Electron
 # ancien — de partager l'écran sous Wayland. Autostart de session
@@ -495,8 +497,7 @@ dnf5 -y remove \
     fedora-third-party \
     fedora-workstation-repositories \
     plasma-welcome-fedora \
-    plasma-welcome \
-    toolbox
+    plasma-welcome
 
 # Ajout de Flathub manuellement (comme ublue-os/main)
 mkdir -p /etc/flatpak/remotes.d/

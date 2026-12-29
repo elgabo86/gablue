@@ -90,8 +90,9 @@ Exclusions importantes :
 
 **Upgrade initial restreint** (toutes variantes) : `dnf5 -y upgrade --refresh --repo=fedora --repo=updates` AVANT toute installation — image de base jusqu'à 48 h de retard ; dépôts officiels seuls (exclusions copr protègent mesa/kernel, NVIDIA vient des RPMs akmods) ; avant le versionlock qt6-*/plasma-* (Bazzite `c9ef733`, anti-dérive ABI Qt)
 
-Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-welcome, toolbox, plasma-discover-rpm-ostree (Kinoite)
+Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-welcome, plasma-discover-rpm-ostree (Kinoite)
 
+- **`toolbox` conservé et installé explicitement** : Bazzite a annulé sa suppression (`49406b02`, 15/12/2026 — régression Konsole) ; Konsole 26.12 ne le Requires plus mais l'intégration casse sans lui. Notre ancien motif (`304bb1e0`) est périmé
 - **`xwaylandvideobridge` conservé** (Bazzite le retire, `1c4f5f19` ; pas Gablue) : c'est l'autostart de session qui permet aux apps X11 (Discord en XWayland, Electron ancien) de partager l'écran sous Wayland. 233 Ko, sans rapport avec Plasma — le retirer casse leur partage d'écran
 
 - **Entrée `org.kde.foreground-booster.desktop`** : le paquet `plasma-foreground-booster-dmemcg` 0.2 livre déjà `NoDisplay=True`, l'entrée n'apparaît donc pas ; aucun override n'est posé (l'ancien sed ajoutait un second `NoDisplay=true`, clé dupliquée invalide). Bazzite ajoute `Hidden` (`c2061341`, `3fea6b01`) pour les lanceurs qui ignorent `NoDisplay` ; non repris ici faute de bénéfice visible
