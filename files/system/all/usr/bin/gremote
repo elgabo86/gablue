@@ -872,7 +872,56 @@ fi
 stream_log=""
 ssh_pid=""
 client_pid=""
+session_state_file=""
+# Session de contrôle à distance visible du tray et de Gablue Manager
+# (`sessions.py`) : fichier JSON atomique dans `$XDG_RUNTIME_DIR/gablue/gremote`
+# (surcharge `GREMOTE_STATE_DIR` pour les bancs). Seul un chef de groupe dédié
+# est enregistré (start_new_session de Gablue Manager) : l'arrêt par le tray
+# fait killpg(PID), jamais le groupe du shell de l'utilisateur.
+session_state_dir() {
+    if [ -n "${GREMOTE_STATE_DIR:-}" ]; then
+        printf '%s\n' "$GREMOTE_STATE_DIR"
+        return 0
+    fi
+    printf '%s/gablue/gremote\n' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+}
+register_session() {
+    local stat_line="" rest started pgrp starttime dir esc
+    IFS= read -r stat_line <"/proc/$$/stat" 2>/dev/null || return 0
+    [ -n "$stat_line" ] || return 0
+    rest="${stat_line##*) }"
+    local -a fields=()
+    read -r -a fields <<<"$rest"
+    [ "${#fields[@]}" -ge 20 ] || return 0
+    pgrp="${fields[2]}"
+    starttime="${fields[19]}"
+    [ "$pgrp" = "$$" ] || return 0
+    dir="$(session_state_dir)"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    chmod 700 "$dir" 2>/dev/null || true
+    esc="${TARGET//\\/\\\\}"
+    esc="${esc//\"/\\\"}"
+    started="$(date +%s)"
+    session_state_file="$dir/gremote-$$.json"
+    local tmp="${session_state_file}.tmp.$$"
+    if printf '{"version":1,"kind":"bureau-distant","role":"sortant","pid":%d,"pgid":%d,"starttime":%s,"since":%s,"target":"%s"}\n' \
+        "$$" "$pgrp" "$starttime" "$started" "$esc" >"$tmp" 2>/dev/null &&
+        mv -f "$tmp" "$session_state_file" 2>/dev/null; then
+        :
+    else
+        rm -f "$tmp" 2>/dev/null || true
+        session_state_file=""
+    fi
+    return 0
+}
+unregister_session() {
+    if [ -n "$session_state_file" ]; then
+        rm -f "$session_state_file" 2>/dev/null || true
+        session_state_file=""
+    fi
+}
 client_cleanup() {
+    unregister_session
     if [ -n "$client_pid" ]; then
         kill "$client_pid" 2>/dev/null || true
         client_pid=""
@@ -935,6 +984,10 @@ case "$stream_kind" in
     physical|virtual) ;;
     *) stream_kind=physical ;;
 esac
+
+# Le flux est prêt (screencast + WS liés derrière le tunnel) : la session
+# existe pour le tray et Gablue Manager jusqu'à la sortie propre.
+register_session
 
 # Taille INITIALE de la fenêtre : le format du bureau distant, réduit s'il ne
 # tient pas dans 80 % de l'écran local (window_size_for lit wayland-info). Sans

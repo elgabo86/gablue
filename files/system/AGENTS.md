@@ -480,7 +480,10 @@ horizontale, sans rupture de silhouette) ; `QIcon.fromTheme("gablue-manager")` a
 quand l'icône n'est pas encore installée (lancement depuis le dépôt) ; et
 `gablue-manager-alert.svg` (même icône + disque rouge `#e01b24` sur anneau blanc
 à 34 % du côté) pour la **pastille d'alerte** de la barre d'état : l'icône Rust
-change de nom d'icône (`gablue-manager-alert`), elle ne repeint rien.
+change de nom d'icône (`gablue-manager-alert`), elle ne repeint rien ; et
+`gablue-remote.svg` (tuile violette, écran + flèche) pour une **session
+distante active** (`gablue-remote`, distincte de la pastille d'enregistrement
+rouge `gablue-record`).
 
 Contrat complet (paquet, dialogues, privilèges, comportement) →
 `src/gablue-manager/AGENTS.md`.

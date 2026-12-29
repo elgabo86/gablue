@@ -49,7 +49,7 @@ from .dialogs.updates import AutoUpdatesDialog
 from .dialogs.variant import VariantDialog
 from .dialogs.wifi import WifiPowersaveDialog
 from .hosts import load_hosts, save_hosts
-from . import instance, prefs, remote_updates, updates
+from . import instance, prefs, sessions, remote_updates, updates
 
 from .apps import names_for as apps_names
 from .apps import update_script as apps_update_script
@@ -73,7 +73,7 @@ from .tasks import (
 )
 from .util import (
     address_text, display_name, dolphin_command, dolphin_home_url, dolphin_url,
-    has_address_kind, mount_label, ssh_target,
+    has_address_kind, host_addresses, mount_label, ssh_target,
 )
 from .widgets import (
     AccessPanel, BusyProgressBar, CenteredTabs, HostCard, InfoPanel, LocalCard,
@@ -651,7 +651,7 @@ class MainWindow(QMainWindow):
             self._latency.get(host["id"], 0.0),
         )
         card.set_updates(self._remote_updates.get(host["id"]))
-        card.set_remote_active(self._remote_job(host["id"]) is not None)
+        card.set_remote_active(self._remote_actif(host["id"]))
         return card
 
     # -- onglets par poste ---------------------------------------------------
@@ -832,9 +832,7 @@ class MainWindow(QMainWindow):
             pane["card"].set_state(state, detail, self._latency.get(host_id, 0.0))
             pane["card"].set_updates(self._remote_updates.get(host_id))
             pane["updates"].set_updates(self._remote_updates.get(host_id))
-            pane["card"].set_remote_active(
-                self._remote_job(host_id) is not None
-            )
+            pane["card"].set_remote_active(self._remote_actif(host_id))
 
     def _fill_info_pane(self, panel: InfoPanel, values: dict,
                         links: bool) -> None:
@@ -1832,6 +1830,8 @@ class MainWindow(QMainWindow):
         job = self._remote_job(host_id)
         if job is not None:
             self._stop_job(job)
+        for session in self._remote_sessions(host_id):
+            sessions.arreter(session)
         self._hosts = [item for item in self._hosts if item["id"] != host_id]
         self._states.pop(host_id, None)
         self._remote_updates.pop(host_id, None)
@@ -2012,28 +2012,37 @@ class MainWindow(QMainWindow):
             card.set_remote_active(True)
 
     def stop_remote(self, host_id: str) -> None:
-        """Ferme les sessions de bureau distant lancées par l'app (menu Configuration)."""
+        """Ferme la session distante du poste (lancée par l'app ou ailleurs).
+
+        La source de vérité est partagée avec le tray : les fichiers de session
+        de `gremote` (`sessions.py`). On arrête donc aussi une session ouverte
+        depuis un terminal, et le tray voit l'arrêt de la même façon.
+        """
         host = self._host(host_id)
         jobs = [
             job for job in self._jobs
             if job.get("kind") == "remote" and job.get("host_id") == host_id
             and job["process"].poll() is None
         ]
-        if host is None or not jobs:
+        ouvertes = self._remote_sessions(host_id)
+        if host is None or (not jobs and not ouvertes):
             return
         answer = QMessageBox.question(
             self, "Fermer la session",
             f"Fermer la session de bureau distant ouverte vers "
-            f"« {display_name(host)} » ?\n\nLa fenêtre de bureau distant va se fermer.",
+            f"« {display_name(host)} » ?\n\nLa session distante va se fermer.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
             return
         for job in jobs:
             self._stop_job(job)
-        card = self._cards.get(host_id)
-        if card is not None:
-            card.set_remote_active(False)
+        for session in ouvertes:
+            sessions.arreter(session)
+        for card in (self._cards.get(host_id),
+                     self._panes.get(host_id, {}).get("card")):
+            if card is not None:
+                card.set_remote_active(False)
         self.auto_label.setText(f"Session fermée — {display_name(host)}")
 
     def open_files(self, host_id: str) -> None:
@@ -3124,13 +3133,50 @@ class MainWindow(QMainWindow):
         return job
 
     def _remote_job(self, host_id: str) -> dict | None:
-        """Session de bureau distant encore vivante pour ce poste."""
+        """Session de bureau distant lancée par cette fenêtre (pour son journal)."""
         for job in self._jobs:
             if job.get("kind") != "remote" or job.get("host_id") != host_id:
                 continue
             if job["process"].poll() is None:
                 return job
         return None
+
+    def _remote_targets(self, host: dict) -> set[str]:
+        """Cibles SSH possibles du poste (même forme que `TARGET` de gremote)."""
+        addresses = [host.get("host"), host.get("active"), *host_addresses(host)]
+        return {
+            ssh_target(host, adresse)
+            for adresse in addresses
+            if isinstance(adresse, str) and adresse
+        }
+
+    def _remote_sessions(self, host_id: str) -> list[dict]:
+        """Sessions distantes vivantes visant ce poste (état partagé avec le tray)."""
+        host = self._host(host_id)
+        if host is None:
+            return []
+        return sessions.pour_cibles(
+            sessions.lire_sessions(), self._remote_targets(host)
+        )
+
+    def _remote_actif(self, host_id: str) -> bool:
+        return (self._remote_job(host_id) is not None
+                or bool(self._remote_sessions(host_id)))
+
+    def _refresh_remote_actif(self) -> None:
+        """Suit les sessions qu'elles soient lancées par Manager, le tray ou un terminal."""
+        vivantes = sessions.lire_sessions()
+        for host_id in set(self._cards) | set(self._panes):
+            host = self._host(host_id)
+            if host is None:
+                continue
+            actif = (self._remote_job(host_id) is not None
+                     or bool(sessions.pour_cibles(
+                         vivantes, self._remote_targets(host))))
+            for card in (self._cards.get(host_id),
+                         self._panes.get(host_id, {}).get("card")):
+                if card is not None:
+                    card.set_remote_active(actif)
 
     def _stop_job(self, job: dict) -> None:
         """Ferme une session lancée par l'app (groupe de processus complet).
@@ -3163,11 +3209,12 @@ class MainWindow(QMainWindow):
             self._jobs.remove(job)
             path = Path(job["path"])
             if job.get("kind") == "remote":
-                card = self._cards.get(job.get("host_id", ""))
-                if card is not None:
-                    card.set_remote_active(
-                        self._remote_job(job.get("host_id", "")) is not None
-                    )
+                host_id = job.get("host_id", "")
+                actif = self._remote_actif(host_id) if host_id else False
+                for card in (self._cards.get(host_id),
+                             self._panes.get(host_id, {}).get("card")):
+                    if card is not None:
+                        card.set_remote_active(actif)
             if (code != 0 and code not in job["ignore"]
                     and not job.get("stopped") and self.isVisible()):
                 try:
@@ -3186,6 +3233,9 @@ class MainWindow(QMainWindow):
                 path.unlink()
             except OSError:
                 pass
+        # Même hors fin de job : une session ouverte/fermée par le tray ou un
+        # terminal doit allumer/éteindre « Fermer la session de bureau distant ».
+        self._refresh_remote_actif()
 
     # -- focus / fermeture --------------------------------------------------
     def _background_workers(self) -> list:

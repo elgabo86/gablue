@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import prefs, updates
+from . import prefs, sessions, updates
 from .local import pending_reboot_reasons
 
 USAGE = """Usage : gablue-manager --tray-state --state FICHIER [--check] [--force] [--offline]
@@ -155,7 +155,13 @@ def build(state_path: str | None = None, check: bool = False,
     # (une mise à jour trouvée il y a deux jours n'est plus « disponible »).
     shown = state if (force or prefs.checks_enabled(values)) else None
     alerts, domains = tray_lines(pending_reboot_reasons(), shown, offline)
+    # Sessions de contrôle à distance (fichiers partagés avec gremote et
+    # Gablue Manager) : lecture locale sans sonde, PID/starttime vérifiés.
+    remote = sessions.resume(sessions.lire_sessions())
     tooltip = ["Gablue Manager"]
+    if remote["active"]:
+        tooltip.append("Session distante")
+        tooltip.extend("• " + line for line in remote["lines"])
     if alerts:
         tooltip.append("Redémarrage requis")
         tooltip.extend("• " + text for text in alerts)
@@ -170,6 +176,10 @@ def build(state_path: str | None = None, check: bool = False,
         "alert": bool(alerts) or updates.has_updates(shown),
         "alerts": alerts,
         "domains": domains,
+        "remote_active": remote["active"],
+        "remote_lines": remote["lines"],
+        "remote_menu": remote["menu"],
+        "remote": remote,
         "tooltip": tooltip,
         "state": state if check else None,
         "notification": notification,

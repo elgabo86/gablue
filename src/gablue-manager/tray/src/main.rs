@@ -73,6 +73,16 @@ fn state_path() -> PathBuf {
 
 // --- état affiché ----------------------------------------------------------
 
+/// Session de contrôle à distance lue dans l'état partagé (`sessions.py`).
+#[derive(Default, Clone, Debug, PartialEq)]
+struct RemoteSession {
+    pid: i32,
+    label: String,
+    target: String,
+    depuis: String,
+    arret: String,
+}
+
 /// Ce que l'icône affiche, tel que le processus Python le rend.
 #[derive(Default, Clone)]
 struct Display {
@@ -80,6 +90,8 @@ struct Display {
     alerts: Vec<String>,
     domains: Vec<String>,
     tooltip: Vec<String>,
+    remote_active: bool,
+    remote_sessions: Vec<RemoteSession>,
 }
 
 fn now_epoch() -> f64 {
@@ -103,11 +115,57 @@ fn strings(value: &serde_json::Value, key: &str) -> Vec<String> {
 }
 
 fn display_from(document: &serde_json::Value) -> Display {
+    let remote_sessions: Vec<RemoteSession> = document
+        .get("remote")
+        .and_then(|remote| remote.get("sessions"))
+        .and_then(|sessions| sessions.as_array())
+        .map(|sessions| {
+            sessions
+                .iter()
+                .filter_map(|session| {
+                    let pid = session.get("pid")?.as_i64()?;
+                    if !(1..=i32::MAX as i64).contains(&pid) {
+                        return None;
+                    }
+                    Some(RemoteSession {
+                        pid: pid as i32,
+                        label: session
+                            .get("label")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Session distante")
+                            .to_string(),
+                        target: session
+                            .get("target")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        depuis: session
+                            .get("depuis")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        arret: session
+                            .get("arret")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Arrêter la session distante")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let remote_active = document
+        .get("remote_active")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || !remote_sessions.is_empty();
     Display {
         alert: document.get("alert").and_then(|v| v.as_bool()).unwrap_or(false),
         alerts: strings(document, "alerts"),
         domains: strings(document, "domains"),
         tooltip: strings(document, "tooltip"),
+        remote_active,
+        remote_sessions,
     }
 }
 
@@ -144,6 +202,79 @@ fn rec_stop() {
     rec_cmd("{\"cmd\":\"record.stop\"}");
 }
 
+// --- sessions distantes (gremote, état partagé) ---------------------------
+
+/// Dossier des fichiers de session, mêmes chemins que `gablue_manager/sessions.py`.
+fn remote_state_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("GREMOTE_STATE_DIR") {
+        return PathBuf::from(dir);
+    }
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", uid())));
+    runtime.join("gablue/gremote")
+}
+
+/// Champs utiles de `/proc/<pid>/stat` après le nom de commande.
+fn stat_apres_comm(text: &str) -> Option<(char, i32, i64)> {
+    let start = text.rfind(')')? + 1;
+    let fields: Vec<&str> = text[start..].split_whitespace().collect();
+    if fields.len() < 20 {
+        return None;
+    }
+    let state = fields[0].chars().next()?;
+    let pgrp: i32 = fields[2].parse().ok()?;
+    let starttime: i64 = fields[19].parse().ok()?;
+    Some((state, pgrp, starttime))
+}
+
+/// Même vérification de vivacité que `sessions.py` : PID vivant, chef de son
+/// groupe, `starttime` identique — un fichier laissé par un SIGKILL est ignoré.
+fn session_file_live(content: &str) -> bool {
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(content) else {
+        return false;
+    };
+    let Some(pid) = document.get("pid").and_then(|v| v.as_i64()) else {
+        return false;
+    };
+    let Some(starttime) = document.get("starttime").and_then(|v| v.as_i64()) else {
+        return false;
+    };
+    if !(1..=i32::MAX as i64).contains(&pid) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((state, pgrp, vrai_start)) = stat_apres_comm(&text) else {
+        return false;
+    };
+    state != 'Z' && state != 'X' && pgrp == pid as i32 && vrai_start == starttime
+}
+
+/// Signature légère du dossier d'état (contenu + vivacité), lue chaque seconde
+/// sans lancer Python : un changement déclenche un état léger. Un fichier mort
+/// change de signature (vivant → mort) puis est ignoré par `traystate.py`.
+fn remote_signature() -> String {
+    let Ok(entries) = std::fs::read_dir(remote_state_dir()) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let live = session_file_live(&content);
+        parts.push(format!("{name}|{live}|{content}"));
+    }
+    parts.sort();
+    parts.join("\n")
+}
+
 // --- icône -----------------------------------------------------------------
 
 struct Tray {
@@ -159,6 +290,7 @@ struct Tray {
 
 enum Request {
     Reload,
+    Light,
     Force,
     State(serde_json::Value),
 }
@@ -177,6 +309,28 @@ impl Tray {
         }
         spawn_manager(&self.manager);
     }
+
+    /// Arrêt d'une session distante : le CLI Python relit l'état partagé
+    /// (PID + starttime) et tue le groupe comme Gablue Manager. Éphémère.
+    fn stop_remote(&self, pid: i32) {
+        if let Ok(mut child) = Command::new(&self.manager)
+            .arg("--tray-stop-remote")
+            .arg(pid.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+        {
+            // Réveille la boucle dès la fin du CLI (arrêt ≤ 1 s), sans
+            // déclencher de sonde réseau : état léger seulement.
+            let requests = self.requests.clone();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+                let _ = requests.send(Request::Light);
+            });
+        }
+    }
 }
 
 impl Icone for Tray {
@@ -189,12 +343,19 @@ impl Icone for Tray {
     }
 
     fn icon_name(&self) -> String {
-        // l'enregistrement prime : c'est un état en cours, pas une nouvelle
+        // l'enregistrement prime : c'est un état en cours, pas une nouvelle ;
+        // la session distante a sa propre icône, distincte de gpad-rec.
         if self.recording.lock().map(|r| *r).unwrap_or(false) {
             return "gablue-record".into();
         }
-        let alert = self.display.lock().map(|d| d.alert).unwrap_or(false);
-        if alert {
+        let (remote, alert) = self
+            .display
+            .lock()
+            .map(|d| (d.remote_active, d.alert))
+            .unwrap_or((false, false));
+        if remote {
+            "gablue-remote".into()
+        } else if alert {
             "gablue-manager-alert".into()
         } else {
             "gablue-manager".into()
@@ -209,6 +370,8 @@ impl Icone for Tray {
         let recording = self.recording.lock().map(|r| *r).unwrap_or(false);
         let title = if recording {
             "Enregistrement en cours".to_string()
+        } else if display.remote_active {
+            "Session distante".to_string()
         } else {
             "Gablue Manager".to_string()
         };
@@ -227,6 +390,8 @@ impl Icone for Tray {
         ToolTip {
             icon_name: if recording {
                 "gablue-record".into()
+            } else if display.remote_active {
+                "gablue-remote".into()
             } else if display.alert {
                 "gablue-manager-alert".into()
             } else {
@@ -248,6 +413,20 @@ impl Icone for Tray {
             if let Ok(mut guard) = self.recording.lock() {
                 *guard = false;
             }
+            return;
+        }
+        // Session distante unique : même geste utile, le clic l'arrête. Plusieurs
+        // sessions : le menu nomme chacune (pas de faux clic), le clic bascule
+        // la fenêtre comme d'habitude.
+        let seule = self.display.lock().ok().and_then(|d| {
+            if d.remote_active && d.remote_sessions.len() == 1 {
+                Some(d.remote_sessions[0].pid)
+            } else {
+                None
+            }
+        });
+        if let Some(pid) = seule {
+            self.stop_remote(pid);
             return;
         }
         self.toggle_manager();
@@ -275,6 +454,30 @@ impl Icone for Tray {
                 }
                 .into(),
             );
+            items.push(MenuItem::Separator);
+        }
+        if display.remote_active && !display.remote_sessions.is_empty() {
+            items.push(
+                StandardItem {
+                    label: "Session distante".into(),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+            );
+            for session in &display.remote_sessions {
+                let pid = session.pid;
+                items.push(
+                    StandardItem {
+                        label: session.arret.clone(),
+                        activate: Box::new(move |tray: &mut Self| {
+                            tray.stop_remote(pid);
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             items.push(MenuItem::Separator);
         }
         items.push(StandardItem {
@@ -547,6 +750,7 @@ fn schedule(
     let mut next_light = Instant::now();
     let mut next_check: Option<Instant> = Some(Instant::now());
     let mut forced = false;
+    let mut remote_sig: Option<String> = None;
 
     loop {
         let now = Instant::now();
@@ -561,6 +765,9 @@ fn schedule(
                 // fréquence ou les domaines ont pu changer).
                 next_light = now;
                 next_check = Some(now);
+            }
+            Ok(Request::Light) => {
+                next_light = now;
             }
             Ok(Request::Force) => {
                 forced = true;
@@ -590,6 +797,15 @@ fn schedule(
             .unwrap_or(false);
         if rec_change {
             handle.update(|_tray| true);
+        }
+
+        // Sessions distantes : lecture légère des fichiers d'état chaque
+        // seconde ; seuls un démarrage, une fin ou une mort du PID changent la
+        // signature et déclenchent l'état Python (aucun processus par seconde).
+        let signature = remote_signature();
+        if remote_sig.as_deref() != Some(signature.as_str()) {
+            remote_sig = Some(signature);
+            next_light = Instant::now();
         }
 
         if next_check.is_some_and(|check| check <= Instant::now()) {
@@ -759,4 +975,58 @@ fn main() {
     let options = Options { manager, state };
     schedule(Arc::clone(&handle), options, receiver, recording);
     let _ = handle.shutdown().wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn etat_avec_session_distante() {
+        let document = json!({
+            "alert": false,
+            "alerts": [],
+            "domains": [],
+            "tooltip": ["Gablue Manager", "Session distante", "• Bureau distant · gab@gen1 · depuis 12 s"],
+            "remote_active": true,
+            "remote": {
+                "active": true,
+                "count": 1,
+                "sessions": [{
+                    "pid": 4242,
+                    "label": "Bureau distant",
+                    "target": "gab@gen1",
+                    "depuis": "depuis 12 s",
+                    "arret": "Arrêter la session distante"
+                }]
+            }
+        });
+        let display = display_from(&document);
+        assert!(display.remote_active);
+        assert_eq!(
+            display.remote_sessions,
+            vec![RemoteSession {
+                pid: 4242,
+                label: "Bureau distant".into(),
+                target: "gab@gen1".into(),
+                depuis: "depuis 12 s".into(),
+                arret: "Arrêter la session distante".into(),
+            }]
+        );
+        let empty = display_from(&json!({"tooltip": ["Gablue Manager"]}));
+        assert!(!empty.remote_active);
+        assert!(empty.remote_sessions.is_empty());
+    }
+
+    #[test]
+    fn champs_proc_stat() {
+        // nom de commande contenant espaces et parenthèses : on coupe au dernier `)`.
+        let mut fields = vec!["S", "1", "4242"];
+        fields.extend(std::iter::repeat_n("0", 16));
+        fields.push("987654");
+        let text = format!("4242 (gremote ) x) {}", fields.join(" "));
+        assert_eq!(stat_apres_comm(&text), Some(('S', 4242, 987654)));
+        assert_eq!(stat_apres_comm("trop court"), None);
+    }
 }

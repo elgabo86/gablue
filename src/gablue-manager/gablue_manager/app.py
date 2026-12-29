@@ -39,6 +39,9 @@ fenêtre : plusieurs postes peuvent être traités en même temps.
   --tray-state [--state F] [--check] [--force] [--offline]
       État de l'icône en JSON, pour ce binaire (voir `gablue_manager/traystate.py`).
       Mode interne : il n'ouvre rien et sort aussitôt.
+  --tray-stop-remote PID
+      Arrête la session distante du PID (état partagé `sessions.py`), utilisée
+      par le clic/menu de l'icône. Mode interne, sans affichage.
 
 Modes sans fenêtre principale (utilisés par gwine) :
   --progress --title T [--subtitle T] [--auto-close-success] -- commande…
@@ -150,6 +153,10 @@ def main() -> int:
         from .traystate import main as traystate_main
 
         return traystate_main(args[1:])
+    if args and args[0] == "--tray-stop-remote":
+        from . import sessions
+
+        return sessions.main_stop(args[1] if len(args) > 1 else "")
     if any(arg in ("-h", "--help") for arg in head):
         print(HELP)
         return 0
