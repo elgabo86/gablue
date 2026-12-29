@@ -1446,6 +1446,107 @@ def pending_reboot_reasons() -> list[str]:
         reasons.append("émulation CPUID fault")
     return reasons
 
+# Libellés, états et conseils des options du noyau : source unique partagée
+# par le dialogue « Noyau et matériel » (dialogs/kernel.py) et la section
+# « Noyau » du panneau « Matériel et système » (widgets.InfoPanel).
+KERNEL_OPTION_ORDER = ("mitigations", "cpuid", "ertm", "hdmi21", "cpuid_emu")
+
+KERNEL_CHOICE_LABELS = {
+    "mitigations": (
+        "Protections du processeur",
+        "Contre Spectre et Meltdown. À laisser activé.",
+    ),
+    "cpuid": (
+        "Correctif CPUID",
+        "Débloque certains jeux qui plantent au lancement.",
+    ),
+    "ertm": (
+        "Désactiver le mode ERTM du Bluetooth",
+        "Stabilise certaines manettes et casques.",
+    ),
+    "hdmi21": (
+        "HDMI 2.1 (GPU AMD)",
+        "Active le HDMI 2.1 (FreeSync inclus). Peut scintiller.",
+    ),
+    "cpuid_emu": (
+        "Émulation CPUID fault",
+        "Réservé aux PC AM4 et à la Steam Deck : cette émulation permet à "
+        "certains jeux de s'y lancer. Inutile sur Ryzen 7000+ et Intel 4e "
+        "génération et plus, qui gèrent le CPUID faulting nativement.",
+    ),
+}
+
+# Mot affiché dans la confirmation du dialogue, selon l'état de la case.
+KERNEL_CHOICE_STATE = {
+    "mitigations": {True: "activées", False: "désactivées"},
+    "cpuid": {True: "activé", False: "désactivé"},
+    "ertm": {True: "désactivé", False: "activé"},
+    "hdmi21": {True: "activé", False: "désactivé"},
+    "cpuid_emu": {True: "activée", False: "désactivée"},
+}
+
+# Valeur recommandée par case : ce que Gablue conseille d'avoir coché.
+KERNEL_CHOICE_RECOMMENDED = {
+    "mitigations": True,    # garder les protections : sécurité d'abord
+    "cpuid": True,          # débloque des jeux, sans coût ailleurs
+    "ertm": True,           # réglage recommandé par Gablue
+}
+
+# État de la CASE (option appliquée ou non) affiché dans la section « Noyau » :
+# l'accord suit le libellé de l'option. Pour ERTM, la case cochée veut dire
+# « désactiver le mode ERTM » : on affiche l'état de l'option, pas celui du
+# mode (le dialogue garde KERNEL_CHOICE_STATE pour sa phrase de confirmation).
+KERNEL_ROW_STATES = {
+    "mitigations": ("activées", "désactivées"),
+    "cpuid": ("activé", "désactivé"),
+    "ertm": ("activé", "désactivé"),
+    "hdmi21": ("activé", "désactivé"),
+    "cpuid_emu": ("activée", "désactivée"),
+}
+
+def kernel_state(kargs: set[str], emu_active: bool = False,
+                 current: set[str] | None = None,
+                 module_loaded: bool = False) -> dict:
+    """État de la section « Noyau » : lignes activé/désactivé et kargs bruts.
+
+    Fonction pure : `kargs` sont ceux du prochain démarrage (``rpm-ostree
+    kargs``), `current` ceux du noyau en cours (``/proc/cmdline``), `emu_active`
+    la présence de ``/etc/modules-load.d/gablue-cpuid-emu.conf`` et
+    `module_loaded` celle du module ``cpuid_fault_emulation`` dans
+    ``/proc/modules``. Un écart kargs prochain/actuel ou émulation
+    configurée/module chargé veut dire qu'un redémarrage reste à faire.
+    """
+    kargs = set(kargs or ())
+    choices = kargs_choices(kargs, bool(emu_active))
+    rows = []
+    for key in KERNEL_OPTION_ORDER:
+        enabled = bool(choices.get(key))
+        label = KERNEL_CHOICE_LABELS[key][0]
+        on, off = KERNEL_ROW_STATES[key]
+        rows.append({
+            "key": key,
+            "label": label,
+            "enabled": enabled,
+            "state": on if enabled else off,
+        })
+    pending_change = False
+    current_args = set(current or ()) if current is not None else None
+    if current_args is not None:
+        pending_change = kargs_pending_change(current_args, kargs)
+    emu_change = bool(emu_active) != bool(module_loaded)
+    return {
+        "ok": bool(kargs),
+        "rows": rows,
+        "pending_kargs": " ".join(sorted(kargs)),
+        "current_kargs": (
+            " ".join(sorted(current_args)) if current_args is not None else ""
+        ),
+        "pending_change": pending_change,
+        "emu_active": bool(emu_active),
+        "module_loaded": bool(module_loaded),
+        "reboot_required": bool(pending_change or emu_change),
+    }
+
 def kargs_choices(kargs: set[str], emu_active: bool = False) -> dict[str, bool]:
     """État des cases à cocher : coché = réglage Gablue appliqué."""
     return {

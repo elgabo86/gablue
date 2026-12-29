@@ -14,9 +14,10 @@ from PySide6.QtCore import QThread, Signal
 from . import apps, journal, remote_hardware, remote_updates, updates
 from .constants import SSH
 from .hosts import avahi_scan, remote_addresses
-from .local import (hwinfo, memory_modules_from, nvm_smart,
-                   pending_reboot_reasons, sata_temperatures,
-                   vulkan_gpu_name)
+from .local import (cpuid_emu_active, hwinfo, kargs_pending,
+                   kernel_cmdline, kernel_state, loaded_modules,
+                   memory_modules_from, nvm_smart, pending_reboot_reasons,
+                   sata_temperatures, vulkan_gpu_name)
 from .ssh import _kill_group, check_host, install_key, key_status
 from .util import _ssh_opts, display_name, ssh_target
 
@@ -153,16 +154,18 @@ class RebootWorker(QThread):
         self.done.emit(reasons)
 
 class HardwareWorker(QThread):
-    """Matériel lu hors thread GUI : barrettes (root) et nom Vulkan du GPU.
+    """Matériel lu hors thread GUI : barrettes (root), GPU et état du noyau.
 
     `dmidecode` exige root : le helper NOPASSWD `gablue-hwinfo` rend un JSON.
     Absent (image antérieure), la liste reste vide — la mémoire totale vient de
     /proc/meminfo et ne dépend pas de ce worker. Vulkan charge les pilotes
     pour donner le nom commercial du GPU : quelques dizaines de ms qui n'ont
-    rien à faire sur le thread de l'interface.
+    rien à faire sur le thread de l'interface. Les kargs du prochain démarrage
+    (`rpm-ostree kargs`) sont lus ici **une seule fois** au démarrage et au
+    bouton ↻ du panneau, jamais dans la passe de 30 s.
     """
 
-    done = Signal(object)           # {"modules": [...], "gpu": "...", "disks": [...]}
+    done = Signal(object)           # {"modules": [...], "gpu": "...", "disks": [...], "kernel": {...}}
 
     def run(self) -> None:
         result: dict = {"modules": [], "gpu": "", "disks": [], "nvm": {}}
@@ -176,6 +179,15 @@ class HardwareWorker(QThread):
         try:
             result["gpu"] = vulkan_gpu_name()
         except Exception:
+            pass
+        try:
+            result["kernel"] = kernel_state(
+                kargs_pending(),
+                cpuid_emu_active(),
+                current=kernel_cmdline() or None,
+                module_loaded="cpuid_fault_emulation" in loaded_modules(),
+            )
+        except Exception:            # section Noyau : état illisible, pas de crash
             pass
         self.done.emit(result)
 

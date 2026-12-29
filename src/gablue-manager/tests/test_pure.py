@@ -39,6 +39,49 @@ class KargsTest(unittest.TestCase):
         self.assertTrue(choices["hdmi21"])
         self.assertTrue(choices["cpuid_emu"])
 
+    def test_kernel_state_rows_et_etats(self):
+        pending = {
+            "mitigations=off", "clearcpuid=514", "bluetooth.disable_ertm=1",
+        }
+        state = local.kernel_state(
+            pending, False, current={"clearcpuid=514"}, module_loaded=False,
+        )
+        rows = {row["key"]: row for row in state["rows"]}
+        self.assertEqual(
+            [row["key"] for row in state["rows"]],
+            list(local.KERNEL_OPTION_ORDER),
+        )
+        for key, row in rows.items():
+            self.assertEqual(row["label"], local.KERNEL_CHOICE_LABELS[key][0])
+        self.assertFalse(rows["mitigations"]["enabled"])
+        self.assertEqual(rows["mitigations"]["state"], "désactivées")
+        self.assertTrue(rows["cpuid"]["enabled"])
+        self.assertEqual(rows["cpuid"]["state"], "activé")
+        self.assertTrue(rows["ertm"]["enabled"])
+        self.assertEqual(rows["ertm"]["state"], "activé")
+        self.assertFalse(rows["hdmi21"]["enabled"])
+        self.assertEqual(rows["hdmi21"]["state"], "désactivé")
+        self.assertFalse(rows["cpuid_emu"]["enabled"])
+        self.assertEqual(rows["cpuid_emu"]["state"], "désactivée")
+        # Kargs du prochain démarrage différents du noyau en cours : en attente.
+        self.assertTrue(state["pending_change"])
+        self.assertTrue(state["reboot_required"])
+        self.assertEqual(
+            state["pending_kargs"],
+            "bluetooth.disable_ertm=1 clearcpuid=514 mitigations=off",
+        )
+        self.assertEqual(state["current_kargs"], "clearcpuid=514")
+        # Même état en cours/prochain et module absent : rien à redémarrer.
+        calme = local.kernel_state(pending, False, current=pending,
+                                   module_loaded=False)
+        self.assertFalse(calme["pending_change"])
+        self.assertFalse(calme["reboot_required"])
+        # Émulation configurée mais module pas encore chargé : redémarrage.
+        emu = local.kernel_state(pending, True, current=pending,
+                                 module_loaded=False)
+        self.assertTrue(emu["reboot_required"])
+        self.assertTrue({r["key"]: r for r in emu["rows"]}["cpuid_emu"]["enabled"])
+
     def test_script_groups_kargs(self):
         script = local.kernel_apply_script({"mitigations": False, "ertm": True})
         self.assertEqual(
@@ -3463,6 +3506,36 @@ class RemoteHardwareTest(unittest.TestCase):
             values["memory"],
             "8,8 Gio utilisés sur 14,6 Gio (16 Gio installés) · 60 %",
         )
+
+    def test_kernel_state_section_distante(self):
+        text = (
+            "::gablue:cmdline\n"
+            "BOOT_IMAGE=/vmlinuz mitigations=off\n"
+            "::gablue:kargs\n"
+            "mitigations=off clearcpuid=514\n"
+            "::gablue:cpuid_emu\n"
+            "active=1\nmodule=0\n"
+        )
+        values = remote_hardware.parse_hardware(text, now=1762503600)
+        state = values["kernel_state"]
+        rows = {row["key"]: row for row in state["rows"]}
+        self.assertFalse(rows["mitigations"]["enabled"])
+        self.assertTrue(rows["cpuid"]["enabled"])
+        self.assertTrue(rows["cpuid_emu"]["enabled"])
+        self.assertTrue(state["pending_change"])
+        self.assertTrue(state["reboot_required"])
+        self.assertIn("clearcpuid=514", state["pending_kargs"])
+        # Sans section kargs : repli sur /proc/cmdline, rien en attente.
+        text = (
+            "::gablue:cmdline\n"
+            "mitigations=off clearcpuid=514\n"
+            "::gablue:cpuid_emu\n"
+            "active=0\nmodule=0\n"
+        )
+        state = remote_hardware.parse_hardware(text)["kernel_state"]
+        self.assertFalse(state["pending_change"])
+        self.assertFalse(state["reboot_required"])
+        self.assertIn("mitigations=off", state["pending_kargs"])
 
     def test_boot_time_from_proc_stat(self):
         text = (

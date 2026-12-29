@@ -65,6 +65,13 @@ for d in /sys/class/hwmon/hwmon*; do
 done
 echo '::gablue:kernel'
 uname -r 2>/dev/null || true
+echo '::gablue:cmdline'
+cat /proc/cmdline 2>/dev/null || true
+echo '::gablue:kargs'
+rpm-ostree kargs 2>/dev/null || cat /proc/cmdline 2>/dev/null || true
+echo '::gablue:cpuid_emu'
+if [ -f /etc/modules-load.d/gablue-cpuid-emu.conf ]; then echo 'active=1'; else echo 'active=0'; fi
+if grep -q '^cpuid_fault_emulation ' /proc/modules 2>/dev/null; then echo 'module=1'; else echo 'module=0'; fi
 echo '::gablue:boot'
 grep '^btime ' /proc/stat 2>/dev/null || true
 echo '::gablue:image'
@@ -164,6 +171,27 @@ def parse_hardware(text: str, now: float | None = None) -> dict:
     kernel = next((line.strip() for line in split.get("kernel", [])
                    if line.strip()), "")
     values["kernel"] = kernel
+
+    # Section « Noyau » : même analyse que le poste local, à partir des kargs
+    # du prochain démarrage (`rpm-ostree kargs`), de `/proc/cmdline` et de la
+    # présence du module d'émulation — ramenés par la même connexion SSH.
+    cmdline_text = " ".join(
+        line.strip() for line in split.get("cmdline", []) if line.strip()
+    )
+    kargs_text = " ".join(
+        line.strip() for line in split.get("kargs", []) if line.strip()
+    )
+    if not kargs_text:
+        kargs_text = cmdline_text
+    emu_info = _key_values(split.get("cpuid_emu", []))
+    kernel_options = local.kernel_state(
+        set(kargs_text.split()),
+        emu_info.get("active") == "1",
+        current=set(cmdline_text.split()) if cmdline_text else None,
+        module_loaded=emu_info.get("module") == "1",
+    )
+    if kernel_options.get("ok"):
+        values["kernel_state"] = kernel_options
 
     # `/proc/stat` écrit `btime <secondes>` (espace, pas `=`) : l'ancien
     # `_key_values` ne trouvait aucun séparateur et laissait « Démarrage »

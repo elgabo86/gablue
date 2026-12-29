@@ -27,6 +27,7 @@ from .updates import (
     DOMAINS, days_text, domain_count, staged_image, summary_lines,
     total_updates, unverified_domains,
 )
+from .uiutil import restyle_label
 from .util import active_kind, address_text, display_name, dolphin_url, ssh_target
 
 class ClickLabel(QLabel):
@@ -42,6 +43,26 @@ class ClickLabel(QLabel):
 
     def __init__(self, text: str, parent=None):
         super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_Hover, True)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (event.button() == Qt.LeftButton
+                and self.rect().contains(event.position().toPoint())):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+class ClickFrame(QFrame):
+    """Cadre cliquable : toute la zone ouvre le dialogue associé.
+
+    Les libellés enfants n'acceptent pas la souris : le clic remonte au cadre.
+    Les textes sélectionnables (kargs bruts) gardent leur propre geste.
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_Hover, True)
 
@@ -327,6 +348,7 @@ class InfoPanel(QFrame):
 
     filelight_requested = Signal(str)
     refresh_requested = Signal()
+    kernel_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -456,6 +478,61 @@ class InfoPanel(QFrame):
         self._services_block.setVisible(False)
         layout.addWidget(self._services_block)
 
+        # Section « Noyau » : les réglages Gablue activés/désactivés, l'état
+        # lu pour le prochain démarrage et les paramètres bruts. Toute la
+        # zone est cliquable (curseur main + lien « Configurer… ») et ouvre
+        # le dialogue « Noyau et matériel » du poste affiché.
+        self._kernel_state: dict | None = None
+        self._kernel_raw_open = False
+        self._kernel_block = ClickFrame(self)
+        self._kernel_block.setObjectName("kernelSection")
+        self._kernel_block.clicked.connect(self.kernel_requested.emit)
+        kernel_layout = QVBoxLayout(self._kernel_block)
+        kernel_layout.setContentsMargins(12, 9, 12, 10)
+        kernel_layout.setSpacing(4)
+        kernel_header = QHBoxLayout()
+        kernel_header.setContentsMargins(0, 0, 0, 0)
+        kernel_header.setSpacing(8)
+        kernel_title = QLabel("Noyau", self._kernel_block)
+        kernel_title.setObjectName("specLabel")
+        kernel_header.addWidget(kernel_title)
+        kernel_header.addStretch(1)
+        kernel_link = ClickLabel("Configurer…", self._kernel_block)
+        kernel_link.setObjectName("link")
+        kernel_link.setToolTip(
+            "Ouvrir « Noyau et matériel… » pour modifier ces réglages"
+        )
+        kernel_link.clicked.connect(self.kernel_requested.emit)
+        kernel_header.addWidget(kernel_link)
+        kernel_layout.addLayout(kernel_header)
+        self._kernel_note = QLabel("", self._kernel_block)
+        self._kernel_note.setObjectName("hint")
+        self._kernel_note.setWordWrap(True)
+        kernel_layout.addWidget(self._kernel_note)
+        self._kernel_grid = QGridLayout()
+        self._kernel_grid.setContentsMargins(0, 0, 0, 0)
+        self._kernel_grid.setHorizontalSpacing(28)
+        self._kernel_grid.setVerticalSpacing(1)
+        kernel_layout.addLayout(self._kernel_grid)
+        self._kernel_lines: list[QWidget] = []
+        self._kernel_raw_toggle = ClickLabel(
+            "Paramètres bruts ▸", self._kernel_block
+        )
+        self._kernel_raw_toggle.setObjectName("hint")
+        self._kernel_raw_toggle.setToolTip(
+            "Kargs du prochain démarrage, /proc/cmdline et module d'émulation"
+        )
+        self._kernel_raw_toggle.clicked.connect(self._toggle_kernel_raw)
+        kernel_layout.addWidget(self._kernel_raw_toggle)
+        self._kernel_raw = QLabel("", self._kernel_block)
+        self._kernel_raw.setObjectName("hint")
+        self._kernel_raw.setWordWrap(True)
+        self._kernel_raw.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._kernel_raw.setVisible(False)
+        kernel_layout.addWidget(self._kernel_raw)
+        self._kernel_block.setVisible(False)
+        layout.addWidget(self._kernel_block)
+
     def _field_cell(self, key: str, label: str) -> QVBoxLayout:
         """Libellé au-dessus de sa valeur, avec un ressort qui les garde serrés."""
         cell = QVBoxLayout()
@@ -562,6 +639,104 @@ class InfoPanel(QFrame):
             "Températures et SMART" if verdict else "Températures"
         )
         self._temps_cell.setVisible(bool(rows))
+
+    def _toggle_kernel_raw(self) -> None:
+        self._kernel_raw_open = not self._kernel_raw_open
+        self._kernel_raw.setVisible(self._kernel_raw_open)
+        self._kernel_raw_toggle.setText(
+            "Paramètres bruts ▾" if self._kernel_raw_open
+            else "Paramètres bruts ▸"
+        )
+
+    def set_kernel(self, state: dict | None) -> None:
+        """Section « Noyau » : options activées/désactivées + kargs bruts.
+
+        `state` vient de `local.kernel_state` (local : `HardwareWorker`, une
+        lecture au démarrage et sur ↻ ; distant : `remote_hardware.parse_hardware`,
+        même connexion SSH que le résumé matériel). Un état identique à
+        l'affiché ne reconstruit rien, donc la passe locale de 30 s peut
+        rappeler `set_kernel` sans nouvelle sonde ni replier les détails.
+        """
+        state = dict(state or {})
+        if state == self._kernel_state:
+            return
+        self._kernel_state = state
+        if not state:
+            self._kernel_block.setVisible(False)
+            return
+        for widget in self._kernel_lines:
+            self._kernel_grid.removeWidget(widget)
+            widget.deleteLater()
+        self._kernel_lines.clear()
+        ok = bool(state.get("ok", True))
+        rows = list(state.get("rows") or []) if ok else []
+        for index, row in enumerate(rows):
+            line = QWidget(self._kernel_block)
+            line_layout = QHBoxLayout(line)
+            line_layout.setContentsMargins(0, 0, 0, 0)
+            line_layout.setSpacing(6)
+            enabled = bool(row.get("enabled"))
+            dot = QLabel("●", line)
+            dot.setStyleSheet(
+                f"color: {COLOR_ONLINE if enabled else COLOR_OFFLINE};"
+            )
+            name = QLabel(str(row.get("label") or ""), line)
+            name.setObjectName("specValue")
+            detail = QLabel(str(row.get("state") or ""), line)
+            detail.setObjectName("specLabel")
+            line_layout.addWidget(dot)
+            line_layout.addWidget(name)
+            line_layout.addWidget(detail)
+            line_layout.addStretch(1)
+            line.setFixedHeight(detail.sizeHint().height())
+            self._kernel_grid.addWidget(line, index // 2, index % 2)
+            self._kernel_lines.append(line)
+        self._kernel_grid.setColumnStretch(0, 1)
+        self._kernel_grid.setColumnStretch(1, 1)
+
+        pending_change = bool(state.get("pending_change"))
+        reboot_required = bool(state.get("reboot_required"))
+        if not ok:
+            note = "État du noyau illisible (kargs et /proc/cmdline)."
+        elif reboot_required:
+            parts = []
+            if pending_change:
+                parts.append("kargs du prochain démarrage différents du noyau "
+                             "en cours")
+            if bool(state.get("emu_active")) != bool(state.get("module_loaded")):
+                parts.append("émulation CPUID fault en attente")
+            note = ("Redémarrage requis : " + " · ".join(parts)
+                    + " — un changement de réglages du noyau demande un "
+                    "redémarrage.")
+        else:
+            note = ("État lu pour le prochain démarrage (kargs) · un "
+                    "changement demande un redémarrage.")
+        self._kernel_note.setText(note)
+        restyle_label(
+            self._kernel_note,
+            "warn" if (ok and reboot_required) else "hint",
+        )
+
+        pending = state.get("pending_kargs") or "—"
+        current = state.get("current_kargs") or "—"
+        module = "chargé" if state.get("module_loaded") else "absent"
+        emu = "activée" if state.get("emu_active") else "désactivée"
+        raw = (
+            f"Kargs du prochain démarrage : {pending}\n"
+            f"Kargs du noyau en cours (/proc/cmdline) : {current}\n"
+            f"Module cpuid_fault_emulation : {module} · configuration : {emu}"
+        )
+        self._kernel_raw.setText(raw)
+        self._kernel_block.setToolTip(
+            "Ouvrir « Noyau et matériel… » pour modifier ces réglages.\n\n"
+            + raw
+        )
+        self._kernel_raw.setVisible(self._kernel_raw_open)
+        self._kernel_raw_toggle.setText(
+            "Paramètres bruts ▾" if self._kernel_raw_open
+            else "Paramètres bruts ▸"
+        )
+        self._kernel_block.setVisible(True)
 
     def set_services(self, rows: list[dict]) -> None:
         """Récap des services : point coloré, nom, « activé · tourne ».

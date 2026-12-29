@@ -9,6 +9,10 @@ from PySide6.QtWidgets import (
 
 from ..constants import _which
 from ..local import (
+    KERNEL_CHOICE_LABELS as CHOICE_LABELS,
+    KERNEL_CHOICE_RECOMMENDED as CHOICE_RECOMMENDED,
+    KERNEL_CHOICE_STATE as CHOICE_STATE,
+    KERNEL_OPTION_ORDER as ROWS,
     cpuid_emu_active, kargs_choices, kargs_pending, kernel_apply_script,
     remote_helpers_nopasswd,
 )
@@ -18,48 +22,6 @@ from ..uiutil import (
     fit_dialog_height, recommendation_badge, set_recommendation,
 )
 from ..util import address_text, display_name
-
-# Libellé de la case, puis description affichée dessous.
-CHOICE_LABELS = {
-    "mitigations": (
-        "Protections du processeur",
-        "Contre Spectre et Meltdown. À laisser activé.",
-    ),
-    "cpuid": (
-        "Correctif CPUID",
-        "Débloque certains jeux qui plantent au lancement.",
-    ),
-    "ertm": (
-        "Désactiver le mode ERTM du Bluetooth",
-        "Stabilise certaines manettes et casques.",
-    ),
-    "hdmi21": (
-        "HDMI 2.1 (GPU AMD)",
-        "Active le HDMI 2.1 (FreeSync inclus). Peut scintiller.",
-    ),
-    "cpuid_emu": (
-        "Émulation CPUID fault",
-        "Réservé aux PC AM4 et à la Steam Deck : cette émulation permet à "
-        "certains jeux de s'y lancer. Inutile sur Ryzen 7000+ et Intel 4e "
-        "génération et plus, qui gèrent le CPUID faulting nativement.",
-    ),
-}
-
-# Mot affiché dans la confirmation, selon l'état de la case.
-CHOICE_STATE = {
-    "mitigations": {True: "activées", False: "désactivées"},
-    "cpuid": {True: "activé", False: "désactivé"},
-    "ertm": {True: "désactivé", False: "activé"},
-    "hdmi21": {True: "activé", False: "désactivé"},
-    "cpuid_emu": {True: "activée", False: "désactivée"},
-}
-
-# Valeur recommandée par case : ce que Gablue conseille d'avoir coché.
-CHOICE_RECOMMENDED = {
-    "mitigations": True,    # garder les protections : sécurité d'abord
-    "cpuid": True,          # débloque des jeux, sans coût ailleurs
-    "ertm": True,           # réglage recommandé par Gablue
-}
 
 class SettingsDialog(QDialog):
     """Options avancées : des cases à cocher, un seul bouton « Appliquer ».
@@ -73,8 +35,6 @@ class SettingsDialog(QDialog):
     La lecture et l'exécution viennent des sous-classes : machine courante
     (`LocalSettingsDialog`) ou poste distant par SSH (`RemoteSettingsDialog`).
     """
-
-    ROWS = ("mitigations", "cpuid", "ertm", "hdmi21", "cpuid_emu")
 
     def __init__(self, parent=None, title: str = "Configuration avancée",
                  subtitle: str = ""):
@@ -101,7 +61,7 @@ class SettingsDialog(QDialog):
         root_layout.addLayout(self.rows_layout, 1)
         self.checks: dict[str, QCheckBox] = {}
         self.recommendations: dict[str, QLabel] = {}
-        for key in self.ROWS:
+        for key in ROWS:
             label, description = CHOICE_LABELS[key]
             self._add_row(key, label, description)
 

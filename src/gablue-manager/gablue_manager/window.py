@@ -150,6 +150,10 @@ class MainWindow(QMainWindow):
         self._reboot_reasons: list[str] = []
         self._reboot_worker: RebootWorker | None = None
         self._hardware_worker: HardwareWorker | None = None
+        # État de la section « Noyau » : lu par HardwareWorker au démarrage et
+        # sur ↻, réappliqué tel quel aux passes locales de 30 s (pas de
+        # nouveau `rpm-ostree kargs` toutes les 30 s).
+        self._kernel_state: dict | None = None
         # Températures et verdict SMART des disques SATA : lus **une fois** par
         # le helper NOPASSWD, à l'ouverture. Un disque ne chauffe pas en
         # quelques minutes et `smartctl` coûte un processus par disque : pas de
@@ -427,6 +431,7 @@ class MainWindow(QMainWindow):
         self.info_panel = InfoPanel(content)
         self.info_panel.filelight_requested.connect(self.open_filelight)
         self.info_panel.refresh_requested.connect(self.refresh_info_local)
+        self.info_panel.kernel_requested.connect(self.open_settings)
         layout.addWidget(self.info_panel)
 
         layout.addStretch(1)
@@ -796,6 +801,9 @@ class MainWindow(QMainWindow):
         info.refresh_requested.connect(
             lambda hid=host_id: self.refresh_info_host(hid)
         )
+        info.kernel_requested.connect(
+            lambda hid=host_id: self.open_remote_settings(hid)
+        )
         layout.addWidget(info)
         layout.addStretch(1)
         scroll.setWidget(content)
@@ -827,6 +835,7 @@ class MainWindow(QMainWindow):
         temperatures = values.pop("temperatures", "")
         model_label = values.pop("model_label", "")
         modules_label = values.pop("modules_label", "")
+        kernel_state = values.pop("kernel_state", None)
         panel.set_values(values)
         if model_label:
             panel.set_label("model", model_label)
@@ -835,6 +844,8 @@ class MainWindow(QMainWindow):
         if rows is not None:
             panel.set_disks(rows, links=links)
         panel.set_temperatures(temperatures)
+        if kernel_state:
+            panel.set_kernel(kernel_state)
 
     # -- matériel d'un poste distant ----------------------------------------
     def refresh_info_local(self) -> None:
@@ -1052,6 +1063,10 @@ class MainWindow(QMainWindow):
         self.info_panel.set_optional("shares", shares)
         # Récap des services Gablue : activés au démarrage et en cours.
         self.info_panel.set_services(services_recap())
+        # Section Noyau : état venu du worker au démarrage / ↻, réappliqué
+        # sans nouvelle sonde (set_kernel ne reconstruit rien s'il est identique).
+        if self._kernel_state is not None:
+            self.info_panel.set_kernel(self._kernel_state)
 
     def _load_hardware(self) -> None:
         """Charge barrettes et nom Vulkan du GPU hors thread GUI."""
@@ -1086,6 +1101,9 @@ class MainWindow(QMainWindow):
             self._gpu_name = gpu
         self._disk_temps = list((values or {}).get("disks") or [])
         self._nvm_smart = dict((values or {}).get("nvm") or {})
+        kernel_state = (values or {}).get("kernel")
+        if kernel_state:
+            self._kernel_state = kernel_state
         # Une seule passe pour la ligne « Températures » : CPU/GPU recalculés
         # depuis /sys, disques SATA depuis le cache du helper.
         self._refresh_hardware()

@@ -160,6 +160,16 @@ QLabel#panelTitle { font-size: 13px; font-weight: 600; }
 QLabel#specLabel { color: @dim@; font-size: 11px; }
 QLabel#specValue { font-size: 13px; }
 QLabel#updateLine { font-size: 12px; }
+QLabel#link { color: @accent@; font-size: 12px; font-weight: 600; }
+
+/* Section « Noyau » cliquable dans « Matériel et système » : surface légère
+   pour montrer la zone d'action, accent au survol. */
+QFrame#kernelSection {
+    background: @field@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+}
+QFrame#kernelSection:hover { border-color: @accent@; }
 
 /* Bandeau actionnable (redémarrage requis) : orange, mais dans le ton du
    thème — il alerte sans crier. */
