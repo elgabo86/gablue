@@ -1,7 +1,7 @@
 ---
 id: TK-2
 title: "glauncher : écran réseau (choisir un Wi-Fi et s'y connecter, ou le filaire)"
-status: open
+status: closed
 labels: []
 parent: null
 blocked_by: []
@@ -29,3 +29,20 @@ Géré via NetworkManager (DBus ou `nmcli`, droits polkit existants), sans deman
 - Ne pas stocker les mots de passe Wi-Fi dans la config ou le cache de glauncher : les confier à NetworkManager.
 - Ne pas lancer de scan Wi-Fi en boucle permanente (coût radio) : scan à la demande / à l'ouverture de l'écran.
 - Ne pas casser l'indicateur réseau existant (`src/status.rs`) ni ajouter de démon.
+
+## Rapport
+
+Écran `Réseau` implémenté dans glauncher (Réglages ▸ Réseau… ou clic sur l'icône réseau du coin bas droit) :
+
+- état filaire et Wi-Fi (interfaces, connecté/déconnecté, adresse IPv4, SSID actif), résumé en tête ;
+- liste des réseaux Wi-Fi (signal, ouvert/sécurisé, déjà connu/nouveau, connecté/connu/disponible), scan à la demande à l'ouverture ou via « Scanner »/R/carré, jamais en boucle ;
+- actions filaire Connecter/Déconnecter, Wi-Fi Connecter (profil connu : `nmcli connection up`, ouvert : `device wifi connect`), Déconnecter ;
+- réseau inconnu sécurisé : prompt de mot de passe masqué, clavier visuel `gpad-clavier` en session console, mot de passe transmis directement à `nmcli` puis oublié (jamais dans config/cache, jamais journalisé) ;
+- état clair : étape sur la ligne, succès/erreur nettoyée dans le panneau, relecture sans rescan radio après action ;
+- module `src/network.rs` avec tests de parsing (device show, wifi list échappée, dédoublonnage, profils, actions, erreurs) et test ignoré `instantane_reseau_reel` vérifié sur le poste ;
+- `src/glauncher/AGENTS.md` mis à jour (écran, commandes, gestion des mots de passe, limites, banc `GLAUNCHER_NETWORK_DEMO=1`).
+
+```
+test result: ok. 179 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 0.85s
+OK
+```

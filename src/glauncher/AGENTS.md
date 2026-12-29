@@ -135,6 +135,10 @@ leurs icônes, pour l'interface.
   inventaire, scan borné, appairage + confiance automatique, connexion,
   déconnexion ; parsing testé des sorties `devices`/`info`/`scan`, batterie
   BlueZ, filtre des manettes
+- `src/network.rs` — reseau filaire et Wi-Fi via `nmcli`/NetworkManager :
+  lecture des interfaces et adresses IPv4, scan Wi-Fi à la demande, profils
+  connus, connexion/déconnexion ; parsing `nmcli -t` testé (échappement SSID,
+  dédoublonnage, signal, sécurité), erreurs nmcli nettoyées
 - `src/launch.rs` — construit la commande, refuse une seconde partie en console,
   lance le jeu, attend sa fin
 - `src/playtime.rs` — temps de jeu cumulé, dans les dossiers de sauvegardes
@@ -183,8 +187,8 @@ Le launcher porte ses propres réglages, **hors partie** (les réglages qu'on
 veut pendant une partie vivent dans `gpad`). Aujourd'hui : les **dossiers de
 jeux**, les **dossiers de sortie** (enregistrements, captures d'écran),
 l'**écran du jeu**, l'accès aux **manettes** et l'**entretien** (scan des disques
-externes, oubli des jeux disparus). Six sections titrées (Dossiers de jeux /
-Sortie / Son / Manettes / Affichage / Entretien), les en-têtes n'étant pas
+externes, oubli des jeux disparus). Sept sections titrées (Dossiers de jeux /
+Sortie / Son / Réseau / Manettes / Affichage / Entretien), les en-têtes n'étant pas
 sélectionnables ; le compteur « position / total » et l'aide contextuelle
 suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) →
 « Réglages… » — aucun bouton manette n'était libre.
@@ -321,6 +325,76 @@ retour (retour aux Réglages si on venait de là, sinon à la bibliothèque).
   commandes (`Failed…` = échec même si `bluetoothctl` sort en 0) ; `cargo test`
   couvre l'ensemble. Crochet de banc : `GLAUNCHER_PADS_DEMO=1` ouvre l'écran
   au démarrage (inventaire BlueZ réel, sans scan).
+
+## Écran Réseau
+
+Écran dédié dans le launcher, pilotable au clavier **et** à la manette, pour
+gérer le filaire et le Wi-Fi sans quitter le launcher. Ouverture : ligne
+**« Réseau… »** des Réglages (`F2` puis Entrée/Croix) ou **clic sur l'icône
+réseau** du coin bas droit (`etat_view`, toujours présente même hors ligne).
+Fermeture : Rond/Échap/retour (retour aux Réglages si on venait de là, sinon à
+la bibliothèque). L'indicateur réseau `src/status.rs` n'est pas modifié : il
+continue de lire `/sys/class/net` toutes les 3 s.
+
+- **Contenu** : ligne 0 **« Scanner les réseaux Wi-Fi »**, puis les
+  **interfaces filaires** (nom, état connecté/déconnecté, adresse IPv4 avec
+  préfixe, action Connecter/Déconnecter) et les **réseaux Wi-Fi** disponibles
+  (SSID, signal en %, ouvert ou sécurisé avec sa chaîne de sécurité, déjà
+  connu ou nouveau, connecté/connu/disponible, action Déconnecter / Connecter
+  / Connecter (mot de passe)). Un résumé en tête donne l'état du filaire et du
+  Wi-Fi actif (nom du SSID connecté, ou « aucune interface Wi-Fi »). Une
+  manette Bluetooth ou une interface virtuelle (`tailscale0`, `docker0`, `lo`)
+  n'apparaît pas : seuls `ethernet` et `wifi` sont gardés.
+- **Commandes** : haut/bas (ou stick) choisit la ligne, **Croix/Entrée** agit,
+  **Rond/Échap** ferme, **R** au clavier (ou Carré/Triangle à la manette)
+  relance un scan Wi-Fi ; le clic sélectionne puis agit sur la ligne déjà
+  sélectionnée.
+  - **Scanner** : `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list
+    --rescan yes`, une **passe unique** à l'ouverture de l'écran ou sur
+    demande. Jamais de scan en boucle (coût radio) ; si NetworkManager refuse
+    un rescan trop rapproché, on retombe sur `--rescan no` et l'avertissement
+    est affiché. Les lectures après une action utilisent `--rescan no`.
+  - **Filaire** : `nmcli device connect <iface>` (Connecter) ou `nmcli device
+    disconnect <iface>` (Déconnecter). « Filaire · eno1 » est sélectionnable
+    quand un câble est branché, même déconnecté.
+  - **Wi-Fi déjà connu** : `nmcli connection up id <SSID>` (NetworkManager
+    réutilise le secret de son profil, aucun mot de passe redemandé).
+  - **Wi-Fi inconnu sécurisé** : un panneau centré demande le mot de passe
+    (`text_input` masqué, focus automatique ; en **session console**,
+    `gpad-clavier` est lancé comme pour les prompts d'identification/date).
+    Entrée/Croix valide, Échap/Rond annule. Puis `nmcli device wifi connect
+    <SSID> password <mot> ifname <iface>` ; la commande tourne dans un fil de
+    fond, l'état de la ligne dit « connexion… », puis le pied du panneau
+    « connecté à <SSID> » ou la raison exacte de l'échec (nettoyée de son
+    préfixe `Error:`).
+  - **Wi-Fi ouvert inconnu** : `nmcli device wifi connect <SSID> ifname
+    <iface>` sans mot de passe.
+  - **Déconnecter** un Wi-Fi connecté : `nmcli device disconnect <iface>`.
+- **Mots de passe Wi-Fi** : jamais écrits dans `config.toml`, le cache ou
+  `assets/` par le launcher. La saisie ne vit que dans `InviteWifi.saisie` le
+  temps du prompt, puis part directement dans l'argument de `nmcli` ;
+  NetworkManager range le secret dans son propre profil (polkit existant pour
+  un utilisateur de session, aucun root demandé). Le champ est masqué
+  (`secure(true)`) et n'est jamais journalisé ni recopié dans un message
+  d'erreur.
+- **Erreurs et états** : les commandes `nmcli` tournent dans un fil
+  (`network::lancer_reseau_async`), l'interface ne bloque jamais ; une seule
+  action à la fois (`occupe`), la ligne porte l'étape, le panneau garde le
+  dernier retour (accent pour un succès, rouge pour une erreur). Une fin
+  d'action relit l'état complet sans rescan radio.
+- **Limites assumées** : repose sur `nmcli`/NetworkManager présent dans
+  l'image Gablue ; pas de gestion des réseaux d'entreprise 802.1X ni des
+  hotspots/captifs ; un profil Wi-Fi dont le nom diffère du SSID n'est pas
+  reconnu comme « connu » ; la liste Wi-Fi est celle que NetworkManager a en
+  cache hors rescan.
+- **Preuve headless** : tests unitaires de `src/network.rs` sur les sorties
+  réelles de nmcli du poste (`device show`, `wifi list`, `connection show`),
+  l'échappement des SSID (`Mon\:Reseau`), le dédoublonnage par signal, le tri
+  connecté d'abord puis signal décroissant, les états et actions
+  (`ActionFilaire`, `ActionWifi`), et le nettoyage des erreurs `Error:` ;
+  `cargo test` couvre l'ensemble, plus `instantane_reseau_reel` ignoré par
+  défaut (`cargo test -- --ignored`, sans rescan radio) vérifié sur le poste.
+  Crochet de banc : `GLAUNCHER_NETWORK_DEMO=1` ouvre l'écran au démarrage.
 
 ## Galerie (captures, enregistrements, replays)
 

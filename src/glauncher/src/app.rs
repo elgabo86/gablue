@@ -42,6 +42,7 @@ use crate::library::{self, ArtworkCache, Game, Kind};
 use crate::marquee;
 use crate::mode::Mode;
 use crate::music;
+use crate::network;
 use crate::pads;
 use crate::pergame;
 use crate::play;
@@ -725,6 +726,20 @@ pub enum Message {
     ManettesAct,
     ManettesChoose(usize),
     ManettesEvenement(pads::Evenement),
+    /// Écran Réseau : filaire et Wi-Fi via NetworkManager (`nmcli`).
+    ReseauOpen,
+    ReseauClose,
+    ReseauNav(i32),
+    ReseauAct,
+    ReseauChoose(usize),
+    /// Rescan Wi-Fi à la demande (une passe, jamais en boucle).
+    ReseauScan,
+    ReseauEvenement(network::Evenement),
+    /// Saisie du mot de passe Wi-Fi (réseau inconnu et sécurisé) : confié
+    /// directement à NetworkManager, jamais écrit par le launcher.
+    WifiMotDePasseInput(String),
+    WifiMotDePasseSubmit,
+    WifiMotDePasseCancel,
     SettingsNav(i32),
     /// Croix : ajouter un dossier (ou entrer dans un dossier existant).
     SettingsAct,
@@ -1541,28 +1556,33 @@ impl Settings {
         self.dossiers.len() + 6
     }
 
+    /// Ligne « Réseau… » (ouvre l'écran filaire / Wi-Fi).
+    fn ligne_reseau(&self) -> usize {
+        self.dossiers.len() + 7
+    }
+
     /// Ligne « Manettes… » (ouvre l'écran de gestion des manettes).
     fn ligne_manettes(&self) -> usize {
-        self.dossiers.len() + 7
+        self.dossiers.len() + 8
     }
 
     /// Ligne de la préférence d'écran (après « ajouter » et les dossiers).
     fn ligne_ecran(&self) -> usize {
-        self.dossiers.len() + 8
+        self.dossiers.len() + 9
     }
 
     /// Ligne « Oublier les jeux disparus », dernière de la page (entretien).
     fn ligne_oublier(&self) -> usize {
-        self.dossiers.len() + 9
+        self.dossiers.len() + 10
     }
 
     /// Ligne « Scanner les disques externes » (entretien).
     fn ligne_disques(&self) -> usize {
-        self.dossiers.len() + 10
+        self.dossiers.len() + 11
     }
 
     fn lignes(&self) -> usize {
-        self.dossiers.len() + 11
+        self.dossiers.len() + 12
     }
 
     /// Clé de `recorder.conf` d'une ligne de sortie, si c'en est une.
@@ -1617,6 +1637,46 @@ enum LigneManettes {
     Bluetooth(String),
 }
 
+/// Écran Réseau : interfaces filaires, Wi-Fi et réseaux disponibles. Les mots
+/// de passe ne vivent que dans `invite.saisie` le temps de la saisie, puis
+/// partent directement à `nmcli` (NetworkManager les range dans son profil).
+struct ReseauEcran {
+    selected: usize,
+    instantane: Option<network::Instantane>,
+    scan_en_cours: bool,
+    occupe: Option<(String, String)>,
+    message: Option<(String, bool)>,
+    invite: Option<InviteWifi>,
+}
+
+struct InviteWifi {
+    ssid: String,
+    saisie: String,
+    device: Option<String>,
+}
+
+impl ReseauEcran {
+    fn nouveau() -> Self {
+        Self {
+            selected: 0,
+            instantane: None,
+            scan_en_cours: false,
+            occupe: None,
+            message: None,
+            invite: None,
+        }
+    }
+}
+
+/// Une ligne de l'écran Réseau : scan Wi-Fi en tête, puis interfaces filaires
+/// (index dans `Instantane::filaires`), puis réseaux Wi-Fi (SSID).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LigneReseau {
+    Scan,
+    Filaire(usize),
+    Wifi(String),
+}
+
 pub struct App {
     config: Config,
     /// Emplacement de `config.toml`, réécrit quand les dossiers changent.
@@ -1625,6 +1685,8 @@ pub struct App {
     settings: Option<Settings>,
     /// Écran Manettes ouvert (par-dessus les Réglages s'il y a été ouvert).
     manettes: Option<Manettes>,
+    /// Écran Réseau ouvert (filaire / Wi-Fi).
+    reseau_ecran: Option<ReseauEcran>,
     /// Poignée de la surveillance des dossiers (liste modifiable à chaud).
     watch: Option<crate::watch::Veille>,
     games: Vec<Game>,
@@ -2015,6 +2077,7 @@ impl App {
             config_path,
             settings: None,
             manettes: None,
+            reseau_ecran: None,
             watch: Some(veille),
             games: Vec::new(),
             selected: 0,
@@ -2204,6 +2267,10 @@ impl App {
         if std::env::var_os("GLAUNCHER_PADS_DEMO").is_some() {
             tasks.push(Task::done(Message::ManettesOpen));
         }
+        // crochet de banc : écran Réseau (nmcli réel, un seul scan à l'ouverture)
+        if std::env::var_os("GLAUNCHER_NETWORK_DEMO").is_some() {
+            tasks.push(Task::done(Message::ReseauOpen));
+        }
         // crochet de banc : menu des partages réseau (mDNS + SSH réels)
         if std::env::var_os("GLAUNCHER_SHARE_DEMO").is_some() {
             tasks.push(Task::done(Message::SharesMenu));
@@ -2292,6 +2359,7 @@ impl App {
             && self.fade < 0.999
             && self.view_menu.is_none()
             && self.manettes.is_none()
+            && self.reseau_ecran.is_none()
             && self.sort_menu.is_none()
             && self.year_menu.is_none()
             && self.art_menu.is_none()
@@ -2402,6 +2470,7 @@ impl App {
             || !matches!(self.config.view, ViewMode::Grid)
             || self.view_menu.is_some()
             || self.manettes.is_some()
+            || self.reseau_ecran.is_some()
             || self.shares_menu.is_some()
             || self.sort_menu.is_some()
             || self.year_menu.is_some()
@@ -2926,6 +2995,11 @@ impl App {
         };
         bit(self.settings.is_some());
         bit(self.manettes.is_some());
+        bit(self.reseau_ecran.is_some());
+        bit(self
+            .reseau_ecran
+            .as_ref()
+            .is_some_and(|ecran| ecran.invite.is_some()));
         bit(self.view_menu.is_some());
         bit(self.shares_menu.is_some());
         bit(self.sort_menu.is_some());
@@ -5182,6 +5256,69 @@ impl App {
             }
             Message::ManettesAct => self.manettes_activer(),
             Message::ManettesEvenement(ev) => self.manettes_evenement(ev),
+            Message::ReseauOpen => {
+                if self.running.is_some() {
+                    return Task::none();
+                }
+                let mut ecran = ReseauEcran::nouveau();
+                ecran.scan_en_cours = true;
+                ecran.message = Some(("lecture du réseau et scan Wi-Fi…".into(), false));
+                self.reseau_ecran = Some(ecran);
+                network::instantane_async(true, |ev| {
+                    post(Message::ReseauEvenement(ev));
+                });
+                Task::none()
+            }
+            Message::ReseauClose => {
+                self.reseau_ecran = None;
+                Task::none()
+            }
+            Message::ReseauNav(delta) => {
+                let total = self.reseau_lignes().len();
+                if let Some(ecran) = self.reseau_ecran.as_mut()
+                    && total > 0
+                {
+                    ecran.selected = (ecran.selected as i32 + delta)
+                        .clamp(0, total.saturating_sub(1) as i32)
+                        as usize;
+                }
+                Task::none()
+            }
+            Message::ReseauChoose(index) => {
+                let deja = self
+                    .reseau_ecran
+                    .as_ref()
+                    .is_some_and(|ecran| ecran.selected == index);
+                if deja {
+                    return Task::done(Message::ReseauAct);
+                }
+                let total = self.reseau_lignes().len();
+                if let Some(ecran) = self.reseau_ecran.as_mut()
+                    && index < total
+                {
+                    ecran.selected = index;
+                }
+                Task::none()
+            }
+            Message::ReseauAct => self.reseau_activer(),
+            Message::ReseauScan => self.reseau_scanner(),
+            Message::ReseauEvenement(ev) => self.reseau_evenement(ev),
+            Message::WifiMotDePasseInput(text) => {
+                if let Some(ecran) = self.reseau_ecran.as_mut()
+                    && let Some(invite) = ecran.invite.as_mut()
+                {
+                    invite.saisie = text;
+                }
+                Task::none()
+            }
+            Message::WifiMotDePasseSubmit => self.wifi_mot_de_passe_soumettre(),
+            Message::WifiMotDePasseCancel => {
+                if let Some(ecran) = self.reseau_ecran.as_mut() {
+                    ecran.invite = None;
+                    ecran.message = Some(("connexion Wi-Fi annulée".into(), false));
+                }
+                Task::none()
+            }
             Message::SettingsNav(delta) => {
                 if let Some(settings) = self.settings.as_mut()
                     && settings.browser.is_none()
@@ -5257,6 +5394,10 @@ impl App {
                         "{} retiré de la liste",
                         retire
                     )));
+                }
+                // ligne réseau : ouvre l'écran filaire / Wi-Fi
+                if settings.selected == settings.ligne_reseau() {
+                    return Task::done(Message::ReseauOpen);
                 }
                 // ligne manettes : ouvre l'écran de gestion des manettes
                 if settings.selected == settings.ligne_manettes() {
@@ -6761,6 +6902,294 @@ impl App {
         Task::none()
     }
 
+    /// Lignes de l'écran Réseau : scan Wi-Fi, interfaces filaires, puis
+    /// réseaux Wi-Fi disponibles.
+    fn reseau_lignes(&self) -> Vec<LigneReseau> {
+        let mut lignes = vec![LigneReseau::Scan];
+        if let Some(instantane) = self
+            .reseau_ecran
+            .as_ref()
+            .and_then(|ecran| ecran.instantane.as_ref())
+        {
+            for index in 0..instantane.filaires.len() {
+                lignes.push(LigneReseau::Filaire(index));
+            }
+            for wifi in &instantane.reseaux {
+                lignes.push(LigneReseau::Wifi(wifi.ssid.clone()));
+            }
+        }
+        lignes
+    }
+
+    fn reseau_borner(&mut self) {
+        let total = self.reseau_lignes().len();
+        if let Some(ecran) = self.reseau_ecran.as_mut() {
+            ecran.selected = if total == 0 {
+                0
+            } else {
+                ecran.selected.min(total - 1)
+            };
+        }
+    }
+
+    /// Relance un scan Wi-Fi à la demande (une passe `--rescan yes`).
+    fn reseau_scanner(&mut self) -> Task<Message> {
+        let Some(ecran) = self.reseau_ecran.as_ref() else {
+            return Task::none();
+        };
+        if ecran.scan_en_cours {
+            if let Some(ecran) = self.reseau_ecran.as_mut() {
+                ecran.message = Some(("scan Wi-Fi déjà en cours…".into(), false));
+            }
+            return Task::none();
+        }
+        if let Some(ecran) = self.reseau_ecran.as_mut() {
+            ecran.scan_en_cours = true;
+            ecran.message = Some(("scan Wi-Fi en cours…".into(), false));
+        }
+        network::instantane_async(true, |ev| post(Message::ReseauEvenement(ev)));
+        Task::none()
+    }
+
+    /// Action de la ligne sélectionnée (Croix / Entrée / clic).
+    fn reseau_activer(&mut self) -> Task<Message> {
+        let Some(ecran) = self.reseau_ecran.as_ref() else {
+            return Task::none();
+        };
+        let Some(ligne) = self.reseau_lignes().get(ecran.selected).cloned() else {
+            return Task::none();
+        };
+        match ligne {
+            LigneReseau::Scan => self.reseau_scanner(),
+            LigneReseau::Filaire(index) => {
+                let Some(interface) = self
+                    .reseau_ecran
+                    .as_ref()
+                    .and_then(|ecran| ecran.instantane.as_ref())
+                    .and_then(|instantane| instantane.filaires.get(index))
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let action = network::action_filaire(&interface);
+                let libelle = network::libelle_action_filaire(action);
+                let demande = match action {
+                    network::ActionFilaire::Connecter => {
+                        network::ActionReseau::ConnecterFilaire(interface.device.clone())
+                    }
+                    network::ActionFilaire::Deconnecter => {
+                        network::ActionReseau::DeconnecterFilaire(interface.device.clone())
+                    }
+                };
+                self.reseau_lancer(demande, interface.device, libelle)
+            }
+            LigneReseau::Wifi(ssid) => {
+                let instantane = self
+                    .reseau_ecran
+                    .as_ref()
+                    .and_then(|ecran| ecran.instantane.as_ref());
+                let Some(wifi) = instantane
+                    .and_then(|instantane| {
+                        instantane
+                            .reseaux
+                            .iter()
+                            .find(|reseau| reseau.ssid == ssid)
+                    })
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let device = instantane.and_then(|instantane| {
+                    instantane.wifi.as_ref().map(|wifi| wifi.device.clone())
+                });
+                match network::action_wifi(&wifi) {
+                    network::ActionWifi::Deconnecter => {
+                        let Some(device) = device else {
+                            if let Some(ecran) = self.reseau_ecran.as_mut() {
+                                ecran.message = Some((
+                                    "aucune interface Wi-Fi pour se déconnecter".into(),
+                                    true,
+                                ));
+                            }
+                            return Task::none();
+                        };
+                        self.reseau_lancer(
+                            network::ActionReseau::DeconnecterWifi {
+                                device,
+                                ssid: wifi.ssid.clone(),
+                            },
+                            wifi.ssid,
+                            "Déconnecter",
+                        )
+                    }
+                    network::ActionWifi::Connecter => self.reseau_lancer(
+                        network::ActionReseau::ConnecterWifi {
+                            device,
+                            ssid: wifi.ssid.clone(),
+                            mot_de_passe: None,
+                            connu: wifi.connu,
+                        },
+                        wifi.ssid,
+                        "Connecter",
+                    ),
+                    network::ActionWifi::ConnecterAvecMotDePasse => {
+                        if let Some((_, etape)) = ecran.occupe.as_ref() {
+                            let message = format!("une action est déjà en cours : {etape}");
+                            if let Some(ecran) = self.reseau_ecran.as_mut() {
+                                ecran.message = Some((message, false));
+                            }
+                            return Task::none();
+                        }
+                        if let Some(ecran) = self.reseau_ecran.as_mut() {
+                            ecran.message = Some((
+                                format!("mot de passe Wi-Fi pour « {} »", wifi.ssid),
+                                false,
+                            ));
+                            ecran.invite = Some(InviteWifi {
+                                ssid: wifi.ssid,
+                                saisie: String::new(),
+                                device,
+                            });
+                        }
+                        // session console : clavier visuel de l'overlay
+                        self.clavier_console();
+                        Task::batch([
+                            operation::focus(self.input_id.clone()),
+                            operation::select_all(self.input_id.clone()),
+                        ])
+                    }
+                }
+            }
+        }
+    }
+
+    fn reseau_lancer(
+        &mut self,
+        action: network::ActionReseau,
+        cible: String,
+        libelle: &'static str,
+    ) -> Task<Message> {
+        let Some(ecran) = self.reseau_ecran.as_ref() else {
+            return Task::none();
+        };
+        if let Some((en_cours, etape)) = ecran.occupe.as_ref() {
+            let message = format!("une action est déjà en cours : {etape} ({en_cours})");
+            if let Some(ecran) = self.reseau_ecran.as_mut() {
+                ecran.message = Some((message, false));
+            }
+            return Task::none();
+        }
+        if let Some(ecran) = self.reseau_ecran.as_mut() {
+            ecran.occupe = Some((cible.clone(), libelle.to_string()));
+            ecran.message = Some((format!("{cible} : {libelle}"), false));
+        }
+        network::lancer_reseau_async(action, |ev| post(Message::ReseauEvenement(ev)));
+        Task::none()
+    }
+
+    /// Valide le mot de passe saisi pour un réseau Wi-Fi inconnu : il part
+    /// directement dans la commande `nmcli`, puis l'état `invite` est vidé
+    /// (aucune copie conservée par le launcher).
+    fn wifi_mot_de_passe_soumettre(&mut self) -> Task<Message> {
+        let vide = self
+            .reseau_ecran
+            .as_ref()
+            .and_then(|ecran| ecran.invite.as_ref())
+            .is_some_and(|invite| invite.saisie.is_empty());
+        if vide {
+            if let Some(ecran) = self.reseau_ecran.as_mut() {
+                ecran.message = Some((
+                    "mot de passe vide — saisissez-le ou annulez (Échap/Rond)".into(),
+                    true,
+                ));
+            }
+            return Task::none();
+        }
+        let Some(invite) = self
+            .reseau_ecran
+            .as_mut()
+            .and_then(|ecran| ecran.invite.take())
+        else {
+            return Task::none();
+        };
+        let cible = invite.ssid.clone();
+        self.reseau_lancer(
+            network::ActionReseau::ConnecterWifi {
+                device: invite.device,
+                ssid: invite.ssid,
+                mot_de_passe: Some(invite.saisie),
+                connu: false,
+            },
+            cible,
+            "Connecter",
+        )
+    }
+
+    /// Événements du fil réseau : instantané (après scan ou action), étapes et
+    /// fin d'action. Une action terminée relit l'état sans refaire de scan
+    /// radio (`--rescan no`).
+    fn reseau_evenement(&mut self, ev: network::Evenement) -> Task<Message> {
+        let Some(ecran) = self.reseau_ecran.as_mut() else {
+            return Task::none();
+        };
+        let mut relire = false;
+        match ev {
+            network::Evenement::Instantane(resultat) => {
+                ecran.scan_en_cours = false;
+                match resultat {
+                    Ok(instantane) => {
+                        if let Some(avertissement) = instantane.avertissement.clone() {
+                            if ecran.occupe.is_none() {
+                                ecran.message = Some((
+                                    format!("scan Wi-Fi : {avertissement}"),
+                                    false,
+                                ));
+                            }
+                        } else if ecran.occupe.is_none()
+                            && ecran
+                                .message
+                                .as_ref()
+                                .is_some_and(|(texte, _)| texte.starts_with("lecture du réseau"))
+                        {
+                            ecran.message = None;
+                        }
+                        ecran.instantane = Some(instantane);
+                    }
+                    Err(err) => {
+                        ecran.message = Some((format!("réseau : {err}"), true));
+                    }
+                }
+            }
+            network::Evenement::Etape { cible, libelle } => {
+                if let Some((connu, etape)) = ecran.occupe.as_mut()
+                    && connu == &cible
+                {
+                    *etape = libelle.clone();
+                }
+                ecran.message = Some((format!("{cible} : {libelle}"), false));
+            }
+            network::Evenement::ActionTerminee { cible, resultat } => {
+                if ecran
+                    .occupe
+                    .as_ref()
+                    .is_some_and(|(connu, _)| connu == &cible)
+                {
+                    ecran.occupe = None;
+                }
+                match resultat {
+                    Ok(ok) => ecran.message = Some((format!("{cible} : {ok}"), false)),
+                    Err(err) => ecran.message = Some((format!("{cible} : {err}"), true)),
+                }
+                relire = true;
+            }
+        }
+        self.reseau_borner();
+        if relire {
+            network::instantane_async(false, |ev| post(Message::ReseauEvenement(ev)));
+        }
+        Task::none()
+    }
+
     fn ouvrir_navigateur(&mut self, chemin: PathBuf, choix: Choix) {
         let entrees = folders::lister(&chemin);
         if let Some(settings) = self.settings.as_mut() {
@@ -7557,6 +7986,21 @@ impl App {
                 _ => Task::none(),
             };
         }
+        // prompt « mot de passe Wi-Fi » : le champ prend les touches, on
+        // n'intercepte que l'annulation (Entrée passe par `on_submit`)
+        if self
+            .reseau_ecran
+            .as_ref()
+            .is_some_and(|ecran| ecran.invite.is_some())
+        {
+            return match event {
+                keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(Named::Escape),
+                    ..
+                } => Task::done(Message::WifiMotDePasseCancel),
+                _ => Task::none(),
+            };
+        }
         // prompt « nom de recherche » (identification) : le champ de saisie
         // prend les touches, on n'intercepte que l'annulation (Entrée passe par
         // `on_submit`)
@@ -7709,6 +8153,23 @@ impl App {
                     self.search.push_str(ch);
                     self.apply_filter();
                     Task::none()
+                }
+                _ => Task::none(),
+            };
+        }
+
+        // écran RÉSEAU : il capte tout tant qu'il est ouvert (y compris
+        // par-dessus les Réglages, d'où sa priorité)
+        if self.reseau_ecran.is_some() {
+            return match &key {
+                keyboard::Key::Named(Named::Escape) => Task::done(Message::ReseauClose),
+                keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                    Task::done(Message::ReseauAct)
+                }
+                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::ReseauNav(1)),
+                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::ReseauNav(-1)),
+                keyboard::Key::Character(ch) if ch.as_ref() == "r" => {
+                    Task::done(Message::ReseauScan)
                 }
                 _ => Task::none(),
             };
@@ -8102,6 +8563,29 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                // prompt mot de passe Wi-Fi : Croix valide, Rond annule
+                if self
+                    .reseau_ecran
+                    .as_ref()
+                    .is_some_and(|ecran| ecran.invite.is_some())
+                {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::WifiMotDePasseSubmit),
+                        PadButton::Back => Task::done(Message::WifiMotDePasseCancel),
+                        _ => Task::none(),
+                    };
+                }
+                // écran RÉSEAU : Croix agit sur la ligne, Rond ferme
+                if self.reseau_ecran.is_some() {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::ReseauAct),
+                        PadButton::Back => Task::done(Message::ReseauClose),
+                        PadButton::Up => Task::done(Message::ReseauNav(-1)),
+                        PadButton::Down => Task::done(Message::ReseauNav(1)),
+                        PadButton::Menu | PadButton::North => Task::done(Message::ReseauScan),
+                        _ => Task::none(),
+                    };
+                }
                 // écran MANETTES : Croix agit sur la ligne, Rond ferme
                 if self.manettes.is_some() {
                     return match button {
@@ -8406,6 +8890,16 @@ impl App {
         if self.manettes.is_some() {
             menus = stack![menus, self.manettes_view()].into();
         }
+        if self.reseau_ecran.is_some() {
+            menus = stack![menus, self.reseau_view()].into();
+        }
+        if self
+            .reseau_ecran
+            .as_ref()
+            .is_some_and(|ecran| ecran.invite.is_some())
+        {
+            menus = stack![menus, self.wifi_mot_de_passe_view()].into();
+        }
         if self.view_menu.is_some() {
             menus = stack![menus, self.view_menu_view()].into();
         }
@@ -8706,12 +9200,16 @@ impl App {
     /// « hors ligne ».
     fn etat_view(&self) -> Element<'_, Message> {
         let mut ligne = Row::new().spacing(10).align_y(Alignment::Center);
-        // réseau : en accent quand le lien est actif, sourdine sinon
+        // réseau : en accent quand le lien est actif, sourdine sinon ; cliquer
+        // l'icône ouvre l'écran réseau (l'autre accès est dans les Réglages)
         let couleur = match self.reseau {
             Reseau::Wifi | Reseau::Filaire => ACCENT,
             Reseau::HorsLigne => MUTED,
         };
-        ligne = ligne.push(status::vue_reseau(self.reseau, couleur));
+        ligne = ligne.push(
+            mouse_area(status::vue_reseau(self.reseau, couleur))
+                .on_press(Message::ReseauOpen),
+        );
         let mut montrees = 0;
         for pad in self.pads.iter() {
             if montrees == 4 {
@@ -9861,6 +10359,355 @@ impl App {
         (((self.viewport.1 - 300.0) / 52.0).floor() as usize).max(4)
     }
 
+    /// Écran Réseau : état filaire/Wi-Fi, réseaux Wi-Fi avec signal et état,
+    /// connexion/déconnexion par NetworkManager (`nmcli`).
+    fn reseau_view(&self) -> Element<'_, Message> {
+        let Some(ecran) = self.reseau_ecran.as_ref() else {
+            return Row::new().into();
+        };
+        let lignes = self.reseau_lignes();
+        let total = lignes.len().max(1);
+        let selected = ecran.selected.min(total.saturating_sub(1));
+        let visibles = self.lignes_visibles().saturating_sub(1).max(4);
+        let (top, fin) = fenetre(selected, total, visibles);
+        let mut rows = Column::new().spacing(2);
+        let mut section = "";
+        for index in top..fin {
+            let choix = index == selected;
+            let courante = match lignes.get(index) {
+                Some(LigneReseau::Scan) => "Scan Wi-Fi",
+                Some(LigneReseau::Filaire(_)) => "Filaire",
+                Some(LigneReseau::Wifi(_)) | None => "Réseaux Wi-Fi",
+            };
+            if courante != section {
+                section = courante;
+                rows = rows.push(
+                    container(text(section).size(12).color(ACCENT)).width(Fill).padding(Padding {
+                        top: if index == top { 0.0 } else { 14.0 },
+                        right: 14.0,
+                        bottom: 4.0,
+                        left: 14.0,
+                    }),
+                );
+            }
+            let (nom, detail, etat, etat_couleur, action) = match lignes.get(index) {
+                Some(LigneReseau::Scan) => {
+                    let (etat, detail) = if ecran.scan_en_cours {
+                        (
+                            "scan en cours…".to_string(),
+                            "une passe de scan Wi-Fi (sans boucle radio)".to_string(),
+                        )
+                    } else {
+                        (
+                            "▸ rescanner".to_string(),
+                            "scan Wi-Fi à la demande (coût radio)".to_string(),
+                        )
+                    };
+                    (
+                        "Scanner les réseaux Wi-Fi".to_string(),
+                        detail,
+                        etat,
+                        if ecran.scan_en_cours { ACCENT } else { MUTED },
+                        "Scanner",
+                    )
+                }
+                Some(LigneReseau::Filaire(i)) => {
+                    let Some(instantane) = ecran.instantane.as_ref() else {
+                        continue;
+                    };
+                    let Some(interface) = instantane.filaires.get(*i) else {
+                        continue;
+                    };
+                    let detail = if interface.connecte {
+                        let mut detail = format!("connecté · {}", interface.adresse());
+                        if !interface.connexion.is_empty()
+                            && interface.connexion != interface.device
+                        {
+                            detail.push_str(&format!(" · {}", interface.connexion));
+                        }
+                        detail
+                    } else {
+                        format!("déconnecté ({})", interface.etat)
+                    };
+                    let (etat, couleur) = if let Some((en_cours, etape)) =
+                        ecran.occupe.as_ref().filter(|(m, _)| m == &interface.device)
+                    {
+                        let _ = en_cours;
+                        (etape.clone(), ACCENT)
+                    } else if interface.connecte {
+                        ("connecté".to_string(), ACCENT)
+                    } else {
+                        ("déconnecté".to_string(), MUTED)
+                    };
+                    let action = if ecran
+                        .occupe
+                        .as_ref()
+                        .is_some_and(|(m, _)| m == &interface.device)
+                    {
+                        "En cours…"
+                    } else {
+                        network::libelle_action_filaire(network::action_filaire(interface))
+                    };
+                    (
+                        format!("Filaire · {}", interface.device),
+                        detail,
+                        etat,
+                        couleur,
+                        action,
+                    )
+                }
+                Some(LigneReseau::Wifi(ssid)) => {
+                    let Some(instantane) = ecran.instantane.as_ref() else {
+                        continue;
+                    };
+                    let Some(wifi) = instantane
+                        .reseaux
+                        .iter()
+                        .find(|reseau| &reseau.ssid == ssid)
+                    else {
+                        continue;
+                    };
+                    let securite = if wifi.securise {
+                        if wifi.securite.is_empty() {
+                            "sécurisé".to_string()
+                        } else {
+                            format!("sécurisé ({})", wifi.securite)
+                        }
+                    } else {
+                        "ouvert".to_string()
+                    };
+                    let detail = format!(
+                        "signal {} % · {} · {}",
+                        wifi.signal,
+                        securite,
+                        if wifi.connu { "déjà connu" } else { "nouveau" }
+                    );
+                    let (etat, couleur) = if let Some((en_cours, etape)) =
+                        ecran.occupe.as_ref().filter(|(m, _)| m == &wifi.ssid)
+                    {
+                        let _ = en_cours;
+                        (etape.clone(), ACCENT)
+                    } else if wifi.connecte {
+                        ("connecté".to_string(), ACCENT)
+                    } else if wifi.connu {
+                        ("connu".to_string(), MUTED)
+                    } else {
+                        ("disponible".to_string(), MUTED)
+                    };
+                    let action = if ecran
+                        .occupe
+                        .as_ref()
+                        .is_some_and(|(m, _)| m == &wifi.ssid)
+                    {
+                        "En cours…"
+                    } else {
+                        network::libelle_action_wifi(network::action_wifi(wifi))
+                    };
+                    (wifi.ssid.clone(), detail, etat, couleur, action)
+                }
+                None => continue,
+            };
+            let ligne = container(
+                column![
+                    row![
+                        text(nom)
+                            .size(17)
+                            .width(Fill)
+                            .color(if choix { Color::BLACK } else { TEXT }),
+                        text(etat)
+                            .size(13)
+                            .color(if choix { Color::BLACK } else { etat_couleur }),
+                        text(format!("  · {action}"))
+                            .size(13)
+                            .color(if choix { Color::BLACK } else { MUTED }),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(detail)
+                        .size(12)
+                        .color(if choix { Color::BLACK } else { MUTED }),
+                ]
+                .spacing(2),
+            )
+            .width(Fill)
+            .padding([9.0, 14.0])
+            .style(move |_| action_style(choix));
+            rows = rows.push(mouse_area(ligne).on_press(Message::ReseauChoose(index)));
+        }
+
+        // état résumé : filaire(s), Wi-Fi actif (ou absence d'interface)
+        let mut resume = Vec::new();
+        if let Some(instantane) = ecran.instantane.as_ref() {
+            for filaire in &instantane.filaires {
+                resume.push(format!(
+                    "Filaire {} : {}",
+                    filaire.device,
+                    if filaire.connecte {
+                        format!("connecté ({})", filaire.adresse())
+                    } else {
+                        "déconnecté".to_string()
+                    }
+                ));
+            }
+            if let Some(wifi) = instantane.wifi.as_ref() {
+                match instantane.wifi_actif.as_deref() {
+                    Some(ssid) => resume.push(format!("Wi-Fi {} : connecté à {ssid}", wifi.device)),
+                    None => resume.push(format!("Wi-Fi {} : déconnecté", wifi.device)),
+                }
+            } else {
+                resume.push("aucune interface Wi-Fi détectée".to_string());
+            }
+        } else {
+            resume.push("lecture de l'état du réseau…".to_string());
+        }
+        // réseau absent / liste vide : le dire plutôt que laisser un vide
+        let wifi_vide = ecran.instantane.as_ref().is_some_and(|instantane| {
+            instantane.wifi.is_some() && instantane.reseaux.is_empty()
+        });
+        if wifi_vide {
+            rows = rows.push(
+                container(text("Aucun réseau Wi-Fi trouvé — lancez le scan ou vérifiez l'antenne.").size(13).color(MUTED))
+                    .width(Fill)
+                    .padding([10.0, 14.0]),
+            );
+        }
+        if let Some((message, erreur)) = &ecran.message {
+            rows = rows.push(
+                container(
+                    text(message.clone())
+                        .size(13)
+                        .color(if *erreur { DANGER } else { ACCENT }),
+                )
+                .width(Fill)
+                .padding(Padding {
+                    top: 8.0,
+                    right: 14.0,
+                    bottom: 2.0,
+                    left: 14.0,
+                }),
+            );
+        }
+
+        let action_courante: &'static str = match lignes.get(selected) {
+            Some(LigneReseau::Scan) => "Scanner",
+            Some(LigneReseau::Filaire(i)) => ecran
+                .instantane
+                .as_ref()
+                .and_then(|instantane| instantane.filaires.get(*i))
+                .map(|interface| {
+                    network::libelle_action_filaire(network::action_filaire(interface))
+                })
+                .unwrap_or("Aucune action"),
+            Some(LigneReseau::Wifi(ssid)) => ecran
+                .instantane
+                .as_ref()
+                .and_then(|instantane| {
+                    instantane
+                        .reseaux
+                        .iter()
+                        .find(|reseau| &reseau.ssid == ssid)
+                })
+                .map(|wifi| network::libelle_action_wifi(network::action_wifi(wifi)))
+                .unwrap_or("Aucune action"),
+            None => "Aucune action",
+        };
+        let glyphes: Vec<(&image::Handle, &'static str)> = vec![
+            (&self.glyphs.confirm, action_courante),
+            (&self.glyphs.back, "Fermer"),
+        ];
+        let aide = format!(
+            "Croix = {action_courante} · Rond = fermer · Haut/bas = choisir · R = scanner les réseaux Wi-Fi"
+        );
+        let panel = container(
+            column![
+                row![
+                    text("Réseau").size(28).color(TEXT).width(Fill),
+                    text(format!("{} / {}", selected + 1, total))
+                        .size(13)
+                        .color(MUTED),
+                ]
+                .align_y(Alignment::Center),
+                text(resume.join(" · ")).size(13).color(MUTED),
+                rows,
+                self.aide_menu(&glyphes, &aide, false),
+            ]
+            .spacing(10),
+        )
+        .padding(24)
+        .width(Length::Fixed(860.0))
+        .style(|_| picker_panel_style());
+
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .padding(24)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.9,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// Prompt de mot de passe Wi-Fi (réseau inconnu et sécurisé).
+    fn wifi_mot_de_passe_view(&self) -> Element<'_, Message> {
+        let Some(invite) = self
+            .reseau_ecran
+            .as_ref()
+            .and_then(|ecran| ecran.invite.as_ref())
+        else {
+            return Row::new().into();
+        };
+        let panel = container(
+            column![
+                text(format!("Mot de passe Wi-Fi — {}", invite.ssid))
+                    .size(18)
+                    .color(TEXT),
+                text(
+                    "Réseau inconnu et sécurisé. Le mot de passe est transmis directement à NetworkManager (nmcli), qui le range dans son propre profil : le launcher ne l'écrit jamais dans sa config ni son cache."
+                )
+                .size(13)
+                .color(MUTED),
+                text_input("Mot de passe Wi-Fi", &invite.saisie)
+                    .id(self.input_id.clone())
+                    .secure(true)
+                    .on_input(Message::WifiMotDePasseInput)
+                    .on_submit(Message::WifiMotDePasseSubmit)
+                    .padding(10)
+                    .size(18)
+                    .style(input_style),
+                row![
+                    key_hint(&["Entrée"], "connecter"),
+                    key_hint(&["Échap"], "annuler"),
+                ]
+                .spacing(18)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12),
+        )
+        .padding(18)
+        .width(Length::Fixed(620.0))
+        .style(|_| picker_panel_style());
+
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .padding(24)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.72,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     /// Écran Manettes : scan Bluetooth, manettes connectées (USB/Bluetooth) et
     /// appareils Bluetooth connus, avec batterie et action en un geste.
     fn manettes_view(&self) -> Element<'_, Message> {
@@ -10136,6 +10983,8 @@ impl App {
                 "Sortie"
             } else if index <= settings.ligne_volume() {
                 "Son"
+            } else if index <= settings.ligne_reseau() {
+                "Réseau"
             } else if index <= settings.ligne_manettes() {
                 "Manettes"
             } else if index <= settings.ligne_ecran() {
@@ -10322,6 +11171,30 @@ impl App {
                 continue;
             }
 
+            // section Réseau : ouvre l'écran filaire / Wi-Fi
+            if index == settings.ligne_reseau() {
+                let ligne = container(
+                    row![
+                        text("Réseau…")
+                            .size(17)
+                            .width(Fill)
+                            .color(if selected { Color::BLACK } else { TEXT }),
+                        text(" ▸")
+                            .size(14)
+                            .color(if selected { Color::BLACK } else { MUTED }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .padding([11.0, 14.0])
+                .style(move |_| action_style(selected));
+                rows = rows.push(
+                    mouse_area(ligne)
+                        .on_press(if selected { Message::ReseauOpen } else { Message::Nothing }),
+                );
+                continue;
+            }
+
             // section Manettes : ouvre l'écran dédié (liste, scan, appairage)
             if index == settings.ligne_manettes() {
                 let ligne = container(
@@ -10501,6 +11374,8 @@ impl App {
             "Gauche/droite = volume de la musique, par pas de 5 % — 0 % la rend silencieuse sans la couper.".to_string()
         } else if settings.selected == settings.ligne_ecran() {
             "Gauche/droite = écran du jeu. « Comme Plasma » suit la disposition du bureau ; « Cloner » réplique l'écran principal sur les autres ; « Principal seul » éteint les autres — à la prochaine session de jeu.".to_string()
+        } else if settings.selected == settings.ligne_reseau() {
+            "Ouvre l'écran réseau : état du filaire et du Wi-Fi, réseaux Wi-Fi disponibles, connexion et déconnexion. Géré par NetworkManager (nmcli), sans root — les mots de passe sont confiés à NetworkManager.".to_string()
         } else if settings.selected == settings.ligne_manettes() {
             "Ouvre l'écran des manettes : connectées (USB et Bluetooth), scan Bluetooth à proximité, synchronisation (appairage + confiance automatique), connexion et déconnexion.".to_string()
         } else if settings.selected == settings.ligne_disques() {
@@ -10551,6 +11426,8 @@ impl App {
             ]
         } else if settings.selected == settings.ligne_oublier() {
             vec![(&self.glyphs.confirm, "Oublier"), (&self.glyphs.back, "Fermer")]
+        } else if settings.selected == settings.ligne_reseau() {
+            vec![(&self.glyphs.confirm, "Ouvrir"), (&self.glyphs.back, "Fermer")]
         } else if settings.selected == settings.ligne_manettes() {
             vec![(&self.glyphs.confirm, "Ouvrir"), (&self.glyphs.back, "Fermer")]
         } else if settings.selected == settings.ligne_volume()

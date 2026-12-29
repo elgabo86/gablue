@@ -19,6 +19,7 @@ mod library;
 mod marquee;
 mod mode;
 mod music;
+mod network;
 mod pads;
 mod pergame;
 mod play;
