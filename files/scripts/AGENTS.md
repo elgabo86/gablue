@@ -250,10 +250,12 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 `src/gablue-pad/AGENTS.md`. Le patch `src/bluez/bluez.patch` (copié dans
 l'étape par `COPY src/bluez /src/bluez`, adapté des commits upstream BlueZ
 `5bc17a3` + `99b6f0c` à 5.88) modifie `plugins/sixaxis.c`,
-`profiles/input/sixaxis.h`, `profiles/input/server.c`, `src/adapter.c` et
-`src/device.c` : gate `/etc/gablue/pad-usb.conf` avant tout `open()` hidraw,
-décision par l'adresse d'hôte stockée dans la manette, préparation synchrone
-(PnP, `CablePairing`, `Trusted`, clé zéro, `server_set_cable_pairing`),
+`profiles/input/sixaxis.h`, `profiles/input/server.c`, `src/adapter.c`,
+`src/adapter.h` et `src/device.c` : gate `/etc/gablue/pad-usb.conf` avant tout
+`open()` hidraw, décision par l'adresse d'hôte stockée dans la manette,
+préparation synchrone (PnP, `CablePairing`, `Trusted`, vraie clé de liaison
+générée + écrite manette + chargée dans le noyau avec toutes les clés stockées
+via `btd_adapter_load_link_key`, `server_set_cable_pairing`),
 auto-accept sans agent (`process_auth_queue` / `device_confirm_passkey`),
 `Connectable=true` garanti au démarrage de l'adaptateur (même avec
 `KERNEL_CONN_CONTROL` : sans ça BlueZ 5.88 laissait le page scan éteint après

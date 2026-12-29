@@ -1,14 +1,16 @@
 --- a/plugins/sixaxis.c
 +++ b/plugins/sixaxis.c
-@@ -20,6 +20,7 @@
+@@ -20,7 +20,9 @@
  #include <fcntl.h>
  #include <unistd.h>
  #include <stdlib.h>
 +#include <string.h>
  #include <sys/ioctl.h>
++#include <sys/random.h>
  #include <linux/hidraw.h>
  #include <linux/input.h>
-@@ -42,26 +43,45 @@
+ #include <glib.h>
+@@ -42,26 +44,45 @@
  #define DS4_FEATURE_REPORT_PAIRING_INFO		0x12
  #define DS4_FEATURE_REPORT_PAIRING_INFO_SIZE	16
  
@@ -70,7 +72,7 @@
  
  #define SIXAXIS_HID_SDP_RECORD "3601920900000A000100000900013503191124090004"\
  	"350D35061901000900113503190011090006350909656E09006A090100090009350"\
-@@ -77,20 +97,6 @@
+@@ -77,20 +98,6 @@
  	"07350835060904090901000902082800090209280109020A280109020B090100090"\
  	"20C093E8009020D280009020E2800"
  
@@ -91,7 +93,7 @@
  static int sixaxis_get_device_bdaddr(int fd, bdaddr_t *bdaddr)
  {
  	uint8_t buf[18];
-@@ -134,12 +140,36 @@
+@@ -134,12 +141,36 @@
  	return 0;
  }
  
@@ -128,7 +130,7 @@
  	return -1;
  }
  
-@@ -186,12 +216,36 @@
+@@ -186,20 +217,46 @@
  	return 0;
  }
  
@@ -165,8 +167,37 @@
  	return -1;
  }
  
-@@ -226,9 +280,37 @@
- 	memset(buf + 7, 0, 16);
+-static int sixaxis_set_central_bdaddr(int fd, const bdaddr_t *bdaddr)
++static int sixaxis_set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
++						const uint8_t *key)
+ {
+ 	uint8_t buf[8];
+ 	int ret;
+ 
++	(void)key;
+ 	buf[0] = 0xf5;
+ 	buf[1] = 0x01;
+ 
+@@ -213,184 +270,194 @@
+ 	return ret;
+ }
+ 
+-static int ds4_set_central_bdaddr(int fd, const bdaddr_t *bdaddr)
++static int ds4_set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
++						const uint8_t *key)
+ {
+ 	uint8_t buf[23];
+ 	int ret;
+ 
++	memset(buf, 0, sizeof(buf));
+ 	buf[0] = 0x13;
+ 	bacpy((bdaddr_t*) (buf + 1), bdaddr);
+-	/* TODO: we could put the key here but
+-	   there is no way to force a re-loading
+-	   of link keys to the kernel from here. */
+-	memset(buf + 7, 0, 16);
++	if (key)
++		memcpy(buf + 7, key, 16);
  
  	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
 -	if (ret < 0)
@@ -187,7 +218,8 @@
 +	return ret;
 +}
 +
-+static int dualsense_set_central_bdaddr(int fd, const bdaddr_t *bdaddr)
++static int dualsense_set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
++						const uint8_t *key)
 +{
 +	uint8_t buf[27];
 +	int ret;
@@ -195,8 +227,8 @@
 +	memset(buf, 0, sizeof(buf));
 +	buf[0] = 0x0A;
 +	bacpy((bdaddr_t *) (buf + 1), bdaddr);
-+	/* Clé de liaison à zéro : BlueZ négocie la vraie au premier
-+	 * appairage (impossible de recharger les clés kernel d'ici). */
++	if (key)
++		memcpy(buf + 7, key, 16);
 +	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
 +	if (ret < 0)
 +		error("sixaxis: failed to write DualSense central address (%s)",
@@ -204,12 +236,19 @@
  
  	return ret;
  }
-@@ -240,157 +322,121 @@
- 		return sixaxis_set_central_bdaddr(fd, bdaddr);
+ 
+ static int set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
+-					CablePairingType type)
++			const uint8_t *key, CablePairingType type)
+ {
+ 	if (type == CABLE_PAIRING_SIXAXIS)
+-		return sixaxis_set_central_bdaddr(fd, bdaddr);
++		return sixaxis_set_central_bdaddr(fd, bdaddr, key);
  	else if (type == CABLE_PAIRING_DS4)
- 		return ds4_set_central_bdaddr(fd, bdaddr);
+-		return ds4_set_central_bdaddr(fd, bdaddr);
++		return ds4_set_central_bdaddr(fd, bdaddr, key);
 +	else if (type == CABLE_PAIRING_DUALSENSE)
-+		return dualsense_set_central_bdaddr(fd, bdaddr);
++		return dualsense_set_central_bdaddr(fd, bdaddr, key);
  	return -1;
  }
  
@@ -323,7 +362,8 @@
  	struct btd_device *device;
 -	struct authentication_closure *closure;
 +	char device_addr[18], central_addr[18], adapter_addr[18];
-+	bool linked;
++	uint8_t link_key[16];
++	bool linked, have_key = false;
  
  	if (get_device_bdaddr(fd, &device_bdaddr, cp->type) < 0)
  		return false;
@@ -382,9 +422,22 @@
  
 -	closure = g_new0(struct authentication_closure, 1);
 -	if (!closure) {
-+	/* Toujours réécrire adresse + clé zéro : seule la clé zéro force une
-+	 * nouvelle négociation quand l'entrée BlueZ est absente/périmée. */
-+	if (set_central_bdaddr(fd, adapter_bdaddr, cp->type) < 0) {
++	/* Vraie clé de liaison générée au branchement : la manette se
++	 * reconnecte d'un seul appui PS sans passer par le mode appairage, et
++	 * le noyau/BlueZ connaissent la même clé (pas de clé zéro). */
++	if (cp->type != CABLE_PAIRING_SIXAXIS) {
++		if (getrandom(link_key, sizeof(link_key), 0) !=
++							(sizeof(link_key))) {
++			error("sixaxis: failed to generate link key for %s",
++								device_addr);
++			btd_adapter_remove_device(adapter, device);
++			return false;
++		}
++		have_key = true;
++	}
++
++	if (set_central_bdaddr(fd, adapter_bdaddr,
++				have_key ? link_key : NULL, cp->type) < 0) {
 +		error("sixaxis: failed to write adapter address to %s", device_addr);
  		btd_adapter_remove_device(adapter, device);
  		return false;
@@ -404,6 +457,9 @@
 -		error("sixaxis: could not request cable authorization");
 -		auth_closure_destroy(closure, true);
 -		return false;
++
++	if (have_key)
++		btd_adapter_load_link_key(adapter, device, link_key, 0x04);
 +
 +	if (cp->type == CABLE_PAIRING_SIXAXIS) {
 +		btd_device_set_record(device, HID_UUID,
@@ -430,7 +486,7 @@
  }
  
  static const struct cable_pairing *
-@@ -429,13 +475,20 @@
+@@ -429,13 +496,20 @@
  	const struct cable_pairing *cp;
  	int fd;
  
@@ -452,7 +508,7 @@
  		g_free(sysfs_path);
  		return;
  	}
-@@ -463,19 +516,9 @@
+@@ -463,19 +537,9 @@
  
  static void device_removed(struct udev_device *udevice)
  {
@@ -475,7 +531,7 @@
  }
  
  static gboolean monitor_watch(GIOChannel *source, GIOCondition condition,
-@@ -524,27 +567,13 @@
+@@ -524,27 +588,13 @@
  	watch_id = g_io_add_watch(channel, G_IO_IN, monitor_watch, NULL);
  	g_io_channel_unref(channel);
  
@@ -564,7 +620,101 @@
  		/* If agent is set authorization is already ongoing */
  		if (auth->agent)
  			return FALSE;
-@@ -11075,10 +11082,14 @@
+@@ -9180,11 +9187,10 @@
+ 
+ 	key_file = g_key_file_new();
+ 	if (!g_key_file_load_from_file(key_file, filename, 0, &gerr)) {
+-		error("Unable to load key file from %s: (%s)", filename,
+-								gerr->message);
+-		g_error_free(gerr);
+-		g_key_file_free(key_file);
+-		return;
++		/* Gablue : le cable pairing USB peut appeler store_link_key
++		 * avant le store_device_info différé (info vide/vierge) :
++		 * repartir d'un key_file neuf, General sera écrit ensuite. */
++		g_clear_error(&gerr);
+ 	}
+ 
+ 	for (i = 0; i < 16; i++)
+@@ -9206,6 +9212,77 @@
+ 	g_key_file_free(key_file);
+ }
+ 
++/* Gablue : clé de liaison générée par le cable pairing USB. La stocker dans
++ * l'info de l'appareil puis recharger la table complète des clés du noyau
++ * (MGMT_OP_LOAD_LINK_KEYS remplace la liste : on relit donc toutes les clés
++ * déjà stockées de l'adaptateur pour ne pas couper les autres appareils). */
++void btd_adapter_load_link_key(struct btd_adapter *adapter,
++				struct btd_device *device,
++				const uint8_t *key, uint8_t type)
++{
++	char dirname[PATH_MAX];
++	struct link_key_info *info;
++	GSList *keys = NULL;
++	DIR *dir;
++	struct dirent *entry;
++	char addr[18];
++
++	if (!adapter || !device || !key)
++		return;
++
++	store_link_key(adapter, device, key, type, 0);
++
++	create_filename(dirname, PATH_MAX, "/%s",
++				btd_adapter_get_storage_dir(adapter));
++	dir = opendir(dirname);
++	if (!dir) {
++		btd_error(adapter->dev_id,
++			"Unable to open adapter storage directory: %s",
++								dirname);
++		return;
++	}
++
++	while ((entry = readdir(dir)) != NULL) {
++		char filename[PATH_MAX];
++		GKeyFile *key_file;
++		GError *gerr = NULL;
++		uint8_t bdaddr_type;
++
++		if (entry->d_type == DT_UNKNOWN)
++			entry->d_type = util_get_dt(dirname, entry->d_name);
++
++		if (entry->d_type != DT_DIR || bachk(entry->d_name) < 0)
++			continue;
++
++		create_filename(filename, PATH_MAX, "/%s/%s/info",
++				btd_adapter_get_storage_dir(adapter),
++				entry->d_name);
++		key_file = g_key_file_new();
++		if (!g_key_file_load_from_file(key_file, filename, 0,
++								&gerr)) {
++			g_clear_error(&gerr);
++			g_key_file_free(key_file);
++			continue;
++		}
++
++		bdaddr_type = get_addr_type(key_file);
++		info = get_key_info(key_file, entry->d_name, bdaddr_type);
++		if (info)
++			keys = g_slist_append(keys, info);
++
++		g_key_file_free(key_file);
++	}
++	closedir(dir);
++
++	load_link_keys(adapter, keys, btd_opts.debug_keys);
++	g_slist_free_full(keys, g_free);
++
++	device_set_paired(device, BDADDR_BREDR);
++	device_set_bonded(device, BDADDR_BREDR);
++	ba2str(device_get_address(device), addr);
++	DBG("loaded link key for %s", addr);
++}
++
+ static void new_link_key_callback(uint16_t index, uint16_t length,
+ 					const void *param, void *user_data)
+ {
+@@ -11075,10 +11152,14 @@
  			!(adapter->current_settings & MGMT_SETTING_BONDABLE))
  		set_mode(adapter, MGMT_OP_SET_BONDABLE, 0x01);
  
@@ -582,6 +732,18 @@
  
  	if (adapter->stored_discoverable && !adapter->discoverable_timeout)
  		set_discoverable(adapter, 0x01, 0);
+--- a/src/adapter.h
++++ b/src/adapter.h
+@@ -85,6 +85,9 @@
+ const char *btd_adapter_get_name(struct btd_adapter *adapter);
+ void btd_adapter_remove_device(struct btd_adapter *adapter,
+ 				struct btd_device *dev);
++void btd_adapter_load_link_key(struct btd_adapter *adapter,
++				struct btd_device *device,
++				const uint8_t *key, uint8_t type);
+ struct btd_device *btd_adapter_get_device(struct btd_adapter *adapter,
+ 					const bdaddr_t *addr,
+ 					uint8_t addr_type);
 --- a/src/device.c
 +++ b/src/device.c
 @@ -7939,6 +7939,14 @@
