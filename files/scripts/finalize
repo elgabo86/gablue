@@ -50,6 +50,11 @@ relocate_accounts /etc/group /usr/lib/group /etc/gshadow \
     'root|wheel' 'root:x:0:
 wheel:x:10:'
 
+# Rafraîchir le cache d'icônes : nos icônes (gablue-manager, gshine, etc.)
+# sont copiées après la construction du cache de la base (Bazzite 34cef59a,
+# Aurora 7f6ccc4e — kiconthemes MR #222).
+gtk-update-icon-cache -f -t /usr/share/icons/hicolor
+
 # Supprimer les fichiers de verrou créés par les processus conteneurs
 rm -rf \
     /etc/.pwd.lock \
