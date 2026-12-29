@@ -630,8 +630,8 @@ avec un vrai jeu.
   trouvé, appairage, connexion, succès). Dès qu'une manette est présente, le
   scan radio et l'overlay sont coupés ; le helper laisse 5 s à une manette
   evdev pour apparaître avant de retenter. En session bureau Plasma : **aucun
-  scan automatique** (seul le menu système ou l'écran Manettes de glauncher
-  le déclenchent à la demande).
+  scan automatique** (seuls le menu système, la page `MANETTES BLUETOOTH` de
+  l'overlay et l'écran Manettes de glauncher le déclenchent à la demande).
 - **Délais et arrêt** : auto = scans bornés de **20 s** + pause **5 s**
   (`GPAD_BT_SCAN_SECS`/`GPAD_BT_PAUSE_SECS` au banc), relance après 5 s si le
   helper meurt ; manuel (menu système `RECHERCHER UNE MANETTE`) = scan continu
@@ -656,3 +656,33 @@ avec un vrai jeu.
   (« Scan Bluetooth : menu système et overlay d'attente »). Vérifié au banc
   stub `bluetoothctl` + `vpad` + gamescope headless ; à confirmer sur manette
   réelle.
+
+## Logique BlueZ partagée (`src/gablue-pads`)
+
+- **Un seul code BlueZ** pour `gpad` (`gpad/src/btscan.rs` + page `MANETTES`
+  de l'overlay) et `glauncher` (`src/pads.rs`, adaptateur mince) : le crate
+  `src/gablue-pads` (Rust, dép `libc`) porte le parsing `devices`/`devices
+  Paired|Connected`/`info`/lignes `[NEW]`/`[CHG]`, le filtre strict des
+  manettes, la famille, l'inventaire, le scan borné (`--timeout N scan on`)
+  et les quatre actions `Synchroniser` (pair `--agent NoInputNoOutput
+  --timeout 25` → `trust` → connect `--timeout 15`), `Connecter`,
+  `Déconnecter`, `Oublier` (`remove`). Ne jamais réintroduire un parsing ou
+  un filtre BlueZ local dans l'un des deux appelants.
+- **Annulation et propreté** : `inventaire_async`, `scanner_async` et les
+  actions asynchrones rendent des poignées `Travail`/`Scan` dont `arreter()`
+  envoie SIGTERM au `bluetoothctl` courant (fini `ANNULE`, jamais affiché
+  comme erreur BlueZ) ; toutes les commandes portent `LC_ALL=C`, pipes et
+  `PR_SET_PDEATHSIG(SIGTERM)` : un gpad tué net (`SIGKILL`) ne laisse aucun
+  `bluetoothctl` ni appairage orphelin. Erreurs lisibles remontées : outil
+  absent (`verifier_outil`), `Failed…`/`org.bluez.Error…` même si
+  `bluetoothctl` sort en 0, `No default controller`, `already exists`
+  toléré au pair.
+- **Coordination des scans** : la page `MANETTES` de l'overlay et le helper
+  `gpad --bt-scan` partagent le même verrou `flock` sur
+  `$XDG_RUNTIME_DIR/gablue/gpad-btscan.state.lock` (`btscan::verrou_scan`) ;
+  la page coupe un helper auto/manuel vivant avant de prendre le verrou. Jamais
+  deux scans radio simultanés (TK-15, page Manettes, TK-20).
+- Tests : `cargo test --manifest-path src/gablue-pads/Cargo.toml` (parsing,
+  filtre, familles, actions, verdicts BlueZ ; `inventaire_bluez_reel` ignoré
+  par défaut pour le poste réel). Vérifié au banc headless `vpad` + gamescope
+  + stub `BLUETOOTHCTL` : voir rapport TK-22.

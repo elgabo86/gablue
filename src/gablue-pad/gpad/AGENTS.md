@@ -170,7 +170,7 @@ et trois catégories de réglages (chevron au bord droit) :
 BUREAU
 [en-tête fenêtre active]   (bouton : ouvre la page FENETRE)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (les deux derniers : si le flux existe)
-MODE SOURIS · CLAVIER VIRTUEL
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸  FPS MAX · MANGOHUD · VRR · PRIORITE ACTIVE · STYLE
 OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS REC · CURSEUR · DUREE REPLAY · REPLAY AUTOMATIQUE
@@ -182,7 +182,7 @@ FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
 BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU | BASCULER SUR GLAUNCHER
   (dès qu'une app compagne est ouverte : jeu ET app, ou app seule ⇄ glauncher)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
-MODE SOURIS · CLAVIER VIRTUEL
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸ …   OPTIONS DE CAPTURE ▸ …
 (les sorties sont dans le menu système, Home maintenu : plus de catégorie SYSTEME)
@@ -1326,7 +1326,7 @@ nettoyer à la main.
 | `--resident` | survit entre deux ouvertures (surface mappée transparente hors écran) ; `open`/`close` arrivent par `--ipc` |
 | `--ipc <socket>` | socket de commande du déclencheur (`open <node> <cibles…>`, `kbd <node>`, `bascule <sens>`, `close`, `state`, `etiquette`) |
 | `--fullscreen` | surface plein écran (banc) |
-| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord) |
+| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil\|manettes` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord, `manettes` = page Bluetooth manuel) |
 | `--style retro\|moderne` | style visuel (prioritaire sur `PAD_STYLE` et le fichier) |
 | `--test-margin N` | marge layer-shell positive (banc) |
 | `--no-kwin` | n'installe pas le script d'info de fenêtre |
@@ -1341,7 +1341,7 @@ nettoyer à la main.
 | `KILLTHEMALL`, `FERMERAPPLIS`, `SCRIPTS`, `MOUSE` | idem pour les actions et combos |
 | `GPAD_CLAVIER_LAYOUT`, `GPAD_CLAVIER_VARIANT` | forcent la disposition du clavier (banc, sans toucher `kxkbrc`) |
 | `REBOOT`, `POWEROFF`, `LOGOUT`, `BLUETOOTHCTL` | commandes système remplacées (le banc n'éteint ni ne déconnecte jamais la session, et ne coupe jamais la vraie manette) |
-| `GPAD_BT_STATE`, `GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS`, `GPAD_BT_GRACE_MS` | état du scan et délais du helper (banc) |
+| `GPAD_BT_STATE`, `GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS`, `GPAD_BT_GRACE_MS` | état du scan et délais du helper ; `GPAD_BT_SCAN_SECS` (1..60, défaut 10) règle aussi la durée du scan de la page `MANETTES` (banc) |
 | `PAD_NODE` | manette qui a déclenché (transmise au replay et à `rumble`) |
 | `PAD_SONY`, `PAD_BT_MAC` | forcent famille / transport (banc, manette virtuelle) |
 | `GPAD_TRIGGER_PID` | pid de `gpad-trigger` à prévenir sur Home maintenu |
@@ -1385,7 +1385,9 @@ nettoyer à la main.
   lance `--auto`) et le menu (`--manual`). Filtrage strict, priorité aux
   manettes déjà appairées, journal des refus une fois par MAC et machine
   d'état détaillés → `trigger/AGENTS.md` (« Scan Bluetooth et appairage
-  automatique »).
+  automatique »). Le parsing/filtre/actions viennent du crate partagé
+  `src/gablue-pads` (même code que glauncher, voir `src/gablue-pad/AGENTS.md`
+  « Logique BlueZ partagée »).
 - `--attente <fichier>` est l'overlay du mode jeu sans manette : surface
   layer-shell plein écran transparente, région d'entrée vide, carte 640×156 en
   bas (aucun voile, aucun grab, aucun KWin) qui relit l'état toutes les 150 ms.
@@ -1396,3 +1398,55 @@ nettoyer à la main.
   `tests::menu_scan_manuel_et_sortie_bloquee` (liste de scan, sortie bloquée
   hors `quitter`). Banc headless gamescope + `vpad` + stub `BLUETOOTHCTL` :
   voir le rapport TK-15.
+
+## Page Manettes Bluetooth (appairage manuel, TK-22)
+
+- **Entrée** : `MANETTES BLUETOOTH` sur l'accueil (toutes sessions) et dans le
+  **menu système** (avant `RECHERCHER UNE MANETTE`, qui reste le scan continu
+  du helper). `--focus manettes` ouvre directement la page (banc). Pilotable
+  entièrement à la manette : haut/bas, `A` agit, `B` remonte d'un niveau
+  (`MANETTE` → `MANETTES` → accueil/menu système, curseur sur la ligne), `L1`/
+  `R1` reviennent à l'accueil. Le titre est `MANETTES` / `MANETTE`.
+- **Page `MANETTES`** : inventaire relu via le crate partagé `src/gablue-pads`
+  (`bluetoothctl devices`/`Paired`/`Connected`/`info`, filtre strict :
+  téléphone/casque/souris/clavier jamais listés), trié connectées d'abord,
+  puis appairées, puis par nom. Chaque ligne (`Entree::Manette(i)`, hauteur
+  66) porte le nom et une seconde ligne état (`CONNECTEE`/`APPAIREE`/`NON
+  APPAIREE`), batterie si BlueZ la publie, et action proposée. Première ligne
+  `RECHERCHER UNE MANETTE` / `ARRETER LA RECHERCHE` : scan **à la demande
+  borné** (`GPAD_BT_SCAN_SECS`, 1..60, défaut 10), manettes repérées affichées
+  au fil de l'eau (`ScanProgres`), état « RECHERCHE EN COURS... » visible,
+  arrêt immédiat (SIGTERM au `bluetoothctl` enfant) sans quitter l'overlay ;
+  l'inventaire complet est relu à la fin du scan ou arrêté (`ScanTermine`).
+  Aucun appairage sur simple découverte : `A` sur une manette ouvre ses actions.
+- **Page `MANETTE`** : titre + état/batterie, action primaire explicite selon
+  l'état (`Synchroniser` = appairage `NoInputNoOutput` + `trust` + connexion,
+  `Connecter`, `Déconnecter`), puis `OUBLIER L'APPAIRAGE` (`bluetoothctl
+  remove`) avec **confirmation armée** : premier `A` arme (`OUBLIER:<mac>`,
+  ligne en rouge + hint, journal `ARME OUBLIER <mac>`), second `A` exécute,
+  `B` désarme ; aucune suppression sans ce second appui. Étape en cours
+  affichée (`EN COURS`), succès/erreur clairs (`appairage impossible : Failed
+  to pair…`, `bluetoothctl absent`, `No default controller`, timeout BlueZ…)
+  puis retour à l'état normal ; l'inventaire est relu après chaque action, et
+  une manette disparue (ex. oubliée) ramène à la liste. Messages dynamiques
+  passés par `maj_ascii()` (capitales ASCII pour RETRO) puis `joli()` en
+  MODERNE (table `ACCENTS` étendue).
+- **Cycle de vie et verrou** : `arreter_manettes()` coupe scan, inventaire et
+  action en cours à la sortie de la page, sur `request_close`, `cacher()` et
+  en fin de boucle/session ; `rafraichir_manettes()` draine le canal à chaque
+  tour (même caché) pour relâcher le verrou d'un scan arrêté. Le scan prend
+  le même verrou `flock` que `gpad --bt-scan` (`btscan::verrou_scan`), coupe
+  un helper auto/manuel vivant avant de commencer et le relâche sur
+  `ScanTermine` : jamais deux scans radio concurrents (TK-15/TK-20). Tous les
+  `bluetoothctl` portent `PR_SET_PDEATHSIG` (crate `gablue-pads`) : un gpad
+  tué net ne laisse aucun appairage orphelin. Journal : `PAGE MANETTES`,
+  `PAGE MANETTE <mac> (<nom>)`, `BT MANETTES INVENTAIRE n=… […]`, `scan
+  duree=`, `trouve <mac> (<nom>)`, `stop scan`, `scan termine n=…`, `ACTION
+  mac=`, `etape …`, `FIN mac=… ok=/erreur=`, `OUBLI mac=`, `ARME OUBLIER
+  <mac>`, `MANETTE disparue -> MANETTES`.
+- **Tests** : `cargo test` du crate `gablue-pads` (parsing/filtre/actions) +
+  `tests::manettes_libelles_tri_et_casse` ici (libellés de scan, états, tri,
+  casse/joli, sélection/hauteur des entrées) ; banc headless gamescope +
+  `vpad` + stub `BLUETOOTHCTL` (inventaire filtré, scan/arrêt, Synchroniser/
+  Connecter/Déconnecter, oublier + ré-appairage, erreur d'appairage, verrou
+  concurrent, SIGTERM/PDEATHSIG) : voir rapport TK-22.

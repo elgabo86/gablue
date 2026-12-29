@@ -72,6 +72,8 @@ RUN --mount=type=cache,dst=/var/cache \
 # précédentes : la toolchain reste ici, l'étape finale ne reçoit que `gpad`.
 FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS gpad-build
 ENV CARGO_HOME=/cargo
+# Crate partagée BlueZ : dépendance chemin `../gablue-pads` depuis /build.
+COPY src/gablue-pads /gablue-pads
 COPY src/gablue-pad/gpad/Cargo.toml /build/Cargo.toml
 COPY src/gablue-pad/gpad/Cargo.lock /build/Cargo.lock
 COPY src/gablue-pad/gpad/src /build/src
@@ -100,6 +102,8 @@ RUN --mount=type=cache,dst=/var/cache \
 # favoris, icône et cover d'exemple sont embarqués par `include_bytes!`.
 FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS glauncher-build
 ENV CARGO_HOME=/cargo
+# Crate partagée BlueZ : dépendance chemin `../gablue-pads` depuis /build.
+COPY src/gablue-pads /gablue-pads
 COPY src/glauncher/Cargo.toml /build/Cargo.toml
 COPY src/glauncher/Cargo.lock /build/Cargo.lock
 COPY src/glauncher/src /build/src

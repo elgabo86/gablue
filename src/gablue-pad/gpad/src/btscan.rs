@@ -23,6 +23,13 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+// Parsing BlueZ, filtre strict des manettes et appels `bluetoothctl` vivent
+// dans la crate partagée `gablue-pads` (une seule copie avec `glauncher`).
+use gablue_pads::{
+    Infos, erreur_deja_appaire, est_manette, executer, parser_info, parser_ligne_scan,
+    raison_refus,
+};
+
 /// Durée d'un scan automatique (secondes), surchargeable au banc.
 const SCAN_AUTO_DEF: u64 = 20;
 /// Pause entre deux scans automatiques (secondes), surchargeable au banc.
@@ -120,315 +127,6 @@ pub fn libelle_trouves(etat: Option<&EtatScan>) -> String {
     )
 }
 
-fn sans_ansi(texte: &str) -> String {
-    let mut sortie = String::with_capacity(texte.len());
-    let mut dans = false;
-    for c in texte.chars() {
-        if dans {
-            if c.is_ascii_alphabetic() {
-                dans = false;
-            }
-        } else if c == '\u{1b}' {
-            dans = true;
-        } else {
-            sortie.push(c);
-        }
-    }
-    sortie
-}
-
-fn extraire_mac(texte: &str) -> Option<(String, &str)> {
-    let mac = texte.get(..17)?;
-    for (i, octet) in mac.as_bytes().iter().enumerate() {
-        if i % 3 == 2 {
-            if *octet != b':' {
-                return None;
-            }
-        } else if !octet.is_ascii_hexdigit() {
-            return None;
-        }
-    }
-    let reste = texte.get(17..)?;
-    Some((mac.to_string(), reste.trim_start()))
-}
-
-/// `bluetoothctl devices [filtre]` → `(mac, nom)`.
-#[allow(dead_code)]
-pub fn parser_liste(texte: &str) -> Vec<(String, String)> {
-    let texte = sans_ansi(texte);
-    let mut out = Vec::new();
-    for ligne in texte.lines().map(str::trim) {
-        let Some(reste) = ligne.strip_prefix("Device ") else {
-            continue;
-        };
-        let Some((mac, nom)) = extraire_mac(reste) else {
-            continue;
-        };
-        let nom = nom.trim().to_string();
-        if nom.is_empty() || nom == mac {
-            continue;
-        }
-        if !out.iter().any(|(connu, _): &(String, String)| connu == &mac) {
-            out.push((mac, nom));
-        }
-    }
-    out
-}
-
-fn est_propriete(reste: &str) -> bool {
-    const PROPS: [&str; 12] = [
-        "RSSI:",
-        "TxPower:",
-        "ManufacturerData",
-        "ServiceData",
-        "UUIDs:",
-        "UUID:",
-        "Class:",
-        "Icon:",
-        "Paired:",
-        "Connected:",
-        "Name:",
-        "Appearance:",
-    ];
-    PROPS.iter().any(|prop| reste.starts_with(prop))
-}
-
-/// Ligne de scan (`bluetoothctl scan on`) → `(mac, nom)` à jour.
-pub fn parser_ligne_scan(ligne: &str) -> Option<(String, String)> {
-    let ligne = sans_ansi(ligne);
-    let ligne = ligne.trim();
-    let (ligne, new_only) = if let Some(reste) = ligne.strip_prefix("[NEW] ") {
-        (reste.trim(), true)
-    } else if let Some(reste) = ligne.strip_prefix("[CHG] ") {
-        (reste.trim(), false)
-    } else {
-        (ligne, true)
-    };
-    let reste = ligne.strip_prefix("Device ")?;
-    let (mac, nom) = extraire_mac(reste)?;
-    let nom = nom.trim();
-    if new_only {
-        if nom.is_empty() || est_propriete(nom) {
-            return None;
-        }
-        Some((mac, nom.to_string()))
-    } else if let Some(nom) = nom.strip_prefix("Name: ") {
-        let nom = nom.trim();
-        (!nom.is_empty()).then(|| (mac, nom.to_string()))
-    } else if let Some(nom) = nom.strip_prefix("Alias: ") {
-        let nom = nom.trim();
-        (!nom.is_empty()).then(|| (mac, nom.to_string()))
-    } else {
-        None
-    }
-}
-
-/// Informations utiles de `bluetoothctl info MAC`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Infos {
-    pub nom: String,
-    pub apparie: bool,
-    pub connecte: bool,
-    pub trusted: bool,
-    pub blocked: bool,
-    pub icon: String,
-    pub vendor: Option<u16>,
-    pub class: Option<u32>,
-    pub appearance: Option<u16>,
-    pub hid: bool,
-}
-
-fn parse_hex_u32(valeur: &str) -> Option<u32> {
-    let texte = valeur.trim();
-    let mot = texte.split_whitespace().next()?;
-    let hex = mot
-        .strip_prefix("0x")
-        .or_else(|| mot.strip_prefix("0X"))
-        .unwrap_or(mot);
-    let chiffres: String = hex.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-    if chiffres.is_empty() {
-        return None;
-    }
-    u32::from_str_radix(&chiffres, 16).ok()
-}
-
-fn vendor_modalias(modalias: &str) -> Option<u16> {
-    let position = modalias.find('v')?;
-    let hex = modalias.get(position + 1..position + 5)?;
-    u16::from_str_radix(hex, 16).ok()
-}
-
-/// `bluetoothctl info MAC` → informations de l'appareil.
-pub fn parser_info(texte: &str, mac: &str) -> Infos {
-    let texte = sans_ansi(texte);
-    let mut infos = Infos::default();
-    for ligne in texte.lines() {
-        let ligne = ligne.trim();
-        if let Some(v) = ligne.strip_prefix("Name: ") {
-            let v = v.trim();
-            if !v.is_empty() {
-                infos.nom = v.to_string();
-            }
-        } else if infos.nom.is_empty()
-            && let Some(v) = ligne.strip_prefix("Alias: ")
-        {
-            let v = v.trim();
-            if !v.is_empty() {
-                infos.nom = v.to_string();
-            }
-        } else if let Some(v) = ligne.strip_prefix("Paired: ") {
-            infos.apparie = v.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(v) = ligne.strip_prefix("Connected: ") {
-            infos.connecte = v.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(v) = ligne.strip_prefix("Trusted: ") {
-            infos.trusted = v.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(v) = ligne.strip_prefix("Blocked: ") {
-            infos.blocked = v.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(v) = ligne.strip_prefix("Icon: ") {
-            infos.icon = v.trim().to_string();
-        } else if let Some(v) = ligne.strip_prefix("Class: ") {
-            infos.class = parse_hex_u32(v);
-        } else if let Some(v) = ligne.strip_prefix("Appearance: ") {
-            infos.appearance = parse_hex_u32(v).map(|n| n as u16);
-        } else if let Some(v) = ligne.strip_prefix("Modalias: ") {
-            infos.vendor = vendor_modalias(v);
-        } else if let Some(v) = ligne
-            .strip_prefix("UUID: ")
-            .or_else(|| ligne.strip_prefix("UUIDs: "))
-        {
-            let v = v.to_ascii_lowercase();
-            if v.contains("00001124")
-                || v.contains("00001812")
-                || v.contains("human interface device")
-            {
-                infos.hid = true;
-            }
-        }
-    }
-    if infos.nom.is_empty() {
-        infos.nom = mac.to_string();
-    }
-    infos
-}
-
-/// Nom qui ressemble à une manette (filtre les téléphones, casques et souris).
-pub fn nom_manette(nom: &str) -> bool {
-    let nom = nom.to_lowercase();
-    const MOTS: [&str; 16] = [
-        "controller",
-        "dualsense",
-        "dualshock",
-        "playstation",
-        "xbox",
-        "8bitdo",
-        "pro controller",
-        "joy-con",
-        "joycon",
-        "gamepad",
-        "game pad",
-        "manette",
-        "stadia",
-        "switch pro",
-        "wireless controller",
-        "game controller",
-    ];
-    MOTS.iter().any(|mot| nom.contains(mot))
-}
-
-fn vendor_manette(vendor: u16) -> bool {
-    // Sony, Microsoft, Nintendo, 8BitDo, Hori : les vendors des manettes du parc.
-    matches!(vendor, 0x054c | 0x045e | 0x057e | 0x2dc8 | 0x0f0d)
-}
-
-/// Classe Bluetooth d'un joystick ou d'une manette (pas clavier/souris).
-pub fn class_manette(class: u32) -> bool {
-    let majeur = class & 0x1F00;
-    let mineur = class & 0x003C;
-    let clavier_souris = class & 0x00C0;
-    majeur == 0x0500 && clavier_souris == 0 && matches!(mineur, 0x0004 | 0x0008)
-}
-
-/// Apparence GATT d'un joystick ou d'une manette (HID joystick/gamepad).
-pub fn apparence_manette(apparence: u16) -> bool {
-    matches!(apparence & 0x03FF, 0x03C3 | 0x03C4)
-}
-
-fn icone_bloquante(icon: &str) -> bool {
-    let icon = icon.trim().to_ascii_lowercase();
-    if icon.is_empty() || icon == "input-gaming" {
-        return false;
-    }
-    // input-mouse, input-keyboard, audio-*, phone, computer… : jamais une manette
-    true
-}
-
-fn classe_bloquante(class: Option<u32>) -> bool {
-    let Some(c) = class else { return false };
-    if c == 0 {
-        return false;
-    }
-    let majeur = c & 0x1F00;
-    if majeur != 0 && majeur != 0x0500 {
-        return true; // audio, téléphone, ordinateur, imagerie…
-    }
-    if majeur == 0x0500 && (c & 0x00C0) != 0 {
-        return true; // clavier ou dispositif de pointage
-    }
-    false
-}
-
-/// Décide si un appareil Bluetooth est une manette (filtrage strict).
-pub fn est_manette(infos: &Infos, nom_secours: &str) -> bool {
-    if infos.blocked {
-        return false;
-    }
-    let nom = if infos.nom.is_empty() || infos.nom == nom_secours {
-        nom_secours
-    } else {
-        &infos.nom
-    };
-    if infos.icon.eq_ignore_ascii_case("input-gaming") {
-        return true;
-    }
-    if icone_bloquante(&infos.icon) || classe_bloquante(infos.class) {
-        return false;
-    }
-    if infos.class.is_some_and(class_manette) {
-        return true;
-    }
-    if infos.appearance.is_some_and(apparence_manette) {
-        return true;
-    }
-    let mot = nom_manette(nom);
-    let vendor = infos.vendor.is_some_and(vendor_manette);
-    if vendor && (mot || infos.hid) {
-        return true;
-    }
-    mot
-}
-
-/// Raison lisible d'un refus, pour le journal (sans nommer en boucle).
-pub fn raison_refus(infos: &Infos, nom_secours: &str) -> String {
-    if infos.blocked {
-        return "bloqué".to_string();
-    }
-    if icone_bloquante(&infos.icon) {
-        return format!("icône {}", infos.icon);
-    }
-    if classe_bloquante(infos.class) {
-        return format!("classe 0x{:06x}", infos.class.unwrap_or(0));
-    }
-    let nom = if infos.nom.is_empty() {
-        nom_secours
-    } else {
-        &infos.nom
-    };
-    if !nom_manette(nom) {
-        return "nom / signaux inconnus".to_string();
-    }
-    "signaux insuffisants".to_string()
-}
-
 /// Chemin par défaut du fichier d'état (surcharge `GPAD_BT_STATE`).
 pub fn chemin_etat() -> PathBuf {
     if let Ok(p) = std::env::var("GPAD_BT_STATE") {
@@ -448,6 +146,28 @@ fn chemin_verrou(chemin_etat: &Path) -> PathBuf {
     let mut nom = chemin_etat.as_os_str().to_os_string();
     nom.push(".lock");
     PathBuf::from(nom)
+}
+
+/// Prend le verrou exclusif du scan Bluetooth pour un scan lancé hors helper
+/// (page Manettes de l'overlay) : empêche un scan auto (TK-15) de tourner en
+/// même temps. Le `flock` tombe quand le fichier rendu est relâché.
+pub fn verrou_scan(chemin_etat: &Path) -> Result<fs::File, String> {
+    let verrou = chemin_verrou(chemin_etat);
+    if let Some(parent) = verrou.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let fichier = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&verrou)
+        .map_err(|e| format!("verrou {verrou:?} : {e}"))?;
+    let rc = unsafe { libc::flock(fichier.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Ok(fichier)
+    } else {
+        Err("un scan Bluetooth est déjà en cours".to_string())
+    }
 }
 
 fn sanitiser(valeur: &str) -> String {
@@ -543,68 +263,6 @@ fn duree_env(nom: &str, defaut: u64, min: u64, max: u64) -> u64 {
 
 fn grace_pair_ms() -> u64 {
     duree_env("GPAD_BT_GRACE_MS", GRACE_PAIR_MS_DEF, 0, 5000)
-}
-
-fn outil() -> String {
-    std::env::var("BLUETOOTHCTL").unwrap_or_else(|_| "/usr/bin/bluetoothctl".to_string())
-}
-
-fn erreur_deja_appaire(err: &str) -> bool {
-    let err = err.to_lowercase();
-    err.contains("alreadyexists")
-        || err.contains("already paired")
-        || err.contains("already exists")
-}
-
-fn executer(args: &[&str]) -> Result<String, String> {
-    let chemin = outil();
-    if !Path::new(&chemin).exists() {
-        return Err(format!("bluetoothctl absent ({chemin})"));
-    }
-    let sortie = Command::new(&chemin)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| format!("bluetoothctl : {e}"))?;
-    let mut texte = String::from_utf8_lossy(&sortie.stdout).into_owned();
-    let err = String::from_utf8_lossy(&sortie.stderr);
-    if !err.trim().is_empty() {
-        if !texte.trim().is_empty() {
-            texte.push('\n');
-        }
-        texte.push_str(&err);
-    }
-    let echec = !sortie.status.success()
-        || texte.lines().any(|ligne| {
-            let ligne = ligne.trim();
-            ligne.starts_with("Failed")
-                || ligne.contains("org.bluez.Error")
-                || (ligne.starts_with("Device ") && ligne.contains("not available"))
-                || ligne.starts_with("No default controller")
-        });
-    if echec {
-        let raison = texte
-            .lines()
-            .map(str::trim)
-            .find(|ligne| {
-                ligne.starts_with("Failed")
-                    || ligne.contains("org.bluez.Error")
-                    || (ligne.starts_with("Device ") && ligne.contains("not available"))
-                    || ligne.starts_with("No default controller")
-            })
-            .map(str::to_string)
-            .or_else(|| {
-                texte
-                    .lines()
-                    .map(str::trim)
-                    .rev()
-                    .find(|ligne| !ligne.is_empty())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| format!("code {}", sortie.status.code().unwrap_or(-1)));
-        return Err(raison);
-    }
-    Ok(texte)
 }
 
 struct Verrou {
@@ -966,7 +624,7 @@ pub fn executer_scan(manuel: bool, chemin: &Path) -> i32 {
             return 3;
         }
     };
-    let outil = outil();
+    let outil = gablue_pads::outil();
     if !Path::new(&outil).exists() {
         eprintln!("[gpad-btscan] bluetoothctl absent ({outil})");
         if manuel {
@@ -1072,6 +730,7 @@ pub fn executer_scan(manuel: bool, chemin: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gablue_pads::{apparence_manette, class_manette};
 
     #[test]
     fn filtre_strict_manettes_seulement() {

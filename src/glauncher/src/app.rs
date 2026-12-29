@@ -12439,9 +12439,9 @@ impl App {
                         continue;
                     };
                     let famille = match appareil.famille {
-                        PadKind::Xbox => "Xbox",
-                        PadKind::Playstation => "PlayStation",
-                        PadKind::Other => "manette",
+                        pads::Famille::Xbox => "Xbox",
+                        pads::Famille::Playstation => "PlayStation",
+                        pads::Famille::Autre => "manette",
                     };
                     let mut detail = format!("{famille} · {}", appareil.mac);
                     if let Some(pourcent) = appareil.batterie {

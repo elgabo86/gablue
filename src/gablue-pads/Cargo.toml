@@ -1,0 +1,8 @@
+[package]
+name = "gablue-pads"
+version = "0.1.0"
+edition = "2024"
+description = "Logique BlueZ partagée des manettes Gablue (gpad + glauncher)"
+
+[dependencies]
+libc = "0.2"

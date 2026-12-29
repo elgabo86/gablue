@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 fontdue = "0.9.5"
+gablue-pads = { path = "../../gablue-pads" }
 libc = "0.2.191"
 png = "0.18.1"
 wayland-client = "0.31.15"

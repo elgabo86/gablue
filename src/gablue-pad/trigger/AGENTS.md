@@ -224,6 +224,7 @@ centré** (520×360) qui ne contient que des actions définitives.
 | Ligne | Effet (après confirmation) |
 |---|---|
 | `TOUT FERMER` | `scripts/killthemall` (jeux Windows/Wine, émulateurs, LGP/AppImage montés) **puis** `scripts/fermer-applis` (les applis du menu Applications : ES-DE **avec l'émulateur qu'il a lancé**, VacuumTube, Gablue TV, Jellyfin) — contrairement à Home+SELECT qui ne fait que `killthemall` |
+| `MANETTES BLUETOOTH` | ouvre la page `MANETTES` de l'overlay (appairage **manuel** : inventaire, scan à la demande borné, Synchroniser/Connecter/Déconnecter, oublier avec confirmation) — le menu système n'est plus bloquant, la page a son propre cycle (`gpad/AGENTS.md`) |
 | `RECHERCHER UNE MANETTE` | lance le **scan Bluetooth manuel** + appairage automatique (même parcours que le mode jeu, sans timeout ni backoff) ; le menu se bloque sur son état jusqu'à `ARRETER LE SCAN` ou la connexion d'une manette |
 | `DECONNECTER LA MANETTE` | seulement si la manette qui pilote est en **Bluetooth** |
 | `FERMER LA SESSION` | `qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logout` (fermeture propre des applications) ; repli `loginctl terminate-session $XDG_SESSION_ID` |
@@ -366,7 +367,7 @@ Deux pièges payés, tous les deux dans `gpad-trigger` :
   une connexion ; un helper mort/verrouillé est retenté après 5 s. Le scan
   manuel, lui, tourne **sans timeout ni pause** jusqu'à `ARRETER LE SCAN` ou la
   connexion d'une manette.
-- **Filtrage strict** (dans `gpad/src/btscan.rs`) : jamais un téléphone, casque,
+- **Filtrage strict** (crate partagé `src/gablue-pads`, appelé par `gpad/src/btscan.rs`) : jamais un téléphone, casque,
   souris ou clavier. Une manette est retenue par l'icône BlueZ `input-gaming`,
   la classe Bluetooth joystick/gamepad (`0x0504`/`0x0508`), l'apparence GATT
   joystick/gamepad, un vendor de manette connu + HID, ou un nom de famille
@@ -382,11 +383,21 @@ Deux pièges payés, tous les deux dans `gpad-trigger` :
 - **Arrêt et propreté** : `gpad --bt-scan` coupe `bluetoothctl` (scan radio) dès
   la connexion, publie `phase=connected`, puis se fait arrêter par
   `gpad-trigger` (auto) ou par le menu au succès ; le verrou `flock`
-  (`<état>.lock`) empêche deux helpers de scanner ensemble. Les enfants portent
+  (`<état>.lock`) empêche deux helpers de scanner ensemble et est **partagé**
+  avec la page `MANETTES` de l'overlay (qui coupe un helper vivant avant de le
+  prendre) : jamais deux scans radio concurrents. Le parsing, le filtre, les
+  actions et les `PR_SET_PDEATHSIG` viennent du crate partagé
+  `src/gablue-pads` (utilisé aussi par glauncher). Les enfants portent
   `PR_SET_PDEATHSIG` : la sortie de session/fermeture du service ne laisse ni
   helper ni `bluetoothctl` derrière. État partagé :
   `$XDG_RUNTIME_DIR/gablue/gpad-btscan.state` (`pid=`, `mode=`, `phase=`,
   `mac=`, `nom=`, `trouves=`, `message=`), surcharge `GPAD_BT_STATE`.
+- **Page Manettes de l'overlay** : `MANETTES BLUETOOTH` (accueil ou menu
+  système) ouvre l'appairage manuel dans `gpad` (`gpad/AGENTS.md`, TK-22) :
+  inventaire, scan borné à la demande avec arrêt, action explicite par manette
+  (Synchroniser/Connecter/Déconnecter) et oublier avec confirmation. Elle ne
+  scanne que sur geste, ne lance aucun appairage sur simple découverte et
+  utilise le même verrou `flock`/crate BlueZ que le helper.
 - **Menu de scan manuel** : `RECHERCHER UNE MANETTE` lance le même helper en
   `--manual` ; le menu système se réduit alors à l'état du scan, au compteur
   d'appareils trouvés et à `ARRETER LE SCAN`, et **bloque toute sortie**

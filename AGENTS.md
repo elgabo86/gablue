@@ -80,6 +80,7 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── kwin/ scripts/ sounds/         # Scripts KWin, lancements du menu, sons
 │   │   ├── AGENTS.md                      # Contrat, services, options, installation
 │   │   └── Makefile                       # Compilation C + installation des données
+│   ├── gablue-pads/                       # Logique BlueZ partagée gpad + glauncher (Rust, bluetoothctl sans démon)
 │   ├── gablue-rec/                         # Enregistreur / replay écran (KMS + VAAPI)
 │   │   ├── AGENTS.md                       # Contrat : config, socket, pièges, mesures
 │   │   ├── gpad-rec.c                      # Capture KMS + encodage VAAPI + anneau replay
@@ -325,6 +326,7 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | RetroPlayer (GUI Rust, boucle, cache, icône, `.desktop`) | `src/retroplayer/AGENTS.md` | modifier `src/retroplayer/` ou son installation |
 | Gshine (streaming de jeux local, capture PipeWire/H.264, tunnel, `.desktop`) | `src/gshine/AGENTS.md` | modifier `src/gshine/` ou son intégration image |
 | Manette : overlay, déclencheur, gate BPF, options | `src/gablue-pad/AGENTS.md` | modifier `src/gablue-pad/`, un geste, une unité ou un réglage du pad |
+| BlueZ partagé (`gablue-pads`) : inventaire, scan, appairage, oublier | `src/gablue-pad/AGENTS.md` | modifier `src/gablue-pads/` (gpad et glauncher en dépendent) |
 | Enregistreur / replay écran (KMS + VAAPI, socket d'état) | `src/gablue-rec/AGENTS.md` | modifier `src/gablue-rec/`, brancher capture/replay dans l'overlay ou toucher aux privilèges DRM |
 
 Changements suivant la racine :

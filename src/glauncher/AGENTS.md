@@ -137,10 +137,14 @@ leurs icônes, pour l'interface.
 - `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…),
   liaison (`Liaison` : USB/Bluetooth/Inconnue lue dans `sysfs`, adresse `uniq`
   quand elle existe) et famille
-- `src/pads.rs` — manettes Bluetooth via `bluetoothctl` (sans démon) :
-  inventaire, scan borné, appairage + confiance automatique, connexion,
-  déconnexion ; parsing testé des sorties `devices`/`info`/`scan`, batterie
-  BlueZ, filtre des manettes
+- `src/pads.rs` — adaptateur mince au-dessus du crate partagé
+  `gablue-pads` (`src/gablue-pads`) : manettes Bluetooth via `bluetoothctl`
+  (sans démon) — inventaire, scan borné, appairage + confiance automatique,
+  connexion, déconnexion (l'adaptateur réexporte aussi `oublier` du crate) ;
+  parsing/filtre/actions et tests vivent
+  dans `gablue-pads`, partagés avec `gpad` (même code BlueZ, `PR_SET_PDEATHSIG`
+  sur chaque commande) ; `pads.rs` ne garde que `duree_scan()` et
+  `scanner_async` local (`GLAUNCHER_BT_SCAN_SECS`)
 - `src/network.rs` — reseau filaire et Wi-Fi via `nmcli`/NetworkManager :
   lecture des interfaces et adresses IPv4, scan Wi-Fi à la demande, profils
   connus, connexion/déconnexion ; parsing `nmcli -t` testé (échappement SSID,
@@ -404,12 +408,17 @@ retour (retour aux Réglages si on venait de là, sinon à la bibliothèque).
   liste ; l'agent `NoInputNoOutput` couvre l'appairage Just Works des manettes
   (pas de code PIN interactif) ; la batterie n'apparaît que si BlueZ la
   publie (souvent manquante quand la manette est éteinte).
-- **Preuve headless** : tests unitaires de `src/pads.rs` sur les sorties
-  réelles capturées du poste (`devices`, `info` DualSense/DualShock 4, lignes
-  `[NEW]`/`[CHG]` de scan, batterie), l'état des actions et le verdict des
-  commandes (`Failed…` = échec même si `bluetoothctl` sort en 0) ; `cargo test`
-  couvre l'ensemble. Crochet de banc : `GLAUNCHER_PADS_DEMO=1` ouvre l'écran
-  au démarrage (inventaire BlueZ réel, sans scan).
+- **Logique partagée** : toute la logique BlueZ (parsing `devices`/`info`/
+  `scan`, filtre strict, familles, inventaire, actions et annulation) vit dans
+  le crate `src/gablue-pads`, le même que `gpad` (`btscan.rs` + page `MANETTES`
+  de l'overlay). Ne pas la recopier ici.
+- **Preuve headless** : tests unitaires du crate `src/gablue-pads` (sorties
+  réelles capturées du poste : `devices`, `info` DualSense/DualShock 4, lignes
+  `[NEW]`/`[CHG]` de scan, batterie ; filtre téléphone/casque/souris/clavier ;
+  actions et verdict des commandes `Failed…` = échec même si `bluetoothctl`
+  sort en 0) plus `pads::tests` de l'adaptateur ; `cargo test` couvre
+  l'ensemble. Crochet de banc : `GLAUNCHER_PADS_DEMO=1` ouvre l'écran au
+  démarrage (inventaire BlueZ réel, sans scan).
 
 ## Écran Réseau
 
