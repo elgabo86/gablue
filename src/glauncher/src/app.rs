@@ -34,7 +34,7 @@ use crate::favorites;
 use crate::recent;
 use crate::folders;
 use crate::gallery;
-use crate::gamepad::{PadButton, PadEvent, PadKind};
+use crate::gamepad::{Liaison, ManetteConnectee, PadButton, PadEvent, PadKind};
 use crate::index::{Index, Refresh};
 use crate::kwin;
 use crate::launch;
@@ -42,6 +42,7 @@ use crate::library::{self, ArtworkCache, Game, Kind};
 use crate::marquee;
 use crate::mode::Mode;
 use crate::music;
+use crate::pads;
 use crate::pergame;
 use crate::play;
 use crate::playtime;
@@ -716,6 +717,14 @@ pub enum Message {
     /// Page Réglages : ouverture, fermeture, navigation.
     SettingsOpen,
     SettingsClose,
+    /// Écran Manettes : inventaire Bluetooth, scan, synchronisation et
+    /// connexion/déconnexion.
+    ManettesOpen,
+    ManettesClose,
+    ManettesNav(i32),
+    ManettesAct,
+    ManettesChoose(usize),
+    ManettesEvenement(pads::Evenement),
     SettingsNav(i32),
     /// Croix : ajouter un dossier (ou entrer dans un dossier existant).
     SettingsAct,
@@ -1532,23 +1541,28 @@ impl Settings {
         self.dossiers.len() + 6
     }
 
+    /// Ligne « Manettes… » (ouvre l'écran de gestion des manettes).
+    fn ligne_manettes(&self) -> usize {
+        self.dossiers.len() + 7
+    }
+
     /// Ligne de la préférence d'écran (après « ajouter » et les dossiers).
     fn ligne_ecran(&self) -> usize {
-        self.dossiers.len() + 7
+        self.dossiers.len() + 8
     }
 
     /// Ligne « Oublier les jeux disparus », dernière de la page (entretien).
     fn ligne_oublier(&self) -> usize {
-        self.dossiers.len() + 8
+        self.dossiers.len() + 9
     }
 
     /// Ligne « Scanner les disques externes » (entretien).
     fn ligne_disques(&self) -> usize {
-        self.dossiers.len() + 9
+        self.dossiers.len() + 10
     }
 
     fn lignes(&self) -> usize {
-        self.dossiers.len() + 10
+        self.dossiers.len() + 11
     }
 
     /// Clé de `recorder.conf` d'une ligne de sortie, si c'en est une.
@@ -1563,12 +1577,54 @@ impl Settings {
     }
 }
 
+/// Écran Manettes : liste des manettes connectées (evdev) et des manettes
+/// Bluetooth connues (BlueZ), scan à proximité, synchronisation/confiance
+/// automatique, connexion et déconnexion. Aucune commande ne grabe les
+/// manettes : l'écran ne fait que lire l'état et piloter BlueZ.
+struct Manettes {
+    selected: usize,
+    appareils: Vec<pads::Appareil>,
+    scan_en_cours: bool,
+    /// Action en cours (adresse MAC, étape lisible) : une seule à la fois.
+    occupe: Option<(String, String)>,
+    /// Dernier retour affiché dans le panneau (texte, erreur).
+    message: Option<(String, bool)>,
+}
+
+impl Manettes {
+    fn nouveau() -> Self {
+        Self {
+            selected: 0,
+            appareils: Vec::new(),
+            scan_en_cours: false,
+            occupe: None,
+            message: None,
+        }
+    }
+
+    /// Remplace l'inventaire Bluetooth et borne la sélection.
+    fn inventaire(&mut self, appareils: Vec<pads::Appareil>) {
+        self.appareils = appareils;
+    }
+}
+
+/// Une ligne de l'écran Manettes : l'action de scan en tête, puis les manettes
+/// connectées (index dans `App::pads`), puis les appareils Bluetooth (MAC).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LigneManettes {
+    Scan,
+    Connectee(usize),
+    Bluetooth(String),
+}
+
 pub struct App {
     config: Config,
     /// Emplacement de `config.toml`, réécrit quand les dossiers changent.
     config_path: PathBuf,
     /// Page Réglages ouverte (aucune en jeu : le launcher est alors caché).
     settings: Option<Settings>,
+    /// Écran Manettes ouvert (par-dessus les Réglages s'il y a été ouvert).
+    manettes: Option<Manettes>,
     /// Poignée de la surveillance des dossiers (liste modifiable à chaud).
     watch: Option<crate::watch::Veille>,
     games: Vec<Game>,
@@ -1627,7 +1683,7 @@ pub struct App {
     pad: Option<PadKind>,
     /// Toutes les manettes connectées : en débrancher une ne doit pas effacer
     /// l'indicateur des autres.
-    pads: Vec<(PadKind, String)>,
+    pads: Vec<ManetteConnectee>,
     /// Dernier appui sur « retour » : deux appuis rapprochés quittent.
     back_press: Option<std::time::Instant>,
     /// L'invite « appuie encore sur retour » est affichée.
@@ -1958,6 +2014,7 @@ impl App {
             config,
             config_path,
             settings: None,
+            manettes: None,
             watch: Some(veille),
             games: Vec::new(),
             selected: 0,
@@ -2143,6 +2200,10 @@ impl App {
             }
             _ => {}
         }
+        // crochet de banc : écran Manettes (inventaire BlueZ réel, sans scan)
+        if std::env::var_os("GLAUNCHER_PADS_DEMO").is_some() {
+            tasks.push(Task::done(Message::ManettesOpen));
+        }
         // crochet de banc : menu des partages réseau (mDNS + SSH réels)
         if std::env::var_os("GLAUNCHER_SHARE_DEMO").is_some() {
             tasks.push(Task::done(Message::SharesMenu));
@@ -2230,6 +2291,7 @@ impl App {
             && self.active
             && self.fade < 0.999
             && self.view_menu.is_none()
+            && self.manettes.is_none()
             && self.sort_menu.is_none()
             && self.year_menu.is_none()
             && self.art_menu.is_none()
@@ -2339,6 +2401,7 @@ impl App {
             || self.page.is_some()
             || !matches!(self.config.view, ViewMode::Grid)
             || self.view_menu.is_some()
+            || self.manettes.is_some()
             || self.shares_menu.is_some()
             || self.sort_menu.is_some()
             || self.year_menu.is_some()
@@ -2862,6 +2925,7 @@ impl App {
             sig = (sig << 1) | u64::from(valeur);
         };
         bit(self.settings.is_some());
+        bit(self.manettes.is_some());
         bit(self.view_menu.is_some());
         bit(self.shares_menu.is_some());
         bit(self.sort_menu.is_some());
@@ -5077,6 +5141,47 @@ impl App {
                 self.settings = None;
                 Task::none()
             }
+            Message::ManettesOpen => {
+                if self.running.is_some() {
+                    return Task::none();
+                }
+                self.manettes = Some(Manettes::nouveau());
+                pads::inventaire_async(|ev| post(Message::ManettesEvenement(ev)));
+                Task::none()
+            }
+            Message::ManettesClose => {
+                self.manettes = None;
+                Task::none()
+            }
+            Message::ManettesNav(delta) => {
+                let total = self.manettes_lignes().len();
+                if let Some(manettes) = self.manettes.as_mut()
+                    && total > 0
+                {
+                    manettes.selected = (manettes.selected as i32 + delta)
+                        .clamp(0, total.saturating_sub(1) as i32)
+                        as usize;
+                }
+                Task::none()
+            }
+            Message::ManettesChoose(index) => {
+                let deja = self
+                    .manettes
+                    .as_ref()
+                    .is_some_and(|manettes| manettes.selected == index);
+                if deja {
+                    return Task::done(Message::ManettesAct);
+                }
+                let total = self.manettes_lignes().len();
+                if let Some(manettes) = self.manettes.as_mut()
+                    && index < total
+                {
+                    manettes.selected = index;
+                }
+                Task::none()
+            }
+            Message::ManettesAct => self.manettes_activer(),
+            Message::ManettesEvenement(ev) => self.manettes_evenement(ev),
             Message::SettingsNav(delta) => {
                 if let Some(settings) = self.settings.as_mut()
                     && settings.browser.is_none()
@@ -5152,6 +5257,10 @@ impl App {
                         "{} retiré de la liste",
                         retire
                     )));
+                }
+                // ligne manettes : ouvre l'écran de gestion des manettes
+                if settings.selected == settings.ligne_manettes() {
+                    return Task::done(Message::ManettesOpen);
                 }
                 // ligne écran : elle ne réagit qu'à gauche/droite
                 if settings.selected == settings.ligne_ecran() {
@@ -6390,6 +6499,268 @@ impl App {
     }
 
     /// (Re)monte le navigateur sur `chemin`, ligne 0 sélectionnée.
+    /// Lignes de l'écran Manettes : scan, puis manettes connectées, puis les
+    /// appareils Bluetooth qui ne sont pas déjà montrés comme connectés.
+    fn manettes_lignes(&self) -> Vec<LigneManettes> {
+        let mut lignes = vec![LigneManettes::Scan];
+        for index in 0..self.pads.len() {
+            lignes.push(LigneManettes::Connectee(index));
+        }
+        if let Some(manettes) = self.manettes.as_ref() {
+            for appareil in &manettes.appareils {
+                let deja = self.pads.iter().any(|pad| {
+                    pad.mac
+                        .as_deref()
+                        .is_some_and(|mac| mac.eq_ignore_ascii_case(&appareil.mac))
+                        || (appareil.connecte && pad.name.eq_ignore_ascii_case(&appareil.nom))
+                });
+                if !deja {
+                    lignes.push(LigneManettes::Bluetooth(appareil.mac.clone()));
+                }
+            }
+        }
+        lignes
+    }
+
+    fn manettes_borner(&mut self) {
+        let total = self.manettes_lignes().len();
+        if let Some(manettes) = self.manettes.as_mut() {
+            manettes.selected = if total == 0 {
+                0
+            } else {
+                manettes.selected.min(total - 1)
+            };
+        }
+    }
+
+    /// Adresse Bluetooth d'une manette connectée : `uniq` quand le firmware la
+    /// publie, sinon rapprochement par le nom avec l'inventaire BlueZ.
+    fn mac_connectee(&self, pad: &ManetteConnectee) -> Option<String> {
+        pad.mac.clone().or_else(|| {
+            self.manettes
+                .as_ref()?
+                .appareils
+                .iter()
+                .find(|appareil| appareil.nom.eq_ignore_ascii_case(&pad.name))
+                .map(|appareil| appareil.mac.clone())
+        })
+    }
+
+    /// Lance l'action de la ligne sélectionnée (Croix / Entrée / clic).
+    fn manettes_activer(&mut self) -> Task<Message> {
+        let Some(manettes) = self.manettes.as_ref() else {
+            return Task::none();
+        };
+        let Some(ligne) = self.manettes_lignes().get(manettes.selected).cloned() else {
+            return Task::none();
+        };
+        match ligne {
+            LigneManettes::Scan => {
+                if manettes.scan_en_cours {
+                    if let Some(manettes) = self.manettes.as_mut() {
+                        manettes.message =
+                            Some(("scan déjà en cours — laissez-le finir quelques secondes".into(), false));
+                    }
+                    return Task::none();
+                }
+                if let Some(manettes) = self.manettes.as_mut() {
+                    manettes.scan_en_cours = true;
+                    manettes.message = Some((
+                        "scan Bluetooth lancé — mettez la manette en mode appairage".into(),
+                        false,
+                    ));
+                }
+                pads::scanner_async(|ev| post(Message::ManettesEvenement(ev)));
+                Task::none()
+            }
+            LigneManettes::Connectee(index) => {
+                let Some(pad) = self.pads.get(index).cloned() else {
+                    return Task::none();
+                };
+                if pad.liaison != Liaison::Bluetooth {
+                    if let Some(manettes) = self.manettes.as_mut() {
+                        manettes.message = Some((
+                            format!(
+                                "{} : manette filaire ({}) — débranchez le câble pour la déconnecter",
+                                pad.name,
+                                pad.liaison.libelle()
+                            ),
+                            false,
+                        ));
+                    }
+                    return Task::none();
+                }
+                match self.mac_connectee(&pad) {
+                    Some(mac) => self.manettes_lancer(mac, pads::Action::Deconnecter),
+                    None => {
+                        if let Some(manettes) = self.manettes.as_mut() {
+                            manettes.message = Some((
+                                format!(
+                                    "{} : adresse Bluetooth introuvable — relancez le scan",
+                                    pad.name
+                                ),
+                                true,
+                            ));
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            LigneManettes::Bluetooth(mac) => {
+                let Some(appareil) = manettes
+                    .appareils
+                    .iter()
+                    .find(|appareil| appareil.mac == mac)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                self.manettes_lancer(mac, pads::action_pour(&appareil))
+            }
+        }
+    }
+
+    /// Démarre une action Bluetooth sur `mac` (une seule à la fois) dans un
+    /// fil de fond et affiche l'étape sur la ligne.
+    fn manettes_lancer(&mut self, mac: String, action: pads::Action) -> Task<Message> {
+        if action == pads::Action::Aucune {
+            return Task::none();
+        }
+        let Some(manettes) = self.manettes.as_ref() else {
+            return Task::none();
+        };
+        if let Some((en_cours, etape)) = manettes.occupe.as_ref() {
+            let message = format!("une action est déjà en cours : {etape} ({en_cours})");
+            if let Some(manettes) = self.manettes.as_mut() {
+                manettes.message = Some((message, false));
+            }
+            return Task::none();
+        }
+        let nom = manettes
+            .appareils
+            .iter()
+            .find(|appareil| appareil.mac == mac)
+            .map(|appareil| appareil.nom.clone())
+            .unwrap_or_else(|| mac.clone());
+        let initial = match action {
+            pads::Action::Synchroniser => "appairage…",
+            pads::Action::Connecter => "connexion…",
+            pads::Action::Deconnecter => "déconnexion…",
+            pads::Action::Aucune => return Task::none(),
+        };
+        if let Some(manettes) = self.manettes.as_mut() {
+            manettes.occupe = Some((mac.clone(), initial.to_string()));
+            manettes.message = Some((format!("{nom} : {initial}"), false));
+        }
+        match action {
+            pads::Action::Synchroniser => {
+                pads::appairer_async(mac, |ev| post(Message::ManettesEvenement(ev)));
+            }
+            pads::Action::Connecter => {
+                pads::connecter_async(mac, |ev| post(Message::ManettesEvenement(ev)));
+            }
+            pads::Action::Deconnecter => {
+                pads::deconnecter_async(mac, |ev| post(Message::ManettesEvenement(ev)));
+            }
+            pads::Action::Aucune => {}
+        }
+        Task::none()
+    }
+
+    /// Événements du fil Bluetooth : scan progressif, inventaire, étapes et fin
+    /// d'une action. L'inventaire est relu après chaque fin d'action pour que
+    /// les états (connectée, appairée, batterie) suivent la réalité.
+    fn manettes_evenement(&mut self, ev: pads::Evenement) -> Task<Message> {
+        let Some(manettes) = self.manettes.as_mut() else {
+            return Task::none();
+        };
+        let mut relire = false;
+        match ev {
+            pads::Evenement::ScanProgres { mac, nom } => {
+                if !manettes
+                    .appareils
+                    .iter()
+                    .any(|appareil| appareil.mac.eq_ignore_ascii_case(&mac))
+                {
+                    manettes.appareils.push(pads::Appareil {
+                        mac,
+                        famille: pads::famille(None, &nom),
+                        nom,
+                        apparie: false,
+                        connecte: false,
+                        trusted: false,
+                        batterie: None,
+                    });
+                }
+            }
+            pads::Evenement::ScanTermine(resultat) => {
+                manettes.scan_en_cours = false;
+                match resultat {
+                    Ok(liste) => {
+                        manettes.inventaire(liste);
+                        manettes.message = Some((
+                            format!(
+                                "{} manette(s) Bluetooth connue(s)",
+                                manettes.appareils.len()
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        manettes.message = Some((format!("scan Bluetooth : {err}"), true));
+                    }
+                }
+            }
+            pads::Evenement::Inventaire(resultat) => match resultat {
+                Ok(liste) => manettes.inventaire(liste),
+                Err(err) => {
+                    if manettes.message.is_none() {
+                        manettes.message = Some((format!("Bluetooth : {err}"), true));
+                    }
+                }
+            },
+            pads::Evenement::ActionEtape { mac, libelle } => {
+                if let Some((connu, etape)) = manettes.occupe.as_mut()
+                    && connu == &mac
+                {
+                    *etape = libelle.clone();
+                }
+                let nom = manettes
+                    .appareils
+                    .iter()
+                    .find(|appareil| appareil.mac == mac)
+                    .map(|appareil| appareil.nom.clone())
+                    .unwrap_or_else(|| mac.clone());
+                manettes.message = Some((format!("{nom} : {libelle}"), false));
+            }
+            pads::Evenement::ActionTerminee { mac, resultat } => {
+                if manettes
+                    .occupe
+                    .as_ref()
+                    .is_some_and(|(en_cours, _)| en_cours == &mac)
+                {
+                    manettes.occupe = None;
+                }
+                let nom = manettes
+                    .appareils
+                    .iter()
+                    .find(|appareil| appareil.mac == mac)
+                    .map(|appareil| appareil.nom.clone())
+                    .unwrap_or_else(|| mac.clone());
+                match resultat {
+                    Ok(ok) => manettes.message = Some((format!("{nom} : {ok}"), false)),
+                    Err(err) => manettes.message = Some((format!("{nom} : {err}"), true)),
+                }
+                relire = true;
+            }
+        }
+        self.manettes_borner();
+        if relire {
+            pads::inventaire_async(|ev| post(Message::ManettesEvenement(ev)));
+        }
+        Task::none()
+    }
+
     fn ouvrir_navigateur(&mut self, chemin: PathBuf, choix: Choix) {
         let entrees = folders::lister(&chemin);
         if let Some(settings) = self.settings.as_mut() {
@@ -7343,6 +7714,20 @@ impl App {
             };
         }
 
+        // écran MANETTES : il capte tout tant qu'il est ouvert (y compris
+        // par-dessus les Réglages, d'où sa priorité)
+        if self.manettes.is_some() {
+            return match &key {
+                keyboard::Key::Named(Named::Escape) => Task::done(Message::ManettesClose),
+                keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                    Task::done(Message::ManettesAct)
+                }
+                keyboard::Key::Named(Named::ArrowDown) => Task::done(Message::ManettesNav(1)),
+                keyboard::Key::Named(Named::ArrowUp) => Task::done(Message::ManettesNav(-1)),
+                _ => Task::none(),
+            };
+        }
+
         // page RÉGLAGES : elle capte tout tant qu'elle est ouverte
         if let Some(settings) = self.settings.as_ref() {
             if settings.browser.is_some() {
@@ -7582,26 +7967,38 @@ impl App {
 
     fn on_pad(&mut self, event: PadEvent) -> Task<Message> {
         match event {
-            PadEvent::Connected { kind, name } => {
-                self.pads.retain(|(_, known)| known != &name);
-                self.pads.push((kind, name));
-                if let Some((kind, _)) = self.pads.first() {
-                    self.pad = Some(*kind);
-                    self.glyphs = Glyphs::for_kind(*kind);
+            PadEvent::Connected {
+                kind,
+                name,
+                liaison,
+                mac,
+            } => {
+                self.pads.retain(|pad| pad.name != name);
+                self.pads.push(ManetteConnectee {
+                    kind,
+                    name,
+                    liaison,
+                    mac,
+                });
+                if let Some(pad) = self.pads.first() {
+                    self.pad = Some(pad.kind);
+                    self.glyphs = Glyphs::for_kind(pad.kind);
                 }
                 // une manette qui arrive prend la main : les glyphes suivent
                 self.input = Input::Pad;
+                self.manettes_borner();
                 Task::none()
             }
             PadEvent::Disconnected { name } => {
-                self.pads.retain(|(_, known)| known != &name);
+                self.pads.retain(|pad| pad.name != name);
                 match self.pads.first() {
-                    Some((kind, _)) => {
-                        self.pad = Some(*kind);
-                        self.glyphs = Glyphs::for_kind(*kind);
+                    Some(pad) => {
+                        self.pad = Some(pad.kind);
+                        self.glyphs = Glyphs::for_kind(pad.kind);
                     }
                     None => self.pad = None,
                 }
+                self.manettes_borner();
                 Task::none()
             }
             PadEvent::Button(button) => {
@@ -7702,6 +8099,16 @@ impl App {
                         PadButton::Down => Task::done(Message::PickerNav(Nav::Down)),
                         PadButton::PageUp => Task::done(Message::PickerNav(Nav::PageUp)),
                         PadButton::PageDown => Task::done(Message::PickerNav(Nav::PageDown)),
+                        _ => Task::none(),
+                    };
+                }
+                // écran MANETTES : Croix agit sur la ligne, Rond ferme
+                if self.manettes.is_some() {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::ManettesAct),
+                        PadButton::Back => Task::done(Message::ManettesClose),
+                        PadButton::Up => Task::done(Message::ManettesNav(-1)),
+                        PadButton::Down => Task::done(Message::ManettesNav(1)),
                         _ => Task::none(),
                     };
                 }
@@ -7995,6 +8402,9 @@ impl App {
         let mut menus: Element<'_, Message> = container(Row::new()).width(Fill).height(Fill).into();
         if self.settings.is_some() {
             menus = stack![menus, self.settings_view()].into();
+        }
+        if self.manettes.is_some() {
+            menus = stack![menus, self.manettes_view()].into();
         }
         if self.view_menu.is_some() {
             menus = stack![menus, self.view_menu_view()].into();
@@ -8303,11 +8713,16 @@ impl App {
         };
         ligne = ligne.push(status::vue_reseau(self.reseau, couleur));
         let mut montrees = 0;
-        for (kind, _) in self.pads.iter() {
+        for pad in self.pads.iter() {
             if montrees == 4 {
                 break;
             }
-            ligne = ligne.push(status::vue_manette(*kind));
+            // cliquer l'icône d'une manette ouvre l'écran de gestion (le
+            // coin des indicateurs est l'un des deux accès, avec Réglages)
+            ligne = ligne.push(
+                mouse_area(status::vue_manette(pad.kind))
+                    .on_press(Message::ManettesOpen),
+            );
             montrees += 1;
         }
         if self.pads.len() > montrees {
@@ -9446,6 +9861,255 @@ impl App {
         (((self.viewport.1 - 300.0) / 52.0).floor() as usize).max(4)
     }
 
+    /// Écran Manettes : scan Bluetooth, manettes connectées (USB/Bluetooth) et
+    /// appareils Bluetooth connus, avec batterie et action en un geste.
+    fn manettes_view(&self) -> Element<'_, Message> {
+        let Some(manettes) = self.manettes.as_ref() else {
+            return Row::new().into();
+        };
+        let lignes = self.manettes_lignes();
+        let total = lignes.len().max(1);
+        let selected = manettes.selected.min(total.saturating_sub(1));
+        let visibles = self.lignes_visibles().saturating_sub(1).max(4);
+        let (top, fin) = fenetre(selected, total, visibles);
+        let mut rows = Column::new().spacing(2);
+        let mut section = "";
+        for index in top..fin {
+            let choix = index == selected;
+            let courante = match lignes.get(index) {
+                Some(LigneManettes::Scan) => "Recherche",
+                Some(LigneManettes::Connectee(_)) => "Connectées",
+                Some(LigneManettes::Bluetooth(_)) | None => "Manettes Bluetooth",
+            };
+            if courante != section {
+                section = courante;
+                rows = rows.push(
+                    container(text(section).size(12).color(ACCENT)).width(Fill).padding(Padding {
+                        top: if index == top { 0.0 } else { 14.0 },
+                        right: 14.0,
+                        bottom: 4.0,
+                        left: 14.0,
+                    }),
+                );
+            }
+            let (nom, detail, etat, etat_couleur, action) = match lignes.get(index) {
+                Some(LigneManettes::Scan) => {
+                    let (etat, detail) = if manettes.scan_en_cours {
+                        (
+                            "scan en cours…".to_string(),
+                            "recherche des manettes à proximité (mode appairage)".to_string(),
+                        )
+                    } else {
+                        (
+                            "▸ scanner".to_string(),
+                            "manettes Bluetooth à proximité (10 s)".to_string(),
+                        )
+                    };
+                    (
+                        "Scanner les manettes Bluetooth".to_string(),
+                        detail,
+                        etat,
+                        if manettes.scan_en_cours { ACCENT } else { MUTED },
+                        "Scanner",
+                    )
+                }
+                Some(LigneManettes::Connectee(i)) => {
+                    let Some(pad) = self.pads.get(*i) else {
+                        continue;
+                    };
+                    let famille = match pad.kind {
+                        PadKind::Xbox => "Xbox",
+                        PadKind::Playstation => "PlayStation",
+                        PadKind::Other => "manette",
+                    };
+                    let batterie = manettes
+                        .appareils
+                        .iter()
+                        .find(|appareil| {
+                            pad.mac.as_deref().is_some_and(|mac| {
+                                mac.eq_ignore_ascii_case(&appareil.mac)
+                            }) || appareil.nom.eq_ignore_ascii_case(&pad.name)
+                        })
+                        .and_then(|appareil| appareil.batterie);
+                    let mut detail = format!("{famille} · {}", pad.liaison.libelle());
+                    if let Some(pourcent) = batterie {
+                        detail.push_str(&format!(" · batterie {pourcent} %"));
+                    }
+                    let action = if pad.liaison == Liaison::Bluetooth {
+                        "Déconnecter"
+                    } else {
+                        "Filaire"
+                    };
+                    (
+                        pad.name.clone(),
+                        detail,
+                        "connectée".to_string(),
+                        ACCENT,
+                        action,
+                    )
+                }
+                Some(LigneManettes::Bluetooth(mac)) => {
+                    let Some(appareil) = manettes
+                        .appareils
+                        .iter()
+                        .find(|appareil| &appareil.mac == mac)
+                    else {
+                        continue;
+                    };
+                    let famille = match appareil.famille {
+                        PadKind::Xbox => "Xbox",
+                        PadKind::Playstation => "PlayStation",
+                        PadKind::Other => "manette",
+                    };
+                    let mut detail = format!("{famille} · {}", appareil.mac);
+                    if let Some(pourcent) = appareil.batterie {
+                        detail.push_str(&format!(" · batterie {pourcent} %"));
+                    }
+                    let (etat, couleur) = if let Some((en_cours, etape)) =
+                        manettes.occupe.as_ref().filter(|(m, _)| m == &appareil.mac)
+                    {
+                        let _ = en_cours;
+                        (etape.clone(), ACCENT)
+                    } else if appareil.connecte {
+                        ("connectée".to_string(), ACCENT)
+                    } else if appareil.apparie {
+                        ("appairée".to_string(), MUTED)
+                    } else {
+                        ("non appairée".to_string(), MUTED)
+                    };
+                    let action = if manettes
+                        .occupe
+                        .as_ref()
+                        .is_some_and(|(m, _)| m == &appareil.mac)
+                    {
+                        "En cours…"
+                    } else {
+                        let action = pads::action_pour(appareil);
+                        pads::libelle_action(action)
+                    };
+                    (
+                        appareil.nom.clone(),
+                        detail,
+                        etat,
+                        couleur,
+                        action,
+                    )
+                }
+                None => continue,
+            };
+            let ligne = container(
+                column![
+                    row![
+                        text(nom)
+                            .size(17)
+                            .width(Fill)
+                            .color(if choix { Color::BLACK } else { TEXT }),
+                        text(etat)
+                            .size(13)
+                            .color(if choix { Color::BLACK } else { etat_couleur }),
+                        text(format!("  · {action}"))
+                            .size(13)
+                            .color(if choix { Color::BLACK } else { MUTED }),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(detail)
+                        .size(12)
+                        .color(if choix { Color::BLACK } else { MUTED }),
+                ]
+                .spacing(2),
+            )
+            .width(Fill)
+            .padding([9.0, 14.0])
+            .style(move |_| action_style(choix));
+            rows = rows.push(
+                mouse_area(ligne)
+                    .on_press(Message::ManettesChoose(index)),
+            );
+        }
+        if let Some((message, erreur)) = &manettes.message {
+            rows = rows.push(
+                container(
+                    text(message.clone())
+                        .size(13)
+                        .color(if *erreur { DANGER } else { ACCENT }),
+                )
+                .width(Fill)
+                .padding(Padding {
+                    top: 8.0,
+                    right: 14.0,
+                    bottom: 2.0,
+                    left: 14.0,
+                }),
+            );
+        }
+
+        let action_courante: &'static str = match lignes.get(selected) {
+            Some(LigneManettes::Scan) => "Scanner",
+            Some(LigneManettes::Connectee(i)) => self
+                .pads
+                .get(*i)
+                .map(|pad| {
+                    if pad.liaison == Liaison::Bluetooth {
+                        "Déconnecter"
+                    } else {
+                        "Filaire"
+                    }
+                })
+                .unwrap_or("Aucune action"),
+            Some(LigneManettes::Bluetooth(mac)) => manettes
+                .appareils
+                .iter()
+                .find(|appareil| &appareil.mac == mac)
+                .map(|appareil| pads::libelle_action(pads::action_pour(appareil)))
+                .unwrap_or("Aucune action"),
+            None => "Aucune action",
+        };
+        let glyphes: Vec<(&image::Handle, &'static str)> = vec![
+            (&self.glyphs.confirm, action_courante),
+            (&self.glyphs.back, "Fermer"),
+        ];
+        let aide = format!(
+            "Croix = {action_courante} · Rond = fermer · Haut/bas = choisir · la confiance est posée automatiquement (appairage et connexion)"
+        );
+        let panel = container(
+            column![
+                row![
+                    text("Manettes").size(28).color(TEXT).width(Fill),
+                    text(format!("{} / {}", selected + 1, total))
+                        .size(13)
+                        .color(MUTED),
+                ]
+                .align_y(Alignment::Center),
+                text(
+                    "Manettes connectées (USB et Bluetooth), scan à proximité, synchronisation (appairage + confiance) et connexion/déconnexion. Aucun grab : elles restent utilisables."
+                )
+                .size(13)
+                .color(MUTED),
+                rows,
+                self.aide_menu(&glyphes, &aide, false),
+            ]
+            .spacing(10),
+        )
+        .padding(24)
+        .width(Length::Fixed(820.0))
+        .style(|_| picker_panel_style());
+
+        container(panel)
+            .width(Fill)
+            .height(Fill)
+            .padding(24)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.9,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     /// Page Réglages : trois sections (dossiers de jeux, sortie, affichage).
     /// Les en-têtes ne sont pas sélectionnables : le curseur reste sur les
     /// lignes qui font quelque chose.
@@ -9472,6 +10136,8 @@ impl App {
                 "Sortie"
             } else if index <= settings.ligne_volume() {
                 "Son"
+            } else if index <= settings.ligne_manettes() {
+                "Manettes"
             } else if index <= settings.ligne_ecran() {
                 "Affichage"
             } else {
@@ -9656,6 +10322,30 @@ impl App {
                 continue;
             }
 
+            // section Manettes : ouvre l'écran dédié (liste, scan, appairage)
+            if index == settings.ligne_manettes() {
+                let ligne = container(
+                    row![
+                        text("Manettes…")
+                            .size(17)
+                            .width(Fill)
+                            .color(if selected { Color::BLACK } else { TEXT }),
+                        text(" ▸")
+                            .size(14)
+                            .color(if selected { Color::BLACK } else { MUTED }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .padding([11.0, 14.0])
+                .style(move |_| action_style(selected));
+                rows = rows.push(
+                    mouse_area(ligne)
+                        .on_press(if selected { Message::ManettesOpen } else { Message::Nothing }),
+                );
+                continue;
+            }
+
             // dernière ligne : l'écran du jeu (gauche/droite), pas un dossier
             if index == settings.ligne_ecran() {
                 let (_, libelle) = ECRANS[settings.ecran];
@@ -9811,6 +10501,8 @@ impl App {
             "Gauche/droite = volume de la musique, par pas de 5 % — 0 % la rend silencieuse sans la couper.".to_string()
         } else if settings.selected == settings.ligne_ecran() {
             "Gauche/droite = écran du jeu. « Comme Plasma » suit la disposition du bureau ; « Cloner » réplique l'écran principal sur les autres ; « Principal seul » éteint les autres — à la prochaine session de jeu.".to_string()
+        } else if settings.selected == settings.ligne_manettes() {
+            "Ouvre l'écran des manettes : connectées (USB et Bluetooth), scan Bluetooth à proximité, synchronisation (appairage + confiance automatique), connexion et déconnexion.".to_string()
         } else if settings.selected == settings.ligne_disques() {
             "Croix = activer ou couper le scan des disques externes branchés. Activé, un disque monté apporte ses jeux à la bibliothèque et son retrait les retire. La découverte est mémorisée : un disque déjà vu est reconnu instantanément.".to_string()
         } else if settings.selected == settings.ligne_oublier() {
@@ -9859,6 +10551,8 @@ impl App {
             ]
         } else if settings.selected == settings.ligne_oublier() {
             vec![(&self.glyphs.confirm, "Oublier"), (&self.glyphs.back, "Fermer")]
+        } else if settings.selected == settings.ligne_manettes() {
+            vec![(&self.glyphs.confirm, "Ouvrir"), (&self.glyphs.back, "Fermer")]
         } else if settings.selected == settings.ligne_volume()
             || settings.selected == settings.ligne_ecran()
             || settings.selected < settings.lignes()

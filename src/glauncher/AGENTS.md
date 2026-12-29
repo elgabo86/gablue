@@ -128,7 +128,13 @@ leurs icônes, pour l'interface.
 - `src/play.rs` — lecture d'un enregistrement : `mpv` plein écran piloté par
   socket IPC (pause, ±5 s, sortie), barre de progression en `osd-overlay` ASS
   (fil dédié), `PR_SET_PDEATHSIG` contre les films orphelins
-- `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…)
+- `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…),
+  liaison (`Liaison` : USB/Bluetooth/Inconnue lue dans `sysfs`, adresse `uniq`
+  quand elle existe) et famille
+- `src/pads.rs` — manettes Bluetooth via `bluetoothctl` (sans démon) :
+  inventaire, scan borné, appairage + confiance automatique, connexion,
+  déconnexion ; parsing testé des sorties `devices`/`info`/`scan`, batterie
+  BlueZ, filtre des manettes
 - `src/launch.rs` — construit la commande, refuse une seconde partie en console,
   lance le jeu, attend sa fin
 - `src/playtime.rs` — temps de jeu cumulé, dans les dossiers de sauvegardes
@@ -176,12 +182,12 @@ leurs icônes, pour l'interface.
 Le launcher porte ses propres réglages, **hors partie** (les réglages qu'on
 veut pendant une partie vivent dans `gpad`). Aujourd'hui : les **dossiers de
 jeux**, les **dossiers de sortie** (enregistrements, captures d'écran),
-l'**écran du jeu** et l'**entretien** (scan des disques externes, oubli des
-jeux disparus). Quatre sections titrées (Dossiers de jeux / Sortie /
-Affichage / Entretien), les en-têtes n'étant pas sélectionnables ; le compteur
-« position / total » et l'aide contextuelle suivent la ligne. Ouverture : `F2`
-au clavier, ou le menu des vues (triangle) → « Réglages… » — aucun bouton
-manette n'était libre.
+l'**écran du jeu**, l'accès aux **manettes** et l'**entretien** (scan des disques
+externes, oubli des jeux disparus). Six sections titrées (Dossiers de jeux /
+Sortie / Son / Manettes / Affichage / Entretien), les en-têtes n'étant pas
+sélectionnables ; le compteur « position / total » et l'aide contextuelle
+suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) →
+« Réglages… » — aucun bouton manette n'était libre.
 
 - **Liste** : « Ajouter un dossier… » puis les dossiers de `config.game_dirs`.
   `Croix`/Entrée choisit, `Carré` **arme** le retrait, `Rond`/Échap ferme.
@@ -259,6 +265,62 @@ manette n'était libre.
   conservés ; volume → `music_volume = 65`) ; la fenêtre glissante (`fenetre()`) remplace
   une zone défilante à état, donc rien à reconstruire d'un rendu à l'autre.
   `GLAUNCHER_RECORDER_CONF` redirige `recorder.conf` vers un bac à sable.
+
+## Écran Manettes
+
+Écran dédié dans le launcher, pilotable au clavier **et** à la manette, pour
+gérer les manettes sans quitter le launcher. Ouverture : ligne
+**« Manettes… »** des Réglages (`F2` puis Entrée/Croix) ou **clic sur une icône
+de manette** dans le coin bas droit (`etat_view`). Fermeture : Rond/Échap/
+retour (retour aux Réglages si on venait de là, sinon à la bibliothèque).
+
+- **Contenu** : ligne 0 **« Scanner les manettes Bluetooth »**, puis les
+  **manettes connectées** lues en direct dans `evdev` (famille Xbox /
+  PlayStation / autre, liaison **USB** ou **Bluetooth** d'après le chemin
+  `sysfs` — `uhid` = Bluetooth —, batterie quand BlueZ la publie), puis les
+  **appareils Bluetooth** connus de BlueZ (appairés, connectés ou repérés au
+  scan) avec nom, adresse MAC, famille, batterie et état (« connectée »,
+  « appairée », « non appairée »). Une manette Bluetooth connectée n'apparaît
+  qu'une fois (elle est dans « Connectées », pas en double dans la liste
+  Bluetooth).
+- **Commandes** : haut/bas (ou stick) choisit la ligne, **Croix/Entrée** agit,
+  **Rond/Échap** ferme ; le clic sélectionne puis, sur la ligne déjà
+  sélectionnée, agit comme Croix.
+  - Sur « Scanner » : lance `bluetoothctl --timeout 10 scan on` dans un fil de
+    fond ; les manettes repérées apparaissent au fil de l'eau, puis
+    l'inventaire complet est relu à la fin. Durée réglable au banc par
+    `GLAUNCHER_BT_SCAN_SECS` (1 à 60).
+  - Sur une manette **non appairée** : **Synchroniser** en un geste =
+    `bluetoothctl --agent NoInputNoOutput --timeout 25 pair MAC`, puis
+    `trust MAC` (confiance **automatique**), puis `connect MAC` ; le message
+    dit « appairée et connectée », ou la raison exacte de l'échec.
+  - Sur une manette **appairée** : **Connecter** (re-pose `trust` au passage
+    pour les manettes appairées hors du launcher, puis `connect`).
+  - Sur une manette **connectée** : **Déconnecter** (`bluetoothctl disconnect
+    MAC`). Une manette **filaire** (USB) est affichée mais n'a pas d'action de
+    service : débrancher le câble. Le launcher ne touche jamais aux nœuds
+    evdev des manettes : **aucun grab**, aucune coupure, le joueur reste libre
+    de s'en servir.
+- **Confiance automatique** : toute manette appairée rencontrée à
+  l'inventaire est `trust`ée sans geste séparé (`pads::lire_inventaire`), et
+  chaque appairage/connexion repose `trust` avant `connect`. C'est ce qui
+  autorise la reconnexion directe et le réveil par la manette.
+- **Limites assumées** : repose sur `bluetoothctl`/BlueZ (présent dans
+  l'image Gablue ; surcharge `BLUETOOTHCTL` pour le banc, comme `gpad`) ;
+  aucun démon ni service n'est ajouté ; le filtre des appareils garde les
+  manettes reconnues par BlueZ (`Icon: input-gaming`, vendor HID Sony/Microsoft/
+  Nintendo/8BitDo/0f0d) ou par un nom sans équivoque (`controller`,
+  `dualsense`, `dualshock`, `xbox`, `8bitdo`, `joy-con`, `manette`, `stadia`,
+  `switch pro`…) — un téléphone ou une enceinte Bluetooth n'encombre pas la
+  liste ; l'agent `NoInputNoOutput` couvre l'appairage Just Works des manettes
+  (pas de code PIN interactif) ; la batterie n'apparaît que si BlueZ la
+  publie (souvent manquante quand la manette est éteinte).
+- **Preuve headless** : tests unitaires de `src/pads.rs` sur les sorties
+  réelles capturées du poste (`devices`, `info` DualSense/DualShock 4, lignes
+  `[NEW]`/`[CHG]` de scan, batterie), l'état des actions et le verdict des
+  commandes (`Failed…` = échec même si `bluetoothctl` sort en 0) ; `cargo test`
+  couvre l'ensemble. Crochet de banc : `GLAUNCHER_PADS_DEMO=1` ouvre l'écran
+  au démarrage (inventaire BlueZ réel, sans scan).
 
 ## Galerie (captures, enregistrements, replays)
 
