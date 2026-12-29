@@ -381,10 +381,12 @@ test -f /etc/yum.repos.d/docker-ce.repo && sed -i 's@enabled=1@enabled=0@g' /etc
 
 # Dépôts tiers restants (aligné Bazzite finalize + Aurora e66edf47) :
 # l'image ne doit embarquer aucun dépôt tiers actif après le build.
-dnf5 -y config-manager disable \
-    'fedora-multimedia*' \
-    'fedora-rar*' \
-    'terra*' || true
+# Une passe par motif : config-manager disable échoue sur toute la commande
+# si un seul motif ne matche aucun dépôt, et --create-missing-dir est requis
+# si /etc/dnf/repos.override.d manque (sinon aucun dépôt n'est désactivé).
+for repo_pattern in 'fedora-multimedia*' 'fedora-rar*' 'terra*'; do
+    dnf5 -y config-manager disable --create-missing-dir "$repo_pattern" || true
+done && unset -v repo_pattern
 
 # fedora-cisco-openh264 : modifier le fichier vendor plutôt que créer un
 # override dans /etc (comme Aurora e66edf47) ; reste activable ponctuellement
