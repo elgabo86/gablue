@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Assistance à distance — Gablue</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0b0e14; --panel:#121722; --border:#263044; --text:#e8edf5; --muted:#9aa7bd; --accent:#5b8def; --danger:#e06b6b; }
+    * { box-sizing: border-box; }
+    html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.45 system-ui, sans-serif; }
+    body { display:flex; flex-direction:column; min-height:100vh; }
+    header { display:flex; align-items:center; gap:12px; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--border); }
+    header h1 { margin:0; font-size:15px; font-weight:700; }
+    #peer { color:var(--muted); font-size:13px; }
+    #status { margin-left:auto; color:var(--muted); font-size:13px; }
+    main { flex:1; display:flex; align-items:center; justify-content:center; padding:16px; position:relative; }
+    #landing { max-width:520px; padding:26px; border:1px solid var(--border); border-radius:12px; background:var(--panel); text-align:center; }
+    #landing h2 { margin:0 0 10px; font-size:18px; }
+    #landing p { margin:6px 0; color:var(--muted); }
+    #landing .refused { color:var(--danger); font-weight:700; }
+    #stage { display:none; width:100%; height:100%; flex-direction:column; gap:8px; }
+    #toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    #toolbar button, #toolbar label { font:inherit; }
+    button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:6px 11px; font-weight:600; cursor:pointer; }
+    button.secondary { background:#171d2b; border:1px solid var(--border); }
+    button:disabled { opacity:.4; cursor:default; }
+    #clipStatus { color:var(--muted); font-size:12px; }
+    #view { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#000; border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+    canvas { max-width:100%; max-height:100%; width:auto; height:auto; display:block; outline:none; cursor:default; }
+    #waiting { color:var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Assistance à distance Gablue</h1>
+    <span id="peer"></span>
+    <span id="status">initialisation…</span>
+  </header>
+  <main>
+    <section id="landing">
+      <h2 id="landingTitle">Assistance à distance</h2>
+      <p id="landingText">Vérification du lien…</p>
+    </section>
+    <section id="stage">
+      <div id="toolbar">
+        <label><input type="checkbox" id="clipToggle"> Partager le presse-papiers texte</label>
+        <button id="clipCopy" class="secondary" disabled>Copier ici</button>
+        <button id="clipPaste" class="secondary" disabled>Coller ici</button>
+        <span id="clipStatus"></span>
+      </div>
+      <div id="view">
+        <canvas id="canvas" tabindex="0"></canvas>
+        <div id="waiting">En attente de la première image…</div>
+      </div>
+    </section>
+  </main>
+  <script>
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const landing = $("landing"), stage = $("stage"), statusEl = $("status"), peerEl = $("peer");
+  const canvas = $("canvas"), ctx = canvas.getContext("2d");
+  const clipToggle = $("clipToggle"), clipCopy = $("clipCopy"), clipPaste = $("clipPaste"), clipStatus = $("clipStatus");
+  const params = new URLSearchParams(location.search);
+  const token = params.get("token") || "";
+  const MAX_CLIP = 256 * 1024;
+  let ws = null, lastRemoteClip = "", wsClosed = false;
+  let videoDecoder = null, videoConfig = null, videoConfigKey = "";
+  let sps = new Uint8Array(), pps = new Uint8Array();
+  let rxVideoBytes = 0, lastAckBytes = 0, lastAckAt = 0;
+  let awaitingKey = false, lastKeyReq = 0;
+  let audioEnabled = false, audioDecoder = null, audioCtx = null, nextAudioTime = 0;
+
+  function setLanding(title, text, refused = false) {
+    $("landingTitle").textContent = title;
+    const p = $("landingText");
+    p.textContent = text;
+    p.className = refused ? "refused" : "";
+    landing.style.display = "block";
+    stage.style.display = "none";
+  }
+  function setStatus(text) { statusEl.textContent = text; }
+
+  function hexBytes(hex) {
+    const out = new Uint8Array((hex || "").length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  function makeAvcC(s, p) {
+    const arr = new Uint8Array(11 + 2 + s.length + 1 + 2 + p.length);
+    let i = 0;
+    arr[i++] = 1; arr[i++] = s[1]; arr[i++] = s[2]; arr[i++] = s[3];
+    arr[i++] = 0xFF; arr[i++] = 0xE1;
+    arr[i++] = (s.length >> 8) & 0xff; arr[i++] = s.length & 0xff;
+    arr.set(s, i); i += s.length;
+    arr[i++] = 1;
+    arr[i++] = (p.length >> 8) & 0xff; arr[i++] = p.length & 0xff;
+    arr.set(p, i);
+    return arr;
+  }
+  function splitNalUnits(u8) {
+    const nals = [];
+    const n = u8.length;
+    function findStart(from) {
+      for (let j = from; j + 2 < n; j++) {
+        if (u8[j] === 0 && u8[j + 1] === 0) {
+          if (u8[j + 2] === 1) return j + 3;
+          if (u8[j + 2] === 0 && j + 3 < n && u8[j + 3] === 1) return j + 4;
+        }
+      }
+      return -1;
+    }
+    let cur = findStart(0);
+    while (cur >= 0 && cur < n) {
+      const next = findStart(cur);
+      nals.push({ type: u8[cur] & 0x1f, start: cur, end: next >= 0 ? next : n });
+      cur = next;
+    }
+    return nals;
+  }
+  function annexbToAvcc(u8, nals) {
+    const keep = nals.filter((x) => x.type !== 7 && x.type !== 8 && x.type !== 9);
+    let total = 0;
+    for (const nal of keep) total += 4 + (nal.end - nal.start);
+    const out = new Uint8Array(total);
+    let o = 0;
+    for (const nal of keep) {
+      const len = nal.end - nal.start;
+      out[o++] = (len >>> 24) & 0xff; out[o++] = (len >>> 16) & 0xff;
+      out[o++] = (len >>> 8) & 0xff; out[o++] = len & 0xff;
+      out.set(u8.subarray(nal.start, nal.end), o);
+      o += len;
+    }
+    return out;
+  }
+  function videoInit(msg) {
+    sps = hexBytes(msg.sps || ""); pps = hexBytes(msg.pps || "");
+    const w = Number(msg.width) || 0, h = Number(msg.height) || 0;
+    const codec = msg.codec || "avc1.42E01E";
+    const key = `${codec}|${w}x${h}|${msg.sps || ""}|${msg.pps || ""}`;
+    if (videoDecoder && videoConfigKey === key && videoDecoder.state !== "closed") {
+      awaitingKey = false; return;
+    }
+    if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; }
+    if (typeof VideoDecoder === "undefined") { setStatus("WebCodecs indisponible (Chromium requis)"); return; }
+    videoConfig = { codec, codedWidth: w, codedHeight: h, optimizeForLatency: true };
+    if (sps.length && pps.length) videoConfig.description = makeAvcC(sps, pps);
+    videoConfigKey = key;
+    videoDecoder = new VideoDecoder({
+      output: (frame) => {
+        if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+          canvas.width = frame.displayWidth; canvas.height = frame.displayHeight;
+        }
+        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        frame.close();
+        $("waiting").style.display = "none";
+      },
+      error: (e) => { setStatus("Erreur décodage : " + (e && e.message ? e.message : e)); awaitingKey = true; },
+    });
+    try { videoDecoder.configure(videoConfig); } catch (e) { setStatus("Config décodeur : " + e); }
+    awaitingKey = false;
+  }
+  function requestKey() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = performance.now();
+    if (now - lastKeyReq < 500) return;
+    lastKeyReq = now;
+    ws.send(JSON.stringify({ t: "keyframe" }));
+  }
+  function sendAck(force) {
+    if (!ws || ws.readyState !== WebSocket.OPEN || rxVideoBytes === 0) return;
+    const now = performance.now();
+    if (!force && (rxVideoBytes === lastAckBytes || now - lastAckAt < 6)) return;
+    lastAckBytes = rxVideoBytes; lastAckAt = now;
+    ws.send(JSON.stringify({ t: "ws_ack", v: rxVideoBytes }));
+  }
+  setInterval(() => sendAck(false), 50);
+  function handleBinary(buf) {
+    if (!buf || buf.byteLength < 14) return;
+    const dv = new DataView(buf), kind = dv.getUint8(0), seq = dv.getUint32(1, true), flags = dv.getUint8(13);
+    const payload = new Uint8Array(buf, 14);
+    if (kind === 1) {
+      rxVideoBytes += buf.byteLength;
+      if (rxVideoBytes - lastAckBytes >= 32768) sendAck(false);
+      if (!videoDecoder) return;
+      const key = (flags & 1) === 1, avcc = (flags & 2) === 2;
+      if (awaitingKey) { if (!key) { requestKey(); return; } awaitingKey = false; }
+      try {
+        let data = payload;
+        if (!avcc) data = annexbToAvcc(payload, splitNalUnits(payload));
+        videoDecoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: seq * 1000, data }));
+      } catch (e) { awaitingKey = true; requestKey(); }
+    } else if (kind === 2 && audioDecoder && audioEnabled && audioCtx) {
+      try { audioDecoder.decode(new EncodedAudioChunk({ type: "key", timestamp: seq * 10000, data: payload })); } catch (_) {}
+    }
+  }
+  function initAudio(msg) {
+    if (!audioEnabled || typeof AudioDecoder === "undefined") return;
+    try {
+      if (!audioCtx) audioCtx = new AudioContext({ sampleRate: Number(msg.sampleRate) || 48000 });
+      if (audioDecoder) { try { audioDecoder.close(); } catch (_) {} }
+      audioDecoder = new AudioDecoder({
+        output: (ad) => {
+          try {
+            const ch = ad.numberOfChannels, sr = ad.sampleRate, n = ad.numberOfFrames;
+            const buf = audioCtx.createBuffer(ch, n, sr);
+            for (let c = 0; c < ch; c++) { const tmp = new Float32Array(n); ad.copyTo(tmp, { planeIndex: c, format: "f32-planar" }); buf.copyToChannel(tmp, c); }
+            const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
+            const now = audioCtx.currentTime; if (nextAudioTime < now) nextAudioTime = now + 0.02;
+            src.start(nextAudioTime); nextAudioTime += buf.duration;
+          } catch (_) {}
+          ad.close();
+        },
+        error: () => {},
+      });
+      audioDecoder.configure({ codec: msg.codec || "opus", sampleRate: Number(msg.sampleRate) || 48000, numberOfChannels: Number(msg.channels) || 2 });
+    } catch (_) { audioDecoder = null; }
+  }
+  function sendInput(msg) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try { ws.send(JSON.stringify(msg)); } catch (_) {}
+  }
+  function startStream(grant) {
+    setLanding("Connexion…", "Établissement du flux…");
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws?grant=${encodeURIComponent(grant)}`);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      landing.style.display = "none"; stage.style.display = "flex";
+      setStatus("connecté");
+      clipToggle.dispatchEvent(new Event("change"));
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") { handleBinary(ev.data); return; }
+      let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      const typ = msg.t || msg.type || "";
+      if (typ === "hello") {
+        peerEl.textContent = msg.peer ? "Tu contrôles le poste de " + msg.peer : "Tu contrôles le poste aidé";
+        setStatus(`${msg.width || "?"}×${msg.height || "?"} · ${msg.audio ? "son" : "sans son"}`);
+        sendInput({ t: "audio", enabled: false });
+      } else if (typ === "video_init") videoInit(msg);
+      else if (typ === "audio_init") initAudio(msg);
+      else if (typ === "ws_pong") {}
+      else if (typ === "clipboard") {
+        lastRemoteClip = String(msg.text || "").slice(0, MAX_CLIP);
+        clipCopy.disabled = !clipToggle.checked || !lastRemoteClip;
+        if (clipToggle.checked) clipStatus.textContent = `presse-papiers distant prêt (${lastRemoteClip.length} car.)`;
+      } else if (typ === "kind") {
+        if (msg.kind === "virtual" && msg.width && msg.height) sendInput({ t: "resize", width: msg.width, height: msg.height });
+      } else if (typ === "resize_ack") {}
+    };
+    ws.onclose = () => {
+      wsClosed = true;
+      if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} }
+      setLanding("Session terminée", "La session d'assistance est terminée. Ce lien n'est plus valable.", false);
+      setStatus("déconnecté");
+    };
+    ws.onerror = () => setStatus("erreur réseau");
+  }
+  async function poll(token) {
+    for (;;) {
+      let resp, msg;
+      try {
+        resp = await fetch("/api/assistance/status?token=" + encodeURIComponent(token), { cache: "no-store" });
+        msg = await resp.json();
+      } catch (_) { setStatus("serveur indisponible"); await new Promise(r => setTimeout(r, 1000)); continue; }
+      if (msg.state === "pending") {
+        const left = Math.max(0, Math.ceil(Number(msg.expires_in) || 0));
+        setLanding("Demande envoyée", `En attente d'acceptation sur le poste aidé… (${left} s)`);
+        await new Promise(r => setTimeout(r, 500));
+        continue;
+      }
+      if (msg.state === "accepted" && msg.grant) { startStream(msg.grant); return; }
+      if (msg.state === "refused" || msg.state === "expired") {
+        setLanding("Demande refusée", "La demande d'assistance a été refusée ou a expiré.", true);
+        setStatus("refusé");
+        return;
+      }
+      if (resp.status === 401 || resp.status === 410 || msg.state === "invalid" || msg.state === "ended") {
+        setLanding("Lien invalide ou expiré", "Ce lien d'assistance n'est plus valable.", true);
+        setStatus("invalide");
+        return;
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+  }
+  async function main() {
+    if (!token) { setLanding("Lien invalide ou expiré", "Ce lien d'assistance est incomplet.", true); return; }
+    let resp, msg;
+    try {
+      resp = await fetch("/api/assistance/request?token=" + encodeURIComponent(token), { method: "POST", cache: "no-store" });
+      msg = await resp.json();
+    } catch (_) { setLanding("Serveur indisponible", "Réessayez dans un instant.", true); return; }
+    if (!resp.ok) {
+      if (msg.state === "refused" || msg.state === "expired") setLanding("Demande refusée", "La demande d'assistance a été refusée ou a expiré.", true);
+      else setLanding("Lien invalide ou expiré", "Ce lien d'assistance n'est plus valable.", true);
+      setStatus("invalide");
+      return;
+    }
+    setLanding("Demande envoyée", "En attente d'acceptation sur le poste aidé…");
+    await poll(token);
+  }
+
+  // --- entrée souris / clavier (mêmes messages que le client natif) ---
+  let pendingMove = null, rafPending = false;
+  function flushMove() {
+    rafPending = false;
+    if (!pendingMove || !ws || ws.readyState !== WebSocket.OPEN) return;
+    sendInput({ t: "mouse", kind: "move", abs: pendingMove });
+    pendingMove = null;
+  }
+  function relPos(ev) {
+    const r = canvas.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+  }
+  canvas.addEventListener("pointermove", (ev) => {
+    if (ev.pointerType && ev.pointerType !== "mouse") return;
+    pendingMove = relPos(ev);
+    if (!rafPending) { rafPending = true; requestAnimationFrame(flushMove); }
+  });
+  canvas.addEventListener("pointerdown", (ev) => {
+    canvas.focus();
+    const btn = ev.button === 0 ? 0 : ev.button === 1 ? 1 : ev.button === 2 ? 2 : ev.button === 3 ? 3 : 4;
+    sendInput({ t: "mouse", kind: "button", button: btn, down: true });
+    ev.preventDefault();
+  });
+  window.addEventListener("pointerup", (ev) => {
+    const btn = ev.button === 0 ? 0 : ev.button === 1 ? 1 : ev.button === 2 ? 2 : ev.button === 3 ? 3 : 4;
+    sendInput({ t: "mouse", kind: "button", button: btn, down: false });
+  });
+  canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  canvas.addEventListener("wheel", (ev) => {
+    const dy = ev.deltaY === 0 ? 0 : Math.sign(ev.deltaY) * Math.max(1, Math.min(5, Math.round(Math.abs(ev.deltaY) / 100) || 1));
+    const dx = ev.deltaX === 0 ? 0 : Math.sign(ev.deltaX) * Math.max(1, Math.min(5, Math.round(Math.abs(ev.deltaX) / 100) || 1));
+    if (dx || dy) sendInput({ t: "mouse", kind: "wheel", dx, dy });
+    ev.preventDefault();
+  }, { passive: false });
+  window.addEventListener("keydown", (ev) => {
+    if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    sendInput({ t: "key", code: ev.code, down: true });
+    if (!["F5", "F11", "F12"].includes(ev.key)) ev.preventDefault();
+  });
+  window.addEventListener("keyup", (ev) => {
+    if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+    sendInput({ t: "key", code: ev.code, down: false });
+  });
+
+  // --- presse-papiers (API Clipboard, geste utilisateur requis, plafonné) ---
+  function syncClipboardToggle() {
+    const on = clipToggle.checked && ws && ws.readyState === WebSocket.OPEN;
+    sendInput({ t: "clipboard_enabled", enabled: !!on });
+    clipCopy.disabled = !on || !lastRemoteClip;
+    clipPaste.disabled = !on;
+    if (!on) clipStatus.textContent = "";
+  }
+  clipToggle.addEventListener("change", syncClipboardToggle);
+  clipCopy.addEventListener("click", async () => {
+    if (!lastRemoteClip) return;
+    try { await navigator.clipboard.writeText(lastRemoteClip); clipStatus.textContent = "texte distant copié dans ce navigateur"; }
+    catch (_) { clipStatus.textContent = "copie refusée par le navigateur"; }
+  });
+  clipPaste.addEventListener("click", async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text) return;
+      if (text.length > MAX_CLIP) { clipStatus.textContent = "texte trop gros (plafond 256 Ko)"; return; }
+      sendInput({ t: "clipboard", text });
+      clipStatus.textContent = "texte envoyé au poste aidé";
+    } catch (_) { clipStatus.textContent = "lecture refusée par le navigateur"; }
+  });
+
+  main();
+  </script>
+</body>
+</html>

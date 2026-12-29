@@ -12,7 +12,7 @@ Gablue est une distribution immuable personnalisée basée sur **Fedora Kinoite*
 - **NVIDIA** : Support des pilotes NVIDIA closed et open-source via akmods
 - **Virtualisation** : Mode DX avec Docker, Libvirt, QEMU
 - **Gaming** : Optimisations poussées (Gamescope, MangoHud, schedulers)
-- **gremote** : bureau Plasma distant d'un poste Gablue — serveur `gremote-streamd` (screencast KWin + VAAPI/Opus) et client natif `gremote-client` sur un même cœur de streaming que Gshine (`src/gshine/core`), tunnel SSH et machinerie de session conservée (détail → `files/system/AGENTS.md`)
+- **gremote** : bureau Plasma distant d'un poste Gablue — serveur `gremote-streamd` (screencast KWin + VAAPI/Opus) et client natif `gremote-client` sur un même cœur de streaming que Gshine (`src/gshine/core`), tunnel SSH et machinerie de session conservée ; mode assistance à la demande (lien Cloudflare éphémère, jeton à usage unique, consentement local, bandeau/arrêt d'urgence) (détail → `files/system/AGENTS.md`)
 - **Gshine** : serveur de streaming de jeux local (`.lgp`/`.wgp`) dans un navigateur — gamescope headless, PipeWire + H.264 VAAPI + Opus, WebSocket/WebCodecs, manettes virtuelles uinput, clavier/souris XTest, tunnel HTTPS à la demande, `.desktop` et icône (détail → `src/gshine/AGENTS.md`)
 
 ## Variantes d'images

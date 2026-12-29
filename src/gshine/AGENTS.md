@@ -36,11 +36,12 @@ core/src/media.rs      capture PipeWire/Pulse, encodeur H.264 VAAPI direct (help
 core/src/gst_helper.py helper GStreamer persistant (key/bitrate/scale/fps à chaud + plafond max-fps PTS)
 core/src/stream.rs     file vidéo bornée, fenêtre en vol acquittée, SessionQuality, session encodeur par spectateur, audio Opus
 core/src/settings.rs   réglages et courbes de qualité ; core/src/auth.rs constant_eq/token_from_query ; core/src/util.rs
-remote/src/bin/streamd.rs  gremote-streamd : screencast KWin + fake_input + WS /ws?token= + audio/bureau + presse-papiers
+remote/src/bin/streamd.rs  gremote-streamd : screencast KWin + fake_input + WS /ws?token= + audio/bureau + presse-papiers (+ --assistance : consentement local, page web, jeton à usage unique)
 remote/src/bin/client/     gremote-client : main.rs, proto.rs (WS), decoder.rs (GStreamer), audio.rs (Opus→pacat), render.rs
 remote/src/{kwin,output,keymap,clipboard}.rs  pont KWin Wayland, kscreen-doctor, mapping DOM→evdev, wl-clipboard
 server.py              lanceur mince -> binaire Rust (mêmes arguments, alias d'env)
 web/index.html,app.js,adaptive.js  client WS+WebCodecs + Gamepad API -> WebSocket
+web/assistance.html    page du mode assistance à la demande (embarquée dans gremote-streamd par include_str!)
 tests/fake_game.py     cible X11 de test : image animée + état de la manette virtuelle
 tests/rust_common.py   harnais Python d'intégration (démarre le binaire Rust sur port libre)
 tests/                 harnais Python/Node headless (python3 système : websockets, evdev, PIL/Xlib, Playwright)
@@ -92,6 +93,37 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   pendant la peinture. `gst_helper.py` accepte aussi un `max-fps` optionnel
   (argv[6], 0 = aucun) qui plafonne par sonde temporelle sur les PTS
   (algorithme à échéance, ~60 i/s moyen de 60 à 240 Hz source).
+- **Mode assistance à la demande (TK-17)** : `gremote-streamd --assistance`
+  (lancé par `gremote --serve --assistance` depuis Gablue Manager, jamais par
+  SSH) ne démarre **aucune** capture KWin/PipeWire ni pipeline encodé avant
+  l'acceptation locale : `start_kwin_session()` n'est appelé que dans
+  `POST /api/assistance/decision?action=accept`. Jeton de lien (stdin) à usage
+  unique, expirant après 45 min (`GREMOTE_ASSISTANCE_TTL_SECS` pour les bancs),
+  demande en attente unique avec délai 45 s
+  (`GREMOTE_ASSISTANCE_CONSENT_SECS`) ; lien refusé/expiré/consommé invalidé
+  (`410`), jamais rejoué. Jeton d'administration local (variable
+  `GREMOTE_ASSISTANCE_ADMIN`, en-tête `X-Assist-Admin`) pour
+  `GET /api/assistance/local-status` et `POST /api/assistance/decision` ;
+  `GREMOTE_ASSISTANCE_BIND` permet le repli Tailscale/LAN (défaut
+  `127.0.0.1`). Routes : `/` sert `web/assistance.html` (aucune info sensible
+  avant acceptation), `POST /api/assistance/request?token=` passe
+  `waiting → pending`, `GET /api/assistance/status?token=` rend `pending` puis
+  remet **une fois** un `grant` à l'acceptation (`accepted`) et répond ensuite
+  `410` (jeton consommé) ; `POST /api/assistance/decision?action=refuse|accept`
+  (admin) mène à `refused`/`accepted` et démarre la capture seulement pour
+  `accept`. Le WebSocket exige le `grant` (usage unique, une seule connexion à
+  la fois ; deuxième connexion `409`/`401`), ajoute `peer` (nom d'hôte) au
+  `hello` seulement après acceptation, puis la déconnexion du dépanneur envoie
+  `InputEvent::Reset` (`fake_input`) et arrête le serveur (`ended`, nettoyage
+  habituel). Aucun jeton complet dans les journaux (`…abcd` seulement dans le
+  statut admin pour la boîte locale). La page `assistance.html` décode le
+  H.264 WebCodecs (AVCC/Annex B), l'Opus si le serveur en envoie, envoie les
+  mêmes messages `key`/`mouse`/`ws_ack` que le client de référence, propose le
+  presse-papiers texte par boutons « Copier ici »/« Coller ici » + interrupteur
+  (plafond 256 Ko, jamais silencieux) et affiche « Tu contrôles le poste de X »
+  d'après le `hello`. Elle est embarquée dans le binaire par `include_str!`
+  (`src/gshine/web/assistance.html`) ; le mode classique (sans `--assistance`)
+  garde la capture immédiate et l'auth `token`.
 - **Intégration gremote** : `files/system/all/usr/bin/gremote` garde la
   machinerie de session (`gremote-session@`, drop-in KWin `--virtual`,
   polkit) et lance `gremote-streamd` avec `GREMOTE_STREAMD_BIN` /

@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -32,7 +32,7 @@ use gshine_core::stream::{
     audio_session_task, stale_audio_packet, video_can_send, video_inflight_window,
     video_session_thread, OutMsg, SessionQuality, VideoBacklog, VideoCtl,
 };
-use gshine_core::util::{log, now_ms};
+use gshine_core::util::{log, now_epoch, now_ms, token_urlsafe};
 use gremote_stream::clipboard::{ClipboardCmd, ClipboardHandle, MAX_CLIP_BYTES};
 use gremote_stream::keymap::evdev_for_code;
 use gremote_stream::kwin::{
@@ -41,6 +41,9 @@ use gremote_stream::kwin::{
 use gremote_stream::output;
 
 const KEY_INT_MAX_FPS: u32 = 60;
+/// Durée de vie d'un lien d'assistance (secondes) et délai d'acceptation.
+const ASSISTANCE_TTL_SECS: f64 = 45.0 * 60.0;
+const CONSENT_TIMEOUT_SECS: f64 = 45.0;
 
 struct Config {
     port: u16,
@@ -54,6 +57,11 @@ struct Config {
     audio: bool,
     clipboard: bool,
     keep_alive: bool,
+    /// Mode assistance à la demande : consentement local avant toute capture,
+    /// page web servie sur `/`, jeton de lien à usage unique (TK-17).
+    assistance: bool,
+    admin_token: String,
+    bind: String,
 }
 
 struct ServerState {
@@ -73,6 +81,8 @@ struct ServerState {
     /// Bascule physique → virtuel (écran disparu) : notifiée au client pour
     /// qu'il reprenne le redimensionnement de la sortie virtuelle.
     kind_broadcast: tokio::sync::broadcast::Sender<String>,
+    /// État du consentement en mode assistance (ignoré en mode classique).
+    consent: Mutex<Consent>,
     ever_connected: AtomicBool,
     shutdown: Notify,
     next_source_id: AtomicU64,
@@ -103,6 +113,7 @@ fn parse_args() -> Config {
     let mut audio = true;
     let mut clipboard = true;
     let mut keep_alive = false;
+    let mut assistance = false;
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let val = |i: &mut usize, name: &str| -> String {
@@ -126,9 +137,11 @@ fn parse_args() -> Config {
             "--no-audio" => audio = false,
             "--no-clipboard" => clipboard = false,
             "--keep-alive" => keep_alive = true,
+            "--assistance" => assistance = true,
             "-h" | "--help" => {
                 println!("gremote-streamd --port N --token-stdin --kind virtual|physical [--force-virtual]");
                 println!("  [--width W] [--height H] [--scale S] [--quality 0-100] [--no-audio] [--no-clipboard] [--keep-alive]");
+                println!("  [--assistance]  (admin : GREMOTE_ASSISTANCE_ADMIN, bind : GREMOTE_ASSISTANCE_BIND)");
                 std::process::exit(0);
             }
             other => die(&format!("option inconnue : {}", other)),
@@ -141,6 +154,24 @@ fn parse_args() -> Config {
     if kind != "virtual" && kind != "physical" {
         die("--kind attend virtual ou physical");
     }
+    let admin_token = if assistance {
+        let token = std::env::var("GREMOTE_ASSISTANCE_ADMIN").unwrap_or_default();
+        if token.len() < 16 {
+            die("--assistance : GREMOTE_ASSISTANCE_ADMIN manquant ou trop court");
+        }
+        token
+    } else {
+        String::new()
+    };
+    let bind = if assistance {
+        let value = std::env::var("GREMOTE_ASSISTANCE_BIND").unwrap_or_else(|_| "127.0.0.1".into());
+        if value.parse::<std::net::IpAddr>().is_err() {
+            die("GREMOTE_ASSISTANCE_BIND invalide");
+        }
+        value
+    } else {
+        "127.0.0.1".into()
+    };
     Config {
         port,
         token,
@@ -153,6 +184,9 @@ fn parse_args() -> Config {
         audio,
         clipboard,
         keep_alive,
+        assistance,
+        admin_token,
+        bind,
     }
 }
 
@@ -204,6 +238,73 @@ fn start_capture(
     let source = CaptureSource::start(id, node, sink, 7680, 4320, KEY_INT_MAX_FPS, audio_enabled, false)?;
     state_live.attach(source.clone());
     Ok(source)
+}
+
+/// Démarre la capture KWin/PipeWire réelle (screencast + encodeur). En mode
+/// assistance, appelée uniquement après acceptation locale.
+fn start_kwin_session(state: &Arc<ServerState>) -> Result<(), String> {
+    let config = &state.config;
+    let mode = if config.force_virtual {
+        KwinMode::ForceVirtual
+    } else if config.kind == "virtual" {
+        KwinMode::Virtual
+    } else {
+        KwinMode::Physical
+    };
+    let (ev_tx, ev_rx) = mpsc::channel::<KwinEvent>();
+    let kwin_cfg = KwinConfig {
+        mode,
+        width: config.width,
+        height: config.height,
+        scale: config.scale,
+    };
+    let bridge = KwinBridge::spawn(kwin_cfg, ev_tx)?;
+    let first_event = ev_rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|_| "KWin n'a pas fourni de flux screencast (délai dépassé)".to_string())?;
+    let (node_id, serial, output_name, virtual_output) = match first_event {
+        KwinEvent::SourceReady {
+            node_id,
+            serial,
+            output_name,
+            virtual_output,
+        } => (node_id, serial, output_name, virtual_output),
+        KwinEvent::Error { message } => return Err(message),
+        KwinEvent::SourceClosed { reason } => return Err(format!("flux fermé d'emblée : {}", reason)),
+    };
+    log(
+        "KWIN",
+        &format!(
+            "screencast prêt : nœud {} (serial {}) sur {} ({})",
+            node_id,
+            serial,
+            output_name,
+            if virtual_output { "virtuelle" } else { "physique" }
+        ),
+    );
+    if virtual_output && !config.force_virtual {
+        if let Err(e) = output::resize_virtual(&output_name, config.width, config.height) {
+            log("RESIZE", &format!("taille initiale non appliquée : {}", e));
+        }
+    }
+    if state.audio_enabled {
+        log("AUDIO", &format!("capture du moniteur de {}", state.audio_sink));
+    }
+    let source = start_capture(
+        &state.live,
+        0,
+        node_id,
+        &serial,
+        &state.audio_sink,
+        state.audio_enabled,
+    )?;
+    *state.kwin.lock().unwrap() = Some(bridge);
+    *state.current_source.lock().unwrap() = Some(source);
+    *state.output_name.lock().unwrap() = output_name;
+    state.is_virtual.store(virtual_output, Ordering::SeqCst);
+    *state.capture_size.lock().unwrap() = (config.width, config.height);
+    spawn_kwin_events_thread(state.clone(), ev_rx);
+    Ok(())
 }
 
 fn spawn_kwin_events_thread(
@@ -283,6 +384,284 @@ fn spawn_kwin_events_thread(
         .unwrap_or_else(|| std::thread::spawn(|| {}))
 }
 
+/// État du consentement d'une session d'assistance. Aucune capture n'est
+/// ouverte tant qu'il n'est pas `accepted` ; le lien est à usage unique.
+#[derive(Clone)]
+struct Consent {
+    /// waiting | pending | accepted | refused | expired | invalid | ended
+    phase: String,
+    started_at: f64,
+    expires_at: f64,
+    pending_until: f64,
+    grant: Option<String>,
+    grant_valid: bool,
+    link_consumed: bool,
+    ws_active: bool,
+    session_started: bool,
+}
+
+fn env_secs(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| *v >= 0.5 && *v <= 86400.0)
+        .unwrap_or(default)
+}
+
+impl Consent {
+    fn new(now: f64) -> Self {
+        Self {
+            phase: "waiting".into(),
+            started_at: now,
+            expires_at: now + env_secs("GREMOTE_ASSISTANCE_TTL_SECS", ASSISTANCE_TTL_SECS),
+            pending_until: 0.0,
+            grant: None,
+            grant_valid: false,
+            link_consumed: false,
+            ws_active: false,
+            session_started: false,
+        }
+    }
+
+    fn tick(&mut self, now: f64) -> bool {
+        if matches!(self.phase.as_str(), "refused" | "expired" | "invalid" | "ended") {
+            return false;
+        }
+        if self.phase == "waiting" || self.phase == "pending" {
+            if now >= self.expires_at {
+                self.phase = "expired".into();
+                return true;
+            }
+            if self.phase == "pending" && now >= self.pending_until {
+                self.phase = "expired".into();
+                return true;
+            }
+            return false;
+        }
+        if self.phase == "accepted" && now >= self.expires_at {
+            self.phase = "ended".into();
+            self.grant_valid = false;
+            return true;
+        }
+        false
+    }
+}
+
+fn snippet(token: &str) -> String {
+    let tail: String = token.chars().rev().take(4).collect::<String>().chars().rev().collect();
+    format!("…{}", tail)
+}
+
+fn admin_ok(state: &ServerState, headers: &HeaderMap) -> bool {
+    headers
+        .get("x-assist-admin")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| constant_eq(v.as_bytes(), state.config.admin_token.as_bytes()))
+        .unwrap_or(false)
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "le poste aidé".to_string())
+}
+
+async fn assistance_index(State(state): State<Arc<ServerState>>) -> Response {
+    if !state.config.assistance {
+        return ws_response(StatusCode::NOT_FOUND, "introuvable");
+    }
+    let mut response = Html(include_str!("../../../web/assistance.html")).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn assistance_request(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !state.config.assistance {
+        return ws_response(StatusCode::NOT_FOUND, "introuvable");
+    }
+    let token = query.get("token").cloned().unwrap_or_default();
+    if !constant_eq(token.as_bytes(), state.config.token.as_bytes()) {
+        return assistance_json(StatusCode::UNAUTHORIZED, json!({"state": "invalid"}));
+    }
+    let now = now_epoch();
+    let mut consent = state.consent.lock().unwrap();
+    consent.tick(now);
+    match consent.phase.as_str() {
+        "waiting" => {
+            let timeout = env_secs("GREMOTE_ASSISTANCE_CONSENT_SECS", CONSENT_TIMEOUT_SECS);
+            consent.phase = "pending".into();
+            consent.pending_until = now + timeout;
+            log(
+                "ASSISTANCE",
+                &format!(
+                    "demande reçue, acceptation attendue {} s",
+                    timeout.ceil() as u64
+                ),
+            );
+            assistance_json(
+                StatusCode::OK,
+                json!({"state": "pending", "expires_in": timeout}),
+            )
+        }
+        "pending" => assistance_json(
+            StatusCode::OK,
+            json!({"state": "pending", "expires_in": (consent.pending_until - now).max(0.0)}),
+        ),
+        "accepted" => assistance_json(StatusCode::GONE, json!({"state": "invalid"})),
+        other => assistance_json(StatusCode::GONE, json!({"state": other})),
+    }
+}
+
+async fn assistance_status(
+    State(state): State<Arc<ServerState>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !state.config.assistance {
+        return ws_response(StatusCode::NOT_FOUND, "introuvable");
+    }
+    let token = query.get("token").cloned().unwrap_or_default();
+    if !constant_eq(token.as_bytes(), state.config.token.as_bytes()) {
+        return assistance_json(StatusCode::UNAUTHORIZED, json!({"state": "invalid"}));
+    }
+    let now = now_epoch();
+    let mut consent = state.consent.lock().unwrap();
+    consent.tick(now);
+    match consent.phase.as_str() {
+        "waiting" | "pending" => assistance_json(
+            StatusCode::OK,
+            json!({
+                "state": consent.phase,
+                "expires_in": (consent.pending_until - now).max(0.0),
+            }),
+        ),
+        "accepted" if !consent.link_consumed => {
+            let grant = consent.grant.clone().unwrap_or_default();
+            consent.link_consumed = true;
+            assistance_json(StatusCode::OK, json!({"state": "accepted", "grant": grant}))
+        }
+        "accepted" => assistance_json(StatusCode::GONE, json!({"state": "invalid"})),
+        other => assistance_json(StatusCode::GONE, json!({"state": other})),
+    }
+}
+
+async fn assistance_local_status(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.config.assistance {
+        return ws_response(StatusCode::NOT_FOUND, "introuvable");
+    }
+    if !admin_ok(&state, &headers) {
+        return ws_response(StatusCode::UNAUTHORIZED, "refusé");
+    }
+    let now = now_epoch();
+    let mut consent = state.consent.lock().unwrap();
+    consent.tick(now);
+    assistance_json(
+        StatusCode::OK,
+        json!({
+            "state": consent.phase,
+            "since": consent.started_at,
+            "pending_until": consent.pending_until,
+            "snippet": snippet(&state.config.token),
+            "link_consumed": consent.link_consumed,
+            "ws_active": consent.ws_active,
+            "session_started": consent.session_started,
+            "now": now,
+        }),
+    )
+}
+
+async fn assistance_decision(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !state.config.assistance {
+        return ws_response(StatusCode::NOT_FOUND, "introuvable");
+    }
+    if !admin_ok(&state, &headers) {
+        return ws_response(StatusCode::UNAUTHORIZED, "refusé");
+    }
+    let action = query.get("action").cloned().unwrap_or_default();
+    let now = now_epoch();
+    {
+        let mut consent = state.consent.lock().unwrap();
+        consent.tick(now);
+        if consent.phase != "pending" {
+            return assistance_json(
+                StatusCode::CONFLICT,
+                json!({"state": consent.phase.clone()}),
+            );
+        }
+        if action == "refuse" {
+            consent.phase = "refused".into();
+            log("ASSISTANCE", "demande refusée par le poste aidé");
+            return assistance_json(StatusCode::OK, json!({"state": "refused"}));
+        }
+        if action != "accept" {
+            return ws_response(StatusCode::BAD_REQUEST, "action inconnue");
+        }
+    }
+    // Acceptation : la capture KWin/PipeWire ne démarre qu'ici (jamais avant).
+    let started = {
+        let state_clone = state.clone();
+        tokio::task::spawn_blocking(move || start_kwin_session(&state_clone)).await
+    };
+    match started {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            let mut consent = state.consent.lock().unwrap();
+            consent.phase = "refused".into();
+            log("ASSISTANCE", &format!("capture impossible après acceptation : {}", e));
+            return assistance_json(StatusCode::INTERNAL_SERVER_ERROR, json!({"state": "refused"}));
+        }
+        Err(_) => {
+            let mut consent = state.consent.lock().unwrap();
+            consent.phase = "refused".into();
+            return assistance_json(StatusCode::INTERNAL_SERVER_ERROR, json!({"state": "refused"}));
+        }
+    }
+    let mut consent = state.consent.lock().unwrap();
+    if consent.phase != "pending" && consent.phase != "accepted" {
+        // Le délai a pu expirer pendant le démarrage : ne pas laisser un flux
+        // actif sans consentement valide.
+        log("ASSISTANCE", "délai expiré pendant le démarrage — arrêt");
+        state.shutdown.notify_one();
+        return assistance_json(StatusCode::GONE, json!({"state": "expired"}));
+    }
+    let grant = token_urlsafe(24);
+    consent.phase = "accepted".into();
+    consent.grant = Some(grant);
+    consent.grant_valid = true;
+    consent.link_consumed = false;
+    consent.session_started = true;
+    if state.config.clipboard {
+        state.clipboard_enabled.store(true, Ordering::SeqCst);
+    }
+    log("ASSISTANCE", "connexion acceptée sur le poste aidé");
+    assistance_json(StatusCode::OK, json!({"state": "accepted"}))
+}
+
+fn assistance_json(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, body.to_string()).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
 fn ws_response(status: StatusCode, body: &str) -> Response {
     (status, body.to_string()).into_response()
 }
@@ -304,6 +683,35 @@ async fn ws_handler(
     let cookie = headers
         .get(axum::http::header::COOKIE)
         .and_then(|v| v.to_str().ok());
+    if state.config.assistance {
+        let grant = query
+            .get("grant")
+            .or_else(|| query.get("token"))
+            .cloned()
+            .unwrap_or_default();
+        let mut consent = state.consent.lock().unwrap();
+        consent.tick(now_epoch());
+        let valid = consent.phase == "accepted"
+            && consent.grant_valid
+            && !consent.ws_active
+            && consent
+                .grant
+                .as_deref()
+                .map(|g| constant_eq(grant.as_bytes(), g.as_bytes()))
+                .unwrap_or(false);
+        if !valid {
+            let status = if consent.ws_active {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::UNAUTHORIZED
+            };
+            return ws_response(status, "jeton invalide ou déjà utilisé");
+        }
+        consent.grant_valid = false;
+        consent.ws_active = true;
+        drop(consent);
+        return ws.on_upgrade(move |socket| handle_ws(socket, state));
+    }
     let token = token_from_query(Some(&raw_query), auth_header, cookie)
         .or_else(|| query.get("token").cloned());
     let ok = token
@@ -341,7 +749,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
 
     let clip_rx = state.clipboard_broadcast.subscribe();
     let kind_rx = state.kind_broadcast.subscribe();
-    let welcome = json!({
+    let mut welcome = json!({
         "t": "hello",
         "kind": if state.is_virtual.load(Ordering::SeqCst) { "virtual" } else { "physical" },
         "width": w,
@@ -349,6 +757,11 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         "audio": state.audio_enabled,
         "clipboard": state.config.clipboard,
     });
+    if state.config.assistance {
+        if let Some(obj) = welcome.as_object_mut() {
+            obj.insert("peer".into(), json!(hostname()));
+        }
+    }
     let _ = out_tx.send(OutMsg::Text(welcome.to_string()));
     if state.audio_enabled {
         let audio_init = json!({
@@ -501,10 +914,22 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
     if let Some(handle) = audio_handle {
         handle.abort();
     }
+    if state.config.assistance {
+        // La perte du dépanneur coupe immédiatement l'injection (relâche les
+        // touches/boutons éventuellement enfoncés) puis termine la session.
+        state.kwin_send(KwinCmd::Input(InputEvent::Reset));
+        {
+            let mut consent = state.consent.lock().unwrap();
+            consent.phase = "ended".into();
+            consent.ws_active = false;
+            consent.grant_valid = false;
+        }
+        log("ASSISTANCE", "dépanneur déconnecté — fin de session");
+    }
     let _ = out_tx.send(OutMsg::Close);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
     log("WS", "client déconnecté");
-    if !state.config.keep_alive {
+    if !state.config.keep_alive || state.config.assistance {
         state.shutdown.notify_one();
     }
 }
@@ -692,87 +1117,36 @@ async fn main() {
     log(
         "APP",
         &format!(
-            "gremote-streamd — bureau distant (session {}, {}x{}@{}x, qualité {} → {} kbit/s)",
-            effective_kind, config.width, config.height, config.scale, config.quality, bitrate / 1000
+            "gremote-streamd — {} (session {}, {}x{}@{}x, qualité {} → {} kbit/s)",
+            if config.assistance {
+                "assistance à distance"
+            } else {
+                "bureau distant"
+            },
+            effective_kind,
+            config.width,
+            config.height,
+            config.scale,
+            config.quality,
+            bitrate / 1000
         ),
     );
 
-    let (ev_tx, ev_rx) = mpsc::channel::<KwinEvent>();
-    let mode = if config.force_virtual {
-        KwinMode::ForceVirtual
-    } else if config.kind == "virtual" {
-        KwinMode::Virtual
-    } else {
-        KwinMode::Physical
-    };
-    let kwin_cfg = KwinConfig {
-        mode,
-        width: config.width,
-        height: config.height,
-        scale: config.scale,
-    };
-    let bridge = match KwinBridge::spawn(kwin_cfg, ev_tx) {
-        Ok(b) => b,
-        Err(e) => die(&e),
-    };
-    let first_event = match ev_rx.recv_timeout(Duration::from_secs(10)) {
-        Ok(ev) => ev,
-        Err(_) => die("KWin n'a pas fourni de flux screencast (délai dépassé)"),
-    };
-    let (node_id, serial, output_name, virtual_output) = match first_event {
-        KwinEvent::SourceReady {
-            node_id,
-            serial,
-            output_name,
-            virtual_output,
-        } => (node_id, serial, output_name, virtual_output),
-        KwinEvent::Error { message } => die(&message),
-        KwinEvent::SourceClosed { reason } => die(&format!("flux fermé d'emblée : {}", reason)),
-    };
-    log(
-        "KWIN",
-        &format!(
-            "screencast prêt : nœud {} (serial {}) sur {} ({})",
-            node_id,
-            serial,
-            output_name,
-            if virtual_output { "virtuelle" } else { "physique" }
-        ),
-    );
-
-    // Session virtuelle : applique d'emblée la taille annoncée (16:9) pour que
-    // le bureau et le flux aient le format attendu, avant même le client.
-    if virtual_output && !config.force_virtual {
-        if let Err(e) = output::resize_virtual(&output_name, config.width, config.height) {
-            log("RESIZE", &format!("taille initiale non appliquée : {}", e));
-        }
+    let audio_sink = if config.audio { default_sink() } else { String::new() };
+    let audio_enabled = config.audio && !audio_sink.is_empty();
+    if config.audio && audio_sink.is_empty() {
+        log("AUDIO", "aucun puits audio par défaut — son désactivé");
     }
-
-    let audio_enabled = if config.audio {
-        let sink = default_sink();
-        if sink.is_empty() {
-            log("AUDIO", "aucun puits audio par défaut — son désactivé");
-            false
-        } else {
-            log("AUDIO", &format!("capture du moniteur de {}", sink));
-            true
-        }
-    } else {
-        false
-    };
-    let audio_sink = if audio_enabled { default_sink() } else { String::new() };
-
     let live = Arc::new(LiveSource::new(audio_enabled));
-    let source = match start_capture(&live, 0, node_id, &serial, &audio_sink, audio_enabled) {
-        Ok(s) => s,
-        Err(e) => die(&e),
-    };
 
     let (clipboard_broadcast, _) = tokio::sync::broadcast::channel::<String>(16);
     let broadcast_tx = clipboard_broadcast.clone();
     let clipboard = if config.clipboard {
+        // En assistance, le thread ne fait rien tant qu'il n'est pas activé
+        // après acceptation (aucune lecture du presse-papiers avant).
+        let initial = !config.assistance;
         Some(ClipboardHandle::spawn(
-            true,
+            initial,
             Arc::new(move |text: String| {
                 let _ = broadcast_tx.send(text);
             }),
@@ -789,25 +1163,30 @@ async fn main() {
         .map(|c| c.tx.clone())
         .unwrap_or_else(|| mpsc::channel::<ClipboardCmd>().0);
 
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", config.port)).await {
+    let bind_ip = config
+        .bind
+        .parse::<std::net::IpAddr>()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    let listener = match tokio::net::TcpListener::bind(std::net::SocketAddr::new(bind_ip, config.port)).await {
         Ok(l) => l,
-        Err(e) => die(&format!("écoute 127.0.0.1:{} impossible : {}", config.port, e)),
+        Err(e) => die(&format!("écoute {}:{} impossible : {}", bind_ip, config.port, e)),
     };
     let addr: SocketAddr = listener.local_addr().unwrap_or_else(|_| {
-        SocketAddr::from(([127, 0, 0, 1], config.port))
+        SocketAddr::new(bind_ip, config.port)
     });
     let init_w = config.width;
     let init_h = config.height;
+    let initial_virtual = config.force_virtual || config.kind == "virtual";
     let state = Arc::new(ServerState {
         config,
         live: live.clone(),
-        kwin: Mutex::new(Some(bridge)),
-        current_source: Mutex::new(Some(source)),
+        kwin: Mutex::new(None),
+        current_source: Mutex::new(None),
         audio_sink,
         audio_enabled,
         bitrate,
-        output_name: Mutex::new(output_name),
-        is_virtual: AtomicBool::new(virtual_output),
+        output_name: Mutex::new(String::new()),
+        is_virtual: AtomicBool::new(initial_virtual),
         capture_size: Mutex::new((init_w, init_h)),
         clipboard_tx,
         clipboard_enabled,
@@ -816,11 +1195,45 @@ async fn main() {
             let (tx, _) = tokio::sync::broadcast::channel::<String>(16);
             tx
         },
+        consent: Mutex::new(Consent::new(now_epoch())),
         ever_connected: AtomicBool::new(false),
         shutdown: Notify::new(),
         next_source_id: AtomicU64::new(1),
     });
-    let _ = spawn_kwin_events_thread(state.clone(), ev_rx);
+    if !state.config.assistance {
+        if let Err(e) = start_kwin_session(&state) {
+            die(&e);
+        }
+    } else {
+        // Mode assistance : aucune capture avant acceptation ; une tâche
+        // surveille l'expiration du lien et de la demande en attente.
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let now = now_epoch();
+                let (changed, phase) = {
+                    let mut consent = st.consent.lock().unwrap();
+                    let before = consent.phase.clone();
+                    consent.tick(now);
+                    (consent.phase != before, consent.phase.clone())
+                };
+                if changed {
+                    match phase.as_str() {
+                        "expired" => {
+                            log("ASSISTANCE", "demande ou lien expiré — invalidé");
+                        }
+                        "ended" => {
+                            log("ASSISTANCE", "lien ou session expiré — arrêt");
+                            st.shutdown.notify_one();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+    }
 
     {
         let mut out = std::io::stdout();
@@ -833,7 +1246,12 @@ async fn main() {
     }
 
     let app = Router::new()
+        .route("/", get(assistance_index))
         .route("/ws", get(ws_handler))
+        .route("/api/assistance/request", post(assistance_request))
+        .route("/api/assistance/status", get(assistance_status))
+        .route("/api/assistance/decision", post(assistance_decision))
+        .route("/api/assistance/local-status", get(assistance_local_status))
         .with_state(state.clone());
     let serve = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

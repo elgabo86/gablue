@@ -42,6 +42,11 @@ fenêtre : plusieurs postes peuvent être traités en même temps.
   --tray-stop-remote PID
       Arrête la session distante du PID (état partagé `sessions.py`), utilisée
       par le clic/menu de l'icône. Mode interne, sans affichage.
+  --assistance
+      Mode assistance à distance à la demande : confirmation explicite, lien
+      temporaire Cloudflare (ou repli Tailscale/LAN), boîte d'acceptation
+      locale, bandeau « Assistance en cours » et arrêt d'urgence. Aucune
+      capture avant acceptation. Mode bureau (affichage requis).
 
 Modes sans fenêtre principale (utilisés par gwine) :
   --progress --title T [--subtitle T] [--auto-close-success] -- commande…
@@ -157,6 +162,10 @@ def main() -> int:
         from . import sessions
 
         return sessions.main_stop(args[1] if len(args) > 1 else "")
+    if args == ["--assistance"]:
+        from .assistance import run_assistance
+
+        return run_assistance()
     if any(arg in ("-h", "--help") for arg in head):
         print(HELP)
         return 0

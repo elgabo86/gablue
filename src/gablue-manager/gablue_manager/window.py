@@ -405,6 +405,9 @@ class MainWindow(QMainWindow):
         self.local_config.wifi_powersave_requested.connect(
             self.open_local_wifi_powersave
         )
+        self.local_config.assistance_requested.connect(
+            self.open_assistance
+        )
         # Le même état que le panneau d'accès : menu Réseau et panneau se
         # mettent à jour ensemble, jamais l'un sans l'autre.
 
@@ -2965,6 +2968,14 @@ class MainWindow(QMainWindow):
         if host is None:
             return
         TailscaleDialog(self, host).exec()
+
+    def open_assistance(self) -> None:
+        """Lance le mode assistance à distance (confirmation dans le processus dédié)."""
+        if not instance.spawn(instance.manager_command() + ["--assistance"]):
+            QMessageBox.critical(
+                self, "Assistance à distance",
+                "Impossible de lancer le mode assistance.",
+            )
 
     def open_local_wifi_powersave(self) -> None:
         WifiPowersaveDialog(self).exec()

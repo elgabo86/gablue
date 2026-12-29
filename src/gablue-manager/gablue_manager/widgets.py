@@ -1547,6 +1547,7 @@ class LocalConfigMenu(QMenu):
     session_mode_requested = Signal()
     tailscale_requested = Signal()
     wifi_powersave_requested = Signal()
+    assistance_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__("Configuration", parent)
@@ -1617,6 +1618,10 @@ class LocalConfigMenu(QMenu):
             "Écran de connexion…", self.login_screen_requested.emit
         )
 
+        self.addSeparator()
+        self.addAction(
+            "Autoriser l'assistance à distance…", self.assistance_requested.emit
+        )
         self.addSeparator()
         self.addAction(
             "Nettoyer le système…", self.clean_requested.emit

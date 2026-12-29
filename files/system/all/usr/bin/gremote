@@ -46,6 +46,7 @@ SSH_PORT_SET=0        # 1 si -p/--port ou « hôte:port » a fixé le port
 CLIENT_LAUNCH=1       # 1 = lancer gremote-client automatiquement
 NOSTART=0             # 1 = ne pas créer de session si l'hôte n'en a pas
 QUALITY=75            # qualité d'encodage 0-100 (débit cible proportionnel)
+ASSISTANCE=0          # 1 = serveur en mode assistance à la demande (TK-17)
 
 # =============================================================================
 # SECTION 2 : AIDE
@@ -302,6 +303,10 @@ while [ $# -gt 0 ]; do
             ;;
         --serve)
             SERVE=1
+            shift
+            ;;
+        --assistance)
+            ASSISTANCE=1
             shift
             ;;
         -p|--port)
@@ -747,6 +752,7 @@ PY
     [ "$force_virtual" -eq 1 ] && streamd_args+=(--force-virtual)
     [ "$AUDIO" -eq 0 ] && streamd_args+=(--no-audio)
     [ "$CLIPBOARD" -eq 0 ] && streamd_args+=(--no-clipboard)
+    [ "$ASSISTANCE" -eq 1 ] && streamd_args+=(--assistance)
 
     # La session SSH qui a lancé ce --serve a-t-elle disparu ? sshd reparente
     # alors le processus à PID 1. gremote-streamd, lui, ne s'arrête pas si le
