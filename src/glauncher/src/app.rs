@@ -153,6 +153,18 @@ const PADDING: f32 = 12.0;
 const PAGE_PADDING_X: f32 = 26.0;
 const SCROLLBAR_GUTTER: f32 = 16.0;
 const PAGE_PADDING_X_RIGHT: f32 = PAGE_PADDING_X + SCROLLBAR_GUTTER;
+/// Largeur maximale de la colonne de la vue Liste : sur grand écran elle reste
+/// un bloc centré (ni étirée aux bords ni carte fantôme à droite).
+const LIST_MAX_WIDTH: f32 = 1120.0;
+
+/// Largeur réelle de la colonne Liste pour une fenêtre donnée : toute la
+/// largeur utile sur petit écran, bornée à [`LIST_MAX_WIDTH`] ensuite. Marge
+/// symétrique (`PAGE_PADDING_X` des deux côtés) pour un centrage exact.
+fn list_column_width(window_width: f32) -> f32 {
+    (window_width - 2.0 * PAGE_PADDING_X)
+        .max(1.0)
+        .min(LIST_MAX_WIDTH)
+}
 /// Marge entre le bord de la case (la place réservée dans la grille) et la
 /// boîte visible : la vignette rétrécit d'autant et l'air entre les boîtes
 /// augmente, sans toucher au nombre de colonnes (demandé, 20/11).
@@ -9848,23 +9860,20 @@ impl App {
                         max: (viewport.content_bounds().height - viewport.bounds().height).max(0.0),
                     })
                     .into(),
-                ViewMode::List => row![
-                    scrollable(self.list())
-                        .id(self.scroll_id.clone())
-                        .style(barre_style(self.barre))
-                        .height(Fill)
-                        .width(Length::FillPortion(3))
-                        .on_scroll(|viewport| Message::Scrolled {
-                            offset: viewport.absolute_offset().y,
-                            max: (viewport.content_bounds().height - viewport.bounds().height)
-                                .max(0.0),
-                        }),
-                    container(self.preview())
-                        .width(Length::FillPortion(2))
-                        .height(Fill),
-                ]
-                .spacing(22)
-                .into(),
+                // Vue Liste : la liste occupe seule la zone de contenu (plus
+                // d'aperçu à droite) ; sa colonne est bornée et centrée par
+                // le conteneur ci-dessous.
+                ViewMode::List => scrollable(self.list())
+                    .id(self.scroll_id.clone())
+                    .style(barre_style(self.barre))
+                    .height(Fill)
+                    .width(Fill)
+                    .on_scroll(|viewport| Message::Scrolled {
+                        offset: viewport.absolute_offset().y,
+                        max: (viewport.content_bounds().height - viewport.bounds().height)
+                            .max(0.0),
+                    })
+                    .into(),
             }
         };
         let footer = self.footer();
@@ -9942,16 +9951,34 @@ impl App {
                     }),
             );
         }
-        pile = pile.push(content).push(footer);
+        pile = pile.push(content).push(footer).width(Fill);
 
-        container(pile)
+        // En Liste, l'en-tête (partage, recherche), les lignes et le pied de
+        // page vivent dans la même colonne centrée et bornée : tout s'aligne
+        // dans le bloc. Grille et mosaïque gardent toute la largeur utile.
+        let liste = self.config.view == ViewMode::List;
+        let mut bloc = container(pile).height(Fill);
+        bloc = if liste {
+            bloc.width(Length::Fixed(list_column_width(self.viewport.0)))
+        } else {
+            bloc.width(Fill)
+        };
+        // En Liste la barre de défilement est au bord de la colonne (pas au
+        // bord de la fenêtre) : marges symétriques pour centrer le bloc.
+        // Hors Liste, marge de droite plus large pour la barre d'iced qui
+        // est dessinée par-dessus le contenu et ne réserve aucune place.
+        let marge_droite = if liste {
+            PAGE_PADDING_X
+        } else {
+            PAGE_PADDING_X_RIGHT
+        };
+        container(bloc)
             .width(Fill)
             .height(Fill)
-            // marge de droite plus large : la barre de défilement d'iced est
-            // dessinée par-dessus le contenu, elle ne réserve aucune place
+            .align_x(Alignment::Center)
             .padding(Padding {
                 top: PAGE_PADDING_Y,
-                right: PAGE_PADDING_X_RIGHT,
+                right: marge_droite,
                 bottom: PAGE_PADDING_Y,
                 left: PAGE_PADDING_X,
             })
@@ -13775,7 +13802,8 @@ impl App {
         card
     }
 
-    /// Disposition en lignes : vignette à gauche, nom à droite.
+    /// Disposition en lignes : vignette à gauche, nom à droite. Elle vit seule
+    /// dans la colonne centrée et bornée (`list_column_width`), sans aperçu.
     fn list(&self) -> Column<'_, Message> {
         let mut rows = Column::new().spacing(8);
         let hauteur = self.list_thumb();
@@ -13866,96 +13894,6 @@ impl App {
         }
 
         rows
-    }
-
-    /// Panneau de droite de la vue liste : la pochette du jeu sélectionné,
-    /// BORNÉE en hauteur, puis son nom et son état.
-    ///
-    /// La cover remplissait toute la place (`Fill`) : à 1440p elle devenait
-    /// énorme et écrasait la liste (signalé le 23/11/2026). Elle est plafonnée
-    /// et centrée ; le chemin du paquet, qui ne servait qu'au développement,
-    /// a disparu.
-    fn preview(&self) -> Element<'_, Message> {
-        let Some(game) = self.games.get(self.selected) else {
-            return Row::new().into();
-        };
-
-        // bannière héros en haut du panneau quand elle existe : elle occupe
-        // toute la largeur de la carte et la remplit, au lieu d'une pochette
-        // perdue au milieu du vide. Repli : la pochette, plafonnée.
-        let picture: Element<'_, Message> = match &game.hero {
-            Some(handle) => image(handle.clone())
-                .width(Fill)
-                .height(Length::Fixed((self.viewport.1 * 0.28).clamp(140.0, 300.0)))
-                .content_fit(ContentFit::Cover)
-                .into(),
-            None => {
-                let hauteur = (self.viewport.1 * 0.46).clamp(180.0, 460.0);
-                let largeur = hauteur * 205.0 / 308.0;
-                match game.cover.clone().or_else(|| game.icon.clone()) {
-                    Some(handle) => image(handle)
-                        .width(Length::Fixed(largeur))
-                        .height(Length::Fixed(hauteur))
-                        .content_fit(ContentFit::Contain)
-                        .into(),
-                    None => sample_art(
-                        &self.sample,
-                        &game.name,
-                        game.icon.as_ref(),
-                        largeur,
-                        hauteur,
-                    ),
-                }
-            }
-        };
-
-        let mut meta: Vec<String> = Vec::new();
-        if let Some(year) = self.year_of(&game.slug) {
-            meta.push(format!("Sorti en {year}"));
-        }
-        let joue = playtime::format(self.playtime.get(&game.slug).copied());
-        meta.push(format!("Temps de jeu : {joue}"));
-        let favori = if self.favorites.contains(&game.slug) {
-            "  ·  ★"
-        } else {
-            ""
-        };
-
-        let caption = column![
-            text(short(&game.name, 46)).size(21).color(TEXT),
-            text(format!("{}{favori}", meta.join("  ·  ")))
-                .size(13)
-                .color(MUTED),
-        ]
-        .spacing(5)
-        .align_x(Alignment::Center);
-
-        // la carte prend SA hauteur (bannière + textes) et se centre dans la
-        // colonne : une carte pleine hauteur laissait un grand vide sous le
-        // contenu (signalé 23/11/2026)
-        let carte = container(
-            column![picture, caption]
-                .spacing(16)
-                .align_x(Alignment::Center),
-        )
-        .width(Fill)
-        .padding(18)
-        .style(|_| container::Style {
-            background: Some(Background::Color(CELL_BG)),
-            border: Border {
-                color: CELL_BORDER,
-                width: 1.0,
-                radius: 18.0.into(),
-            },
-            ..container::Style::default()
-        });
-
-        container(carte)
-            .width(Fill)
-            .height(Fill)
-            .center_x(Fill)
-            .center_y(Fill)
-            .into()
     }
 
     /// Vue « favoris » sans aucun favori : on explique comment en poser un.
@@ -15790,6 +15728,25 @@ mod tests {
         );
         // petite fenêtre : deux colonnes au moins, jamais zéro
         assert_eq!(galerie_geometrie(400.0).0, 2);
+    }
+
+    #[test]
+    fn largeur_liste_centree_et_bornee() {
+        // grand écran : largeur plafonnée, jamais étirée aux bords
+        assert_eq!(list_column_width(3840.0), LIST_MAX_WIDTH);
+        assert_eq!(list_column_width(1920.0), LIST_MAX_WIDTH);
+        // petite fenêtre : toute la largeur utile, marges symétriques
+        assert_eq!(list_column_width(800.0), 800.0 - 2.0 * PAGE_PADDING_X);
+        assert_eq!(
+            list_column_width(1280.0),
+            (1280.0 - 2.0 * PAGE_PADDING_X).min(LIST_MAX_WIDTH)
+        );
+        // jamais nulle ni négative, même fenêtre minuscule
+        assert_eq!(list_column_width(10.0), 1.0);
+        // la colonne ne dépasse jamais la largeur disponible
+        for largeur in [320.0, 800.0, 1280.0, 1920.0, 3840.0] {
+            assert!(list_column_width(largeur) <= (largeur - 2.0 * PAGE_PADDING_X).max(1.0));
+        }
     }
 
     #[test]

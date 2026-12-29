@@ -789,9 +789,15 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   ligne choisie, et **trois crans de taille** (`liste_taille` dans
   `state.txt`, 38/56/78 px d'art) pilotés par L2/R2 et `+`/`−` — le zoom
   modifiait les colonnes de la grille, jamais la liste (signalé le
-  23/11/2026). Le panneau de droite montre la **bannière héros** (repli :
-  pochette plafonnée) dans une carte qui prend sa hauteur et se centre :
-  la cover pleine hauteur écrasait la liste.
+  23/11/2026). **Aucun aperçu à droite** (29/12/2026 : bannière/pochette
+  supprimées, plus de colonne vide ni de carte fantôme) : la liste occupe seule
+  la zone de contenu dans une **colonne centrée et bornée**
+  (`list_column_width`, plafond `LIST_MAX_WIDTH` = 1120 px, marges symétriques
+  `PAGE_PADDING_X` ; sur petit écran elle prend toute la largeur utile). Le
+  bandeau de partage, la recherche, les lignes et le pied de page (tri,
+  compteur, aide) vivent dans cette même colonne en Liste ; grille et mosaïque
+  gardent la pleine largeur et leur marge droite `SCROLLBAR_GUTTER`. Le
+  défilement, la navigation et les trois crans de taille sont inchangés.
 - **Aides au clavier en pastilles de touche** (`key_hint`) : « Entrée »,
   « Échap », « F », « ←↑→↓ »… sont dessinées comme de petits capuchons
   arrondis, suivis de l'action — le pendant exact des glyphes de manette
@@ -844,9 +850,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `App::renommer_jeu` avec réordonnancement et page conservée). Une
   identification **automatique** (premier résultat de l'autocomplete) ne
   renomme jamais la carte : elle peut être fausse.
-- **Affichage** : `view = "grid"` (vignettes + nom), `"list"` (lignes, icône à
-  gauche, grand aperçu à droite) ou `"mosaic"` (covers collées, sans nom, façon
-  Switch Online) ; bascule V/Tab ou `BTN_NORTH` (Y/Triangle) sans relancer,
+- **Affichage** : `view = "grid"` (vignettes + nom), `"list"` (lignes
+  centrées, icône à gauche, sans aperçu à droite) ou `"mosaic"` (covers
+  collées, sans nom, façon Switch Online) ; bascule V/Tab ou `BTN_NORTH` (Y/Triangle) sans relancer,
   dans l'ordre grille → liste → mosaïque. En liste, haut/bas avancent de 1,
   dans les deux grilles d'une rangée (`metrics().2`).
 - **Remplissage** : la grille occupe toute la largeur de la fenêtre.

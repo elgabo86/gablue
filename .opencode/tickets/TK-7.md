@@ -1,7 +1,7 @@
 ---
 id: TK-7
 title: "glauncher : vue Liste sans aperçu à droite et liste centrée (largeur maîtrisée)"
-status: open
+status: closed
 labels: []
 parent: null
 blocked_by: []
@@ -27,3 +27,16 @@ Retravailler la **vue Liste** de glauncher (hors jeu) pour que l'écran ne soit 
 - Ne pas toucher à la **grille** ni à la **mosaïque** (seule la vue Liste est concernée).
 - Ne pas supprimer la fonctionnalité d'aperçu héros ailleurs que dans la vue Liste (page d'un jeu, galerie, etc. restent telles quelles).
 - Ne pas casser les trois crans de taille de liste ni les raccourcis existants.
+
+## Rapport
+
+Vue Liste seule : suppression du panneau d'aperçu de droite (`preview()` retiré, plus de `FillPortion(3)/FillPortion(2)`), la liste occupe toute la zone de contenu. Colonne centrée et bornée par `list_column_width` (plafond `LIST_MAX_WIDTH` = 1120 px, marges symétriques `PAGE_PADDING_X` en Liste ; toute la largeur utile sur petit écran, jamais de débordement). Le bandeau de partage, le champ de recherche, les lignes et le pied de page (tri, compteur, aide) sont dans cette même colonne ; grille et mosaïque inchangées (pleine largeur, `SCROLLBAR_GUTTER` à droite). Défilement, `list_top`, cadre/filet d'accent, navigation haut/bas, sections datées, recherche, repli icône/cover et trois crans de taille (38/56/78) inchangés. Test pur ajouté : `largeur_liste_centree_et_bornee`. `src/glauncher/AGENTS.md` mis à jour.
+
+```
+test music::tests::une_position_indisponible_ne_bloque_pas ... ok
+test covers::tests::normalisation_allege_et_respecte_le_format ... ok
+
+test result: ok. 185 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+OK
+```
