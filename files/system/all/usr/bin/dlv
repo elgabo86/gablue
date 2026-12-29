@@ -82,6 +82,7 @@ case "$format" in
     mp4)
         yt-dlp \
             --format "bv[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b" \
+            --format-sort "res,br" \
             --remux-video mp4 \
             --embed-subs \
             --sub-langs all \
@@ -91,7 +92,7 @@ case "$format" in
         ;;
     mkv)
         if [ "$limit_1080" = "true" ]; then
-            yt-dlp -S "res:1080" \
+            yt-dlp -S "res:1080,br" \
                 --remux-video mkv \
                 --embed-subs \
                 --sub-langs all \
@@ -100,6 +101,7 @@ case "$format" in
                 "$URL"
         else
             yt-dlp \
+                --format-sort "res,br" \
                 --remux-video mkv \
                 --embed-subs \
                 --sub-langs all \
