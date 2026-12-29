@@ -76,36 +76,8 @@ mkdir -p /tmp/anaconda_custom_logs
 # Détection d'une partition Windows BitLocker : Anaconda peut se bloquer ou
 # échouer dessus (partition illisible). On prévient AVANT le partitionnement et
 # on laisse l'utilisateur annuler proprement (porté de Bazzite, #4577/d541fd8).
-%pre --erroronfail --log=/tmp/anaconda_custom_logs/detect_bitlocker.log
-DOCS_QR=/tmp/detect_bitlocker_qr.png
-IS_BITLOCKER=\$(lsblk -o FSTYPE --json | jq '.blockdevices | map(select(.fstype == "BitLocker")) | . != []')
-{ WARNING_MSG="\$(</dev/stdin)"; } << 'WARNINGEOF'
-<span size="x-large">Partition Windows BitLocker détectée</span>
-
-L'installation peut être interrompue par cette partition.
-Dans ce cas, faites <b>une</b> des actions suivantes :
-    a) Débrancher le disque concerné.
-    b) Désactiver BitLocker dans Windows.
-    c) Supprimer la partition avec GNOME Disks.
-
-Voulez-vous continuer ?
-WARNINGEOF
-
-if [[ \$IS_BITLOCKER =~ true ]]; then
-    qrencode -o "\$DOCS_QR" "https://www.wikihow.com/Turn-Off-BitLocker"
-    _EXITLOCK=1
-    while [[ \$_EXITLOCK -ne 0 ]]; do
-        run0 --user=liveuser yad --on-top --center --skip-taskbar \
-            --image="\$DOCS_QR" --text="\$WARNING_MSG" \
-            --button="Oui, continuer":0 --button="Annuler l'installation":10
-        _RETCODE=\$?
-        case \$_RETCODE in
-            0) _EXITLOCK=0 ;;
-            10) _EXITLOCK=0; pkill liveinst; exit 0 ;;
-        esac
-    done
-fi
-%end
+# Script externe via %ksappend (Bazzite d784bf73) : dialogue borné + retries.
+%ksappend /usr/share/anaconda/pre-scripts/detect-bitlocker.ks
 
 # Supprimer le répertoire EFI fedora (doit correspondre à efi_dir du profil)
 %pre-install --erroronfail
