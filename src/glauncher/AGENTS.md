@@ -78,6 +78,8 @@ cargo build --release
 glauncher --art "$HOME/Windows/Games/Jeu.wgp"   # logo + icône d'un paquet (overlay manette)
 glauncher --descriptions    # descriptions FR manquantes de toute la bibliothèque
 glauncher --shrink          # allège le cache existant (une passe après coup)
+GLAUNCHER_NOTIFY_DEMO=info,succes,erreur GLAUNCHER_NOTIFY_DEMO_DUREE=30 \
+  glauncher --windowed      # banc : notifications rapides des types demandés
 ```
 
 `--simulate` remplace la commande de lancement par un `sleep N` : on teste
@@ -176,6 +178,9 @@ leurs icônes, pour l'interface.
 - `src/status.rs` — indicateurs du coin haut gauche : manettes connectées
   (icône par famille, dessinée au canvas) et état du réseau lu dans
   `/sys/class/net`
+- `src/notify.rs` — notifications rapides (toasts) non bloquantes : file
+  plafonnée à 3, anti-répétition, durées/expiration, fondu 20 Hz seulement
+  pendant l'entrée/sortie, placement en bas à gauche évitant la sélection
 - `assets/glyphs/{xbox,playstation}/*.png` — glyphes Xelu (CC0), embarqués
   avec `include_bytes!`
 - `assets/glauncher.svg` + `.png` (512) — icône de l'application, à la charte
@@ -750,6 +755,65 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (mDNS + SSH réels) et quitte ; `GLAUNCHER_SHARE_DEMO=1` ouvre le menu au
   démarrage. `cargo test -- --ignored` lance le seul test qui monte vraiment un
   partage du réseau.
+
+## Notifications rapides (toasts, `src/notify.rs`)
+
+- **Rôle** : informer sans interrompre. Une notification ne prend ni le
+  clavier ni la manette, ne met jamais la navigation en pause et ne remplace
+  aucun dialogue d'erreur/confirmation (qui demandent une décision). Elle
+  s'affiche **en bas à gauche**, au-dessus du pied de page, pile qui monte
+  depuis le bas-gauche (marge 24 px) : le bord droit reste libre pour
+  l'overlay/menu `gpad` et les pastilles d'état en bas à droite. La pile
+  évite la carte/ligne sélectionnée (`rect_selection` + `notify::placer`) et
+  se dessine **sous** les menus et sous le voile de lancement : jamais
+  par-dessus eux, jamais sur la sélection.
+- **Types (`notify::Genre`)** : `Info` (accent bleu, `i`), `Succes` (vert,
+  `✓`), `Avertissement` (ambre, `!`), `Erreur` (rouge `DANGER`, `✕`). Carte
+  discrète 340 × 46 px, bord teinté, point coloré + texte court sur une ligne
+  (`short` 46 car.), lisible en 720p comme en 1080p (tailles fixes cohérentes
+  avec le pied de page).
+- **File (`notify::File`)** : 3 notifications visibles au plus ; une nouvelle
+  chute la plus ancienne (`MAX_FILE`, testé). Durée par défaut 4 s
+  (`DUREE_DEFAUT`), bornée 1–12 s (`duree_valide`). Anti-répétition : le même
+  couple (type, texte) n'est pas réémis tant qu'il est affiché ni dans les 4 s
+  (`ANTI_REPETITION`) — jamais de boucle sur un évènement répété.
+- **Animation et coût** : entrée en fondu 0,18 s, sortie 0,22 s, opacité
+  multipliée sur les couleurs (aucune mise en page recalculée par image). Le
+  minuteur dédié (`notify::spawn_ticker`, 20 Hz) n'est armé par
+  `App::subscription` que pendant une entrée ou une sortie (`File::anime`) ;
+  pendant la tenue, aucun message n'est envoyé : un fil endormi
+  (`notify::programmer`) poste un unique `Message::NotifyExpire(id)`.
+  `Message::NotifyTick` avance les fondus. Aucun dépendance ni animation 60 Hz
+  ajoutée.
+- **API et fermeture** : `Message::Notify { genre, texte, duree }` pousse une
+  notification (helper `App::toast` pour les actions synchrones, `App::notifier`
+  pour rendre un `Task::done(Message::Notify { .. })`). Elle disparaît seule
+  à l'expiration (`NotifyExpire`), sur un clic sur sa carte
+  (`NotifyDismiss(id)`), ou sur la touche dédiée **`F3`** (`NotifyDismissAll`)
+  — sans voler le reste des raccourcis ni les gestes normaux.
+- **Évènements qui l'émettent** : fin de copie de paquet (`CopyDone`, succès
+  avec le compte et le poids ; `CopyFailed`, erreur) ; mise à jour de l'image
+  (`Message::Update` : succès « prête au redémarrage » / « déjà à jour » ou
+  erreur) ; rafraîchissement des visuels (`RefreshArt`, `ReplacePick` →
+  info « mise à jour des visuels ») et de la description
+  (`RefreshDescription` → info « recherche… », puis `Description` / nouveau
+  `DescriptionFailed` → succès « description mise à jour » ou avertissement
+  « description introuvable ») ; partages réseau (`ShareMounted` monté/échec,
+  démontage par `SharesChoose(0)` / `SharesLeave`) ; actions de la page d'un
+  jeu (favori, date saisie/effacée/invalide, résultat de date SteamGridDB,
+  image appliquée ou refusée, identification / retour auto). Les statuts du
+  pied de page existants sont conservés à côté (aucun retrait), les dialogues
+  (remplacer, oublier, Wi-Fi…) restent inchangés.
+- **Banc** : `GLAUNCHER_NOTIFY_DEMO` pose des notifications au démarrage —
+  un ou plusieurs types séparés par des virgules (`info`, `succes`,
+  `avertissement`, `erreur`), `1` = info + succès + avertissement ;
+  `GLAUNCHER_NOTIFY_DEMO_DUREE` fixe leur durée (ex. 30 s pour photographier).
+  Vérifié au banc headless (gamescope 1280×720) en grille, liste, mosaïque et
+  page d'un jeu : pile bas-gauche au-dessus du pied de page, les 3 types
+  empilés, sélection en bas à gauche → pile remontée au-dessus d'elle,
+  disparition après expiration, effacement par `F3`. Tests unitaires dans
+  `notify::tests` (plafond/éviction, durée/fondu/expiration, anti-répétition,
+  fermeture, genres, placement/évitement).
 
 ## Contrats
 

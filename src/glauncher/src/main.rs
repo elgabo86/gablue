@@ -21,6 +21,7 @@ mod marquee;
 mod mode;
 mod music;
 mod network;
+mod notify;
 mod pads;
 mod pergame;
 mod play;

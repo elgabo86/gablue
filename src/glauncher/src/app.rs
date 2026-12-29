@@ -44,6 +44,7 @@ use crate::marquee;
 use crate::mode::Mode;
 use crate::music;
 use crate::network;
+use crate::notify;
 use crate::pads;
 use crate::pergame;
 use crate::play;
@@ -77,6 +78,10 @@ const TITLE_FONT: Font = Font {
 const MUTED: Color = Color::from_rgb(0.48, 0.52, 0.60);
 const ACCENT: Color = Color::from_rgb(0.31, 0.60, 1.0);
 const DANGER: Color = Color::from_rgb(1.0, 0.42, 0.42);
+/// Tons des notifications rapides (succès, avertissement), cohérents avec la
+/// charte : accent bleu pour l'info, rouge `DANGER` pour l'erreur.
+const SUCCES: Color = Color::from_rgb(0.32, 0.80, 0.52);
+const AVERTISSEMENT: Color = Color::from_rgb(1.0, 0.76, 0.28);
 const CELL_BG: Color = Color::from_rgb(0.07, 0.08, 0.11);
 const CELL_BG_SELECTED: Color = Color::from_rgb(0.16, 0.22, 0.36);
 /// Cadre de sélection des vignettes et des lignes de liste.
@@ -709,6 +714,10 @@ pub enum Message {
         text: String,
         year: Option<u32>,
     },
+    /// Description explicitement rafraîchie par l'utilisateur : introuvable.
+    DescriptionFailed {
+        key: String,
+    },
     /// Ouvre le panneau centré de la description du jeu de la page.
     DescriptionOpen,
     /// Demande la fermeture en fondu du panneau de description.
@@ -790,6 +799,22 @@ pub enum Message {
     Update(updates::Event),
     /// Lance la mise à jour de l'image (clavier `M` pour l'instant).
     UpdateApply,
+    /// Notification rapide (toast) non bloquante : type, texte court, durée.
+    Notify {
+        genre: notify::Genre,
+        texte: String,
+        duree: f32,
+    },
+    /// Fin de la durée d'une notification (fil endormi, aucun message pendant
+    /// la tenue).
+    NotifyExpire(u64),
+    /// Fermeture d'une notification au clic sur sa carte.
+    NotifyDismiss(u64),
+    /// Touche dédiée (`F3`) : efface toutes les notifications visibles.
+    NotifyDismissAll,
+    /// Une image de fondu des notifications (20 Hz, seulement pendant
+    /// l'entrée ou la sortie).
+    NotifyTick,
     /// Page Réglages : ouverture, fermeture, navigation.
     SettingsOpen,
     SettingsClose,
@@ -2240,6 +2265,12 @@ pub struct App {
     /// dans le pied de page.
     update: Option<updates::Update>,
     notice: Option<String>,
+    /// Notifications rapides (toasts) : file plafonnée, jamais bloquante.
+    notifications: notify::File,
+    /// Origine de l'horloge d'anti-répétition des notifications.
+    notify_start: std::time::Instant,
+    /// Descriptions explicitement rafraîchies (retour annoncé en toast).
+    desc_refresh: HashSet<String>,
     pad: Option<PadKind>,
     /// Toutes les manettes connectées : en débrancher une ne doit pas effacer
     /// l'indicateur des autres.
@@ -2587,6 +2618,9 @@ impl App {
             status: None,
             update: None,
             notice,
+            notifications: notify::File::new(),
+            notify_start: std::time::Instant::now(),
+            desc_refresh: HashSet::new(),
             pad: None,
             pads: Vec::new(),
             back_press: None,
@@ -2730,6 +2764,9 @@ impl App {
         if app.config.sparkles {
             sparkles::spawn_ticker();
         }
+        // notifications rapides : minuteur 20 Hz armé seulement pendant un
+        // fondu (aucune image demandée pendant la tenue)
+        notify::spawn_ticker();
         // pointeur : la relève existe toujours (fil endormi), elle ne réveille
         // l'UI que quand `subscription` l'arme
         cursor::spawn_ticker();
@@ -2855,6 +2892,41 @@ impl App {
             // toucher au clavier ni au système
             tasks.push(Task::done(Message::UpdateApply));
         }
+        // crochet de banc : notifications rapides — un ou plusieurs types
+        // (`info`, `succes`, `avertissement`, `erreur`, séparés par des
+        // virgules) ; `1` pose info + succès + avertissement (le plafond de
+        // trois garde les plus récents) ; `GLAUNCHER_NOTIFY_DEMO_DUREE`
+        // allonge la durée pour photographier
+        if let Ok(demo) = std::env::var("GLAUNCHER_NOTIFY_DEMO") {
+            let duree = std::env::var("GLAUNCHER_NOTIFY_DEMO_DUREE")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .map(notify::duree_valide)
+                .unwrap_or(notify::DUREE_DEFAUT);
+            let genres: Vec<notify::Genre> = match demo.as_str() {
+                "1" => notify::Genre::tous()
+                    .into_iter()
+                    .filter(|genre| *genre != notify::Genre::Erreur)
+                    .collect(),
+                _ => demo
+                    .split(',')
+                    .filter_map(notify::Genre::depuis_str)
+                    .collect(),
+            };
+            for genre in genres {
+                let texte = match genre {
+                    notify::Genre::Info => "Information : le launcher est prêt",
+                    notify::Genre::Succes => "Succès : opération terminée",
+                    notify::Genre::Avertissement => "Attention : place libre faible",
+                    notify::Genre::Erreur => "Erreur : opération impossible",
+                };
+                tasks.push(Task::done(Message::Notify {
+                    genre,
+                    texte: texte.to_string(),
+                    duree,
+                }));
+            }
+        }
 
         // crochet de banc : choix de la destination d'une copie (avec
         // `GLAUNCHER_PAGE_DEMO` pour avoir une page ouverte), et `=go` pour
@@ -2947,6 +3019,9 @@ impl App {
         // Minuteur à 8 Hz, comme la poussière et le pointeur : au repos, le
         // fil dort. L'entrée de l'aperçu, elle, est à 60 Hz (`animating`).
         gallery::set_ticking(self.lecteur.is_some());
+        // fondus des notifications : 20 Hz, uniquement pendant l'entrée ou la
+        // sortie (aucun réveil pendant la tenue)
+        notify::set_ticking(self.notifications.anime());
         Subscription::batch(subscriptions)
     }
 
@@ -3324,7 +3399,9 @@ impl App {
         // déjà les bons, et peuvent avoir été choisis à la main — on ne les
         // efface pas (un choix par erreur ne doit pas détruire le travail).
         if same {
-            self.status = Some((format!("déjà identifié : {}", game.name), false));
+            let message = format!("déjà identifié : {}", game.name);
+            self.status = Some((message.clone(), false));
+            self.toast(notify::Genre::Info, message, notify::DUREE_DEFAUT);
             self.resume_covers();
             return;
         }
@@ -3409,7 +3486,9 @@ impl App {
                 kinds: covers::ArtKind::ALL.to_vec(),
             });
         }
-        self.status = Some((format!("identifié : {}", game.name), false));
+        let message = format!("identifié : {}", game.name);
+        self.status = Some((message.clone(), false));
+        self.toast(notify::Genre::Succes, message, notify::DUREE_DEFAUT);
         self.resume_covers();
     }
 
@@ -3600,7 +3679,16 @@ impl App {
         // une fermeture en fondu attend son sommet (0,18 s) : le reste des
         // messages est ignoré, sinon un second appui ou un clic agirait sur
         // une couche déjà en train de partir
-        if self.sortie.is_some() && !matches!(message, Message::Tick) {
+        if self.sortie.is_some()
+            && !matches!(
+                message,
+                Message::Tick
+                    | Message::NotifyExpire(_)
+                    | Message::NotifyDismiss(_)
+                    | Message::NotifyDismissAll
+                    | Message::NotifyTick
+            )
+        {
             return Task::none();
         }
         match message {
@@ -3707,10 +3795,11 @@ impl App {
                         }
                     }
                 }
-                // une image choisie efface le message d'attente
+                // une image choisie efface le message d'attente et s'annonce
                 if chosen {
                     self.picked = None;
                     self.status = None;
+                    return self.notifier(notify::Genre::Succes, "image appliquée");
                 }
                 Task::none()
             }
@@ -3719,10 +3808,18 @@ impl App {
                 // demandé depuis le prompt « date » : on annonce le résultat
                 if self.asked_year.as_deref() == Some(slug.as_str()) {
                     self.asked_year = None;
-                    self.status = Some(match year {
-                        Some(year) => (format!("date de sortie : {year}"), false),
-                        None => ("SteamGridDB ne donne pas de date".to_string(), true),
-                    });
+                    let (message, genre) = match year {
+                        Some(year) => (format!("date de sortie : {year}"), notify::Genre::Succes),
+                        None => (
+                            "SteamGridDB ne donne pas de date".to_string(),
+                            notify::Genre::Avertissement,
+                        ),
+                    };
+                    self.status = Some((
+                        message.clone(),
+                        genre == notify::Genre::Avertissement,
+                    ));
+                    return self.notifier(genre, message);
                 }
                 Task::none()
             }
@@ -3821,13 +3918,16 @@ impl App {
                 if kind == covers::ArtKind::Grid {
                     self.cover_failed.insert(slug.clone());
                 }
+                let mut annonce = None;
                 if self
                     .picked
                     .as_ref()
                     .is_some_and(|(s, k)| *s == slug && *k == kind)
                 {
                     self.picked = None;
-                    self.status = Some((format!("image non appliquée : {error}"), true));
+                    let message = format!("image non appliquée : {error}");
+                    self.status = Some((message.clone(), true));
+                    annonce = Some(message);
                 }
                 if let Some(picker) = self.picker.as_mut()
                     && picker.slug == slug
@@ -3836,7 +3936,10 @@ impl App {
                     picker.loading = false;
                     picker.error = Some(error);
                 }
-                Task::none()
+                match annonce {
+                    Some(message) => self.notifier(notify::Genre::Erreur, message),
+                    None => Task::none(),
+                }
             }
             Message::OpenPicker(kind) => {
                 if self.running.is_some() {
@@ -4118,22 +4221,19 @@ impl App {
                 match result {
                     Err(error) => {
                         eprintln!("glauncher : retour auto « {name} » : {error}");
-                        self.status = Some((
-                            format!(
-                                "recherche automatique impossible — identification manuelle conservée ({error})"
-                            ),
-                            true,
-                        ));
+                        let message = format!(
+                            "recherche automatique impossible — identification manuelle conservée ({error})"
+                        );
+                        self.status = Some((message.clone(), true));
+                        return self.notifier(notify::Genre::Erreur, message);
                     }
                     Ok(None) => {
                         eprintln!(
                             "glauncher : retour auto « {name} » : aucun jeu — identification manuelle conservée"
                         );
-                        self.status = Some((
-                            "aucune correspondance automatique — identification manuelle et visuels conservés"
-                                .to_string(),
-                            false,
-                        ));
+                        let message = "aucune correspondance automatique — identification manuelle et visuels conservés".to_string();
+                        self.status = Some((message.clone(), false));
+                        return self.notifier(notify::Genre::Avertissement, message);
                     }
                     Ok(Some(game)) => {
                         // transaction acceptée : on remplace seulement
@@ -4163,27 +4263,24 @@ impl App {
                                 &self.config.cache_dir().join("marks"),
                                 &slug,
                             ));
-                            self.status = Some((
-                                format!(
-                                    "identification automatique : {} (visuels conservés)",
-                                    game.name
-                                ),
-                                false,
-                            ));
+                            let message = format!(
+                                "identification automatique : {} (visuels conservés)",
+                                game.name
+                            );
+                            self.status = Some((message.clone(), false));
                             self.resume_covers();
+                            return self.notifier(notify::Genre::Succes, message);
                         } else {
                             self.replace_art(&slug, &game, &old_key);
-                            self.status = Some((
-                                format!(
-                                    "identification automatique : {} (visuels remplacés)",
-                                    game.name
-                                ),
-                                false,
-                            ));
+                            let message = format!(
+                                "identification automatique : {} (visuels remplacés)",
+                                game.name
+                            );
+                            self.status = Some((message.clone(), false));
+                            return self.notifier(notify::Genre::Succes, message);
                         }
                     }
                 }
-                Task::none()
             }
             Message::DateOpen => {
                 let Some(slug) = self.current_slug() else {
@@ -4226,21 +4323,25 @@ impl App {
                 // vide = on ne sait pas / on ne veut pas de date pour ce jeu
                 if value.is_empty() {
                     self.remember_year(&key, None);
-                    self.status = Some(("date de sortie effacée".to_string(), false));
-                    return Task::none();
+                    let message = "date de sortie effacée".to_string();
+                    self.status = Some((message.clone(), false));
+                    return self.notifier(notify::Genre::Info, message);
                 }
                 match value.parse::<u32>() {
                     Ok(year) if (1950..=2100).contains(&year) => {
                         self.remember_year(&key, Some(year));
-                        self.status = Some((format!("date de sortie : {year}"), false));
+                        let message = format!("date de sortie : {year}");
+                        self.status = Some((message.clone(), false));
+                        return self.notifier(notify::Genre::Info, message);
                     }
                     _ => {
-                        self.status = Some(("année invalide (1950 à 2100)".to_string(), true));
+                        let message = "année invalide (1950 à 2100)".to_string();
+                        self.status = Some((message.clone(), true));
                         // on garde le prompt ouvert pour corriger
                         self.date = Some(value);
+                        return self.notifier(notify::Genre::Avertissement, message);
                     }
                 }
-                Task::none()
             }
             Message::DateRefresh => {
                 self.date = None;
@@ -4772,10 +4873,11 @@ impl App {
                     return Task::none();
                 }
                 if replace.refresh {
+                    let message = format!("mise à jour des visuels : {}", replace.game.name);
                     self.refresh_art(&replace.slug);
-                } else {
-                    self.replace_art(&replace.slug, &replace.game, &replace.old_key);
+                    return self.notifier(notify::Genre::Info, message);
                 }
+                self.replace_art(&replace.slug, &replace.game, &replace.old_key);
                 Task::none()
             }
             Message::OublierOpen => {
@@ -4891,16 +4993,14 @@ impl App {
                     let total = copies.total;
                     let nombre = copies.nombre;
                     self.copies = None;
-                    self.status = Some((
-                        format!(
-                            "{} copié{} · {}",
-                            plural(nombre),
-                            if nombre > 1 { "s" } else { "" },
-                            copy::poids(total)
-                        ),
-                        false,
-                    ));
-                    return Task::none();
+                    let message = format!(
+                        "{} copié{} · {}",
+                        plural(nombre),
+                        if nombre > 1 { "s" } else { "" },
+                        copy::poids(total)
+                    );
+                    self.status = Some((message.clone(), false));
+                    return self.notifier(notify::Genre::Succes, message);
                 }
                 self.demarrer_copie();
                 Task::none()
@@ -4910,8 +5010,9 @@ impl App {
                 // remplir un disque plein en silence
                 eprintln!("glauncher : copie de {nom} impossible : {erreur}");
                 self.copies = None;
-                self.status = Some((format!("copie de {nom} impossible : {erreur}"), true));
-                Task::none()
+                let message = format!("copie de {nom} impossible : {erreur}");
+                self.status = Some((message.clone(), true));
+                self.notifier(notify::Genre::Erreur, message)
             }
             Message::OublierPick => {
                 let Some(oublier) = self.oublier.take() else {
@@ -5119,6 +5220,7 @@ impl App {
                 )
             }
             Message::Description { key, text, year } => {
+                let rafraichi = self.desc_refresh.remove(&key);
                 self.descriptions.insert(key.clone(), text);
                 if let Some(year) = year
                     && self.years.get(&key).and_then(|y| *y).is_none()
@@ -5134,6 +5236,17 @@ impl App {
                     == Some(key.as_str())
                 {
                     self.reset_desc_scroll();
+                }
+                if rafraichi {
+                    return self.notifier(notify::Genre::Succes, "description mise à jour");
+                }
+                Task::none()
+            }
+            Message::DescriptionFailed { key } => {
+                if self.desc_refresh.remove(&key) {
+                    let message = "description introuvable".to_string();
+                    self.status = Some((message.clone(), true));
+                    return self.notifier(notify::Genre::Avertissement, message);
                 }
                 Task::none()
             }
@@ -5227,7 +5340,7 @@ impl App {
                         if let Some(index) = self.page.as_ref().map(|page| page.index) {
                             self.request_description(index, true);
                         }
-                        Task::none()
+                        self.notifier(notify::Genre::Info, "recherche de la description…")
                     }
                     ArtMenuEntry::RefreshArt => {
                         self.art_menu = None;
@@ -5265,8 +5378,9 @@ impl App {
                             });
                             return Task::none();
                         }
+                        let message = format!("mise à jour des visuels : {}", jeu.name);
                         self.refresh_art(&slug);
-                        Task::none()
+                        self.notifier(notify::Genre::Info, message)
                     }
                     // les réglages de lancement restent un **interrupteur** :
                     // on ne referme pas le menu, l'état se voit changer sous
@@ -5621,6 +5735,11 @@ impl App {
                         self.config.share_dirs.retain(|dir| dir != &point);
                         share::demonter(&point);
                         self.refresh(self.config.scan_dirs());
+                        self.toast(
+                            notify::Genre::Info,
+                            "partage démonté",
+                            notify::DUREE_DEFAUT,
+                        );
                     }
                     self.share_nom = None;
                     self.scope = Scope::Tous;
@@ -5645,6 +5764,11 @@ impl App {
                     share::demonter(&point);
                     self.refresh(self.config.scan_dirs());
                     self.status = Some(("partage démonté".to_string(), false));
+                    self.toast(
+                        notify::Genre::Info,
+                        "partage démonté",
+                        notify::DUREE_DEFAUT,
+                    );
                 }
                 self.share_nom = None;
                 self.scope = Scope::Tous;
@@ -5670,10 +5794,14 @@ impl App {
                         self.scope = Scope::Partage;
                         self.remember();
                         self.refresh(self.config.scan_dirs());
-                        self.status = Some((format!("{} · monté", partage.libelle()), false));
+                        let message = format!("{} · monté", partage.libelle());
+                        self.status = Some((message.clone(), false));
+                        self.toast(notify::Genre::Succes, message, notify::DUREE_DEFAUT);
                     }
                     Err(erreur) => {
-                        self.status = Some((format!("{} : {erreur}", partage.libelle()), true));
+                        let message = format!("{} : {erreur}", partage.libelle());
+                        self.status = Some((message.clone(), true));
+                        self.toast(notify::Genre::Erreur, message, notify::DUREE_DEFAUT);
                     }
                 }
                 Task::none()
@@ -5867,6 +5995,27 @@ impl App {
             // positions se recalculent dans `draw` (aucun état à balayer)
             Message::Sparkle => {
                 self.sparkles.advance();
+                Task::none()
+            }
+            // notifications rapides : jamais bloquantes, jamais en boucle
+            Message::Notify { genre, texte, duree } => {
+                self.toast(genre, texte, duree);
+                Task::none()
+            }
+            Message::NotifyExpire(id) => {
+                self.notifications.expirer(id);
+                Task::none()
+            }
+            Message::NotifyDismiss(id) => {
+                self.notifications.fermer(id);
+                Task::none()
+            }
+            Message::NotifyDismissAll => {
+                self.notifications.fermer_tout();
+                Task::none()
+            }
+            Message::NotifyTick => {
+                self.notifications.avancer(notify::FRAME_SECS);
                 Task::none()
             }
             // réveil du worker de téléchargements : ce message n'a d'autre but
@@ -6294,6 +6443,7 @@ impl App {
                 let Some(update) = self.update.as_mut() else {
                     return Task::none();
                 };
+                let mut annonce: Option<(notify::Genre, String)> = None;
                 match event {
                     updates::Event::Line(step) => update.apply(step),
                     updates::Event::Detail(line) => {
@@ -6301,13 +6451,26 @@ impl App {
                             update.detail = line;
                         }
                     }
-                    updates::Event::Exited(code) => update.finish(code),
+                    updates::Event::Exited(code) => {
+                        update.finish(code);
+                        let genre = if update.error.is_some() {
+                            notify::Genre::Erreur
+                        } else {
+                            notify::Genre::Succes
+                        };
+                        annonce = Some((genre, update.label.clone()));
+                    }
                     updates::Event::Failed(err) => {
                         update.error = Some(err.clone());
                         update.label = format!("mise à jour impossible : {err}");
+                        annonce =
+                            Some((notify::Genre::Erreur, update.label.clone()));
                     }
                 }
-                Task::none()
+                match annonce {
+                    Some((genre, texte)) => self.notifier(genre, texte),
+                    None => Task::none(),
+                }
             }
             Message::Quit => {
                 // aucun montage orphelin en quittant
@@ -6320,6 +6483,27 @@ impl App {
     }
 
     // --- actions ------------------------------------------------------------
+
+    /// Pousse une notification rapide dans la file et programme sa disparition
+    /// automatique. Sans effet si le même évènement est déjà affiché ou vient
+    /// d'être émis (anti-répétition, voir `notify::File::pousser`).
+    fn toast(&mut self, genre: notify::Genre, texte: impl Into<String>, duree: f32) {
+        let texte = texte.into();
+        let maintenant = self.notify_start.elapsed().as_secs_f32();
+        if let Some(id) = self.notifications.pousser(genre, &texte, duree, maintenant) {
+            notify::programmer(id, notify::duree_valide(duree));
+        }
+    }
+
+    /// Même chose via le message interne `Notify` : les actions qui rendent un
+    /// `Task` s'en servent pour que l'émission reste déclarative et testable.
+    fn notifier(&self, genre: notify::Genre, texte: impl Into<String>) -> Task<Message> {
+        Task::done(Message::Notify {
+            genre,
+            texte: texte.into(),
+            duree: notify::DUREE_DEFAUT,
+        })
+    }
 
     fn navigate(&mut self, nav: Nav) -> Task<Message> {
         if self.games.is_empty() {
@@ -8642,6 +8826,7 @@ impl App {
             }
         } else {
             eprintln!("glauncher : description « {key} » à rafraîchir");
+            self.desc_refresh.insert(key.clone());
         }
         self.desc_requested.insert(key.clone());
         let (nom_affiche, _) = self.who(slug, pack_name);
@@ -8661,7 +8846,10 @@ impl App {
                         year: trouve.year,
                     });
                 }
-                None => eprintln!("glauncher : description « {key} » introuvable"),
+                None => {
+                    eprintln!("glauncher : description « {key} » introuvable");
+                    post(Message::DescriptionFailed { key });
+                }
             }
         });
     }
@@ -8775,14 +8963,13 @@ impl App {
             return;
         };
         let added = favorites::toggle(&self.config.favorites_path(), &mut self.favorites, &game);
-        self.status = Some((
-            if added {
-                format!("★ {} ajouté aux favoris", game.name)
-            } else {
-                format!("{} retiré des favoris", game.name)
-            },
-            false,
-        ));
+        let message = if added {
+            format!("★ {} ajouté aux favoris", game.name)
+        } else {
+            format!("{} retiré des favoris", game.name)
+        };
+        self.status = Some((message.clone(), false));
+        self.toast(notify::Genre::Info, message, notify::DUREE_DEFAUT);
         if self.sort == SortBy::Favorites {
             // le jeu quitte la liste des favoris sous les yeux
             self.apply_filter();
@@ -9050,6 +9237,15 @@ impl App {
         if matches!(event, keyboard::Event::KeyPressed { .. }) {
             self.input = Input::Keyboard;
             self.barre = true;
+        }
+        // touche dédiée aux notifications rapides : `F3` les efface toutes,
+        // sans toucher au reste ni voler la touche aux menus/prompts
+        if let keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::F3),
+            ..
+        } = &event
+        {
+            return Task::done(Message::NotifyDismissAll);
         }
 
         // aperçu d'une capture : plein écran, seules les images se suivent
@@ -10093,6 +10289,12 @@ impl App {
         // noir au lancement d'un jeu (constaté le 24/11).
         view = stack![view, self.coin_bas_view()].into();
 
+        // Notifications rapides : au-dessus de la liste et de la page, SOUS le
+        // voile de lancement et les menus (elles ne passent jamais sur eux et
+        // s'effacent avec l'écran noir). Couche toujours présente pour que la
+        // forme de l'arbre ne change pas d'un rendu à l'autre.
+        view = stack![view, self.notifications_view()].into();
+
         // Le voile noir du fondu existe MÊME à opacité nulle, et il passe APRÈS
         // la page : lancer un jeu depuis une page doit virer au noir comme
         // depuis la grille, et l'arbre doit garder la même forme d'un rendu à
@@ -10465,6 +10667,150 @@ impl App {
             );
         }
         ligne.into()
+    }
+
+    /// Rectangle écran de l'élément sélectionné (carte en grille/mosaïque ou
+    /// ligne en liste), pour que les notifications ne passent jamais dessus.
+    /// Rien quand une page, la galerie ou une partie masque la liste.
+    fn rect_selection(&self) -> Option<notify::Cadre> {
+        if self.page.is_some()
+            || self.galerie.is_some()
+            || self.apercu.is_some()
+            || self.running.is_some()
+            || self.games.get(self.selected).is_none()
+        {
+            return None;
+        }
+        match self.config.view {
+            ViewMode::Grid | ViewMode::Mosaic => {
+                let (card, _) = self.rects_in(self.selected, &self.layout_now())?;
+                Some(notify::Cadre {
+                    x: card.x,
+                    y: card.y,
+                    largeur: card.width,
+                    hauteur: card.height,
+                })
+            }
+            ViewMode::List => {
+                let hauteur = self.list_row_height();
+                let y = self.list_top()
+                    + self.selected as f32 * (hauteur + 8.0)
+                    - self.scroll_drawn();
+                let largeur = list_column_width(self.viewport.0);
+                let x = (self.viewport.0 - largeur) / 2.0;
+                Some(notify::Cadre {
+                    x,
+                    y,
+                    largeur,
+                    hauteur,
+                })
+            }
+        }
+    }
+
+    /// Notifications rapides : pile de cartes discrètes **en bas à gauche**,
+    /// au-dessus du pied de page, qui monte depuis le bas-gauche. Le bord droit
+    /// reste libre pour `gpad` et les pastilles d'état ; la pile évite la
+    /// sélection (`rect_selection`) et se dessine sous les menus.
+    fn notifications_view(&self) -> Element<'_, Message> {
+        let items = self.notifications.items();
+        if self.notifications.est_vide() {
+            return container(Row::new()).width(Fill).height(Fill).into();
+        }
+        let pile = (notify::LARGEUR, self.notifications.hauteur());
+        let pied = PAGE_PADDING_Y + FOOTER_BAND;
+        let (gauche, bas) = notify::placer(
+            (self.viewport.0, self.viewport.1),
+            pile,
+            pied,
+            self.rect_selection(),
+        );
+        let mut colonne = Column::new().spacing(notify::ECART);
+        for notification in items {
+            colonne = colonne.push(self.notification_card(notification));
+        }
+        container(colonne)
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::End)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: bas,
+                left: gauche,
+            })
+            .into()
+    }
+
+    /// Une carte de notification : point coloré et symbole selon le type,
+    /// texte court sur une ligne, même taille en 720p et 1080p. L'alpha suit
+    /// le fondu d'entrée/sortie ; seule la couleur change, jamais la mise en
+    /// page. Un clic sur la carte la referme (geste dédié, non bloquant).
+    fn notification_card<'a>(
+        &'a self,
+        notification: &'a notify::Notification,
+    ) -> Element<'a, Message> {
+        let a = notification.opacite();
+        let (couleur, symbole) = match notification.genre {
+            notify::Genre::Info => (ACCENT, "i"),
+            notify::Genre::Succes => (SUCCES, "✓"),
+            notify::Genre::Avertissement => (AVERTISSEMENT, "!"),
+            notify::Genre::Erreur => (DANGER, "✕"),
+        };
+        let pastille = container(
+            text(symbole)
+                .size(13)
+                .font(HELP_FONT)
+                .color(avec_alpha(Color::BLACK, a)),
+        )
+        .width(Length::Fixed(22.0))
+        .height(Length::Fixed(22.0))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(avec_alpha(couleur, a))),
+            border: Border {
+                radius: 11.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+        let texte = text(short(&notification.texte, 46))
+            .size(14)
+            .color(avec_alpha(TEXT, a))
+            .wrapping(Wrapping::None);
+        let carte = container(
+            row![pastille, texte]
+                .spacing(10)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(notify::LARGEUR))
+        .height(Length::Fixed(notify::HAUTEUR))
+        .padding(Padding {
+            top: 0.0,
+            right: 14.0,
+            bottom: 0.0,
+            left: 14.0,
+        })
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(avec_alpha(CELL_BG, a * 0.96))),
+            border: Border {
+                color: avec_alpha(couleur, a * 0.75),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            shadow: Shadow {
+                color: avec_alpha(Color::BLACK, a * 0.45),
+                offset: Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
+            },
+            ..container::Style::default()
+        });
+        mouse_area(carte)
+            .on_press(Message::NotifyDismiss(notification.id))
+            .into()
     }
 
     /// Coin bas droit de la fenêtre : état du poste (réseau, manettes) puis les
@@ -16294,6 +16640,15 @@ fn list_style(selected: bool) -> container::Style {
             radius: 10.0.into(),
         },
         ..container::Style::default()
+    }
+}
+
+/// Multiplie l'alpha d'une couleur (fondu des notifications sans toucher à la
+/// teinte ni à la mise en page).
+fn avec_alpha(color: Color, alpha: f32) -> Color {
+    Color {
+        a: (color.a * alpha).clamp(0.0, 1.0),
+        ..color
     }
 }
 
