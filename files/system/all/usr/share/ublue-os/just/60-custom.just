@@ -327,6 +327,70 @@ fix-grub-double-entry:
       sudo grub2-mkconfig -o /boot/grub2/grub.cfg
     fi
 
+# Corriger le home /home/<user> en /var/home/<user> (anciennes installations)
+fix-user-home:
+    #!/usr/bin/bash
+    # Corrige le champ home de /etc/passwd pour les installations antérieures au
+    # fix installateur (Anaconda écrivait /home/<user> alors que /home est un
+    # lien vers /var/home). N'utilise pas usermod, qui refuse si l'utilisateur a
+    # des processus en cours ; écrit en place (contexte SELinux et inode gardés),
+    # sans déplacer aucun fichier. Reconnexion nécessaire pour HOME.
+    set -euo pipefail
+
+    if [ ! -d /var/home ] || [ "$(readlink -f /home)" != "/var/home" ]; then
+        echo "/home n'est pas un lien vers /var/home : aucune modification."
+        exit 1
+    fi
+
+    sudo /usr/bin/python3 - <<'PY'
+    import ctypes
+    import os
+    import sys
+
+    if os.geteuid() != 0:
+        sys.exit("root requis")
+
+    libc = ctypes.CDLL("libc.so.6", use_errno=True)
+    if libc.lckpwdf() != 0:
+        sys.exit(f"lckpwdf impossible (errno {ctypes.get_errno()})")
+    try:
+        chemin = "/etc/passwd"
+        with open(chemin, "r", encoding="utf-8") as fichier:
+            original = fichier.read()
+
+        lignes = original.splitlines(keepends=True)
+        modifie = False
+        for i, ligne in enumerate(lignes):
+            champs = ligne.rstrip("\n").split(":")
+            if len(champs) != 7:
+                continue
+            utilisateur, _, uid, _, _, home, _ = champs
+            if not uid.isdigit() or not (1000 <= int(uid) < 65534):
+                continue
+            if not home.startswith("/home/"):
+                continue
+            nouveau = "/var/home/" + home[len("/home/"):]
+            champs[5] = nouveau
+            lignes[i] = ":".join(champs) + ("\n" if ligne.endswith("\n") else "")
+            print(f"{utilisateur} (UID {uid}) : {home} -> {nouveau}")
+            modifie = True
+
+        if not modifie:
+            print("Aucun compte local avec un home sous /home/ : rien à faire.")
+        else:
+            nouveau_contenu = "".join(lignes)
+            with open(chemin, "r+", encoding="utf-8") as fichier:
+                fichier.seek(0)
+                fichier.write(nouveau_contenu)
+                fichier.truncate()
+                fichier.flush()
+                os.fsync(fichier.fileno())
+            print("/etc/passwd mis à jour. Déconnecte-toi complètement et reconnecte-toi")
+            print("pour que HOME utilise /var/home/<user> (aucun fichier déplacé).")
+    finally:
+        libc.ulckpwdf()
+    PY
+
 # Set recommended kernel parameters
 kernel-setup:
     #!/usr/bin/bash
