@@ -23,7 +23,9 @@ dnf -qy versionlock clear
 # INSTALLATION D'ANACONDA LIVE
 # =============================================================================
 
-dnf install -qy --enable-repo=fedora-cisco-openh264 --allowerasing anaconda-live libblockdev-{btrfs,lvm,dm}
+# udisks2-btrfs : requis par l'éditeur de stockage Anaconda pour créer du Btrfs
+# (Bazzite 8015bc46) ; libblockdev-btrfs seul ne suffit pas.
+dnf install -qy --enable-repo=fedora-cisco-openh264 --allowerasing anaconda-live libblockdev-{btrfs,lvm,dm} udisks2-btrfs
 
 mkdir -p /var/lib/rpm-state
 
