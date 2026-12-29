@@ -263,7 +263,10 @@ et `O options`.
   (identification SteamGridDB, date de sortie) n'ont pas de clavier physique :
   `IdentifyOpen`/`DateOpen` lancent `gpad-clavier`, qui ouvre le clavier de
   l'overlay **résident** (frappe uinput dans le champ qui a le focus).
-  Surcharge : `GLAUNCHER_KBD_CMD` (banc). Au bureau, rien n'est lancé.
+  Surcharge : `GLAUNCHER_KBD_CMD` (banc). Au bureau, rien n'est lancé. La
+  **recherche par nom** a en revanche son propre clavier virtuel intégré au
+  launcher (voir *Recherche par nom*), utilisable à la manette en console
+  comme au bureau, sans processus externe à fermer.
 - **Banc** : `GLAUNCHER_SETTINGS_DEMO=1` ouvre la page, `=browser` ouvre en
   plus le sélecteur de dossiers sur `$HOME`, `=son` pose le curseur sur la ligne de la
   musique (vérifié au banc : `Croix` → `music = false` écrit, commentaires
@@ -760,13 +763,33 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   dernière ligne, à 8 px du bord (demandé le 23/11). Implémentation : une
   colonne `[milieu (Fill, center_y), pied]`, et non plus un `align_y(End)`
   conditionnel.
-- **Recherche par nom (`/`)** : le champ s'ouvre au clavier, filtre à la
-  frappe (`normalise` : minuscules, sans accents ni ligatures — « epee »
+- **Recherche par nom** : `/` au clavier physique ouvre le champ, filtre à
+  la frappe (`normalise` : minuscules, sans accents ni ligatures — « epee »
   trouve « Épée », « coeur » trouve « Cœur »), Échap efface et referme, Entrée
-  ouvre le jeu sélectionné. La barre reste affichée tant que le filtre est
-  actif, pour qu'une liste courte ne passe pas pour une bibliothèque vide.
-  **Clavier uniquement** : la manette ne tape pas, et le launcher n'a pas de
-  clavier virtuel — un filtre par roue de lettres serait une autre fonction.
+  ouvre le jeu sélectionné ; ce comportement clavier physique est inchangé.
+  La barre reste affichée tant que le filtre est actif, pour qu'une liste
+  courte ne passe pas pour une bibliothèque vide.
+  **À la manette (29/12/2026)** : `Start` ouvre le menu des vues → ligne
+  **« Rechercher… »** (rappel `/`) → `Message::RecherchePad` ouvre le champ et
+  le **clavier virtuel intégré** (`clavier_virtuel_view`, en bas de l'écran,
+  voile léger : champ et liste filtrée restent visibles derrière). Grille de
+  **7 colonnes de grandes touches** (`CLAVIER_CLE_W` 94 × `CLAVIER_CLE_H` 52) :
+  croix/stick déplacent la sélection (`ClavierNav`, `clavier_deplacer` borné à
+  la rangée et clampé sur la dernière rangée plus courte), `A/Croix` tape la
+  touche (`ClavierActiver`, `appliquer_cle_clavier` : caractère, espace, ⌫,
+  tout effacer, page, ✓ Valider — filtre mis à jour en direct par
+  `apply_filter`), `B/Rond` efface le filtre et referme (`ClavierFermer`),
+  `Carré/X` = ⌫, `Triangle/Y` = espace, `L2` = tout effacer, `R2` = valider,
+  `Start` = bascule **Lettres / Chiffres** (`Page(Chiffres)` : 0-9, `- ' . :`).
+  La touche ✓ Valider (ou `R2`) ferme le clavier et ouvre le jeu sélectionné
+  (`RechercheValider` → `OpenPage`), le filtre restant actif au retour ; un
+  clic souris sur une touche est aussi accepté (`ClavierChoisir`). Aucun
+  `gpad-clavier` n'est lancé pour la recherche et aucun processus ne peut
+  rester ouvert ; les prompts d'identification/date/Wi-Fi gardent le leur.
+  Banc : `GLAUNCHER_SEARCH_DEMO=1` ouvre le clavier au démarrage,
+  `GLAUNCHER_SEARCH_DEMO=zelda` tape le texte touche par touche. Tests purs :
+  `clavier_virtuel_saisie_effacement_et_validation`,
+  `clavier_virtuel_pages_et_libelles`, `clavier_virtuel_navigation_grille`.
 - **Ordre « Derniers lancés »** : `recent.txt` dans le cache du launcher
   (`slug<TAB>epoch`, atomique, 24 entrées), écrit à chaque lancement. C'est un
   ordre de tri à part entière, **distinct de `Récents`** (date du paquet) ; il
@@ -1720,7 +1743,9 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `replace_art` (l'oubli + la redemande ci-dessus) ; « Non » garde tout et
   l'identification est quand même retenue. Le prompt est un champ de saisie :
   en session console `clavier_console` ouvre le clavier virtuel de l'overlay
-  (`gpad-clavier`) ; au bureau, la manette ne peut qu'annuler.
+  (`gpad-clavier`) ; au bureau, la manette ne peut qu'annuler. La recherche
+  par nom, elle, ouvrable à la manette par `Start ▸ Rechercher…`, utilise son
+  clavier virtuel intégré (`clavier_virtuel_view`).
   **Liste vide** : quand la recherche ne rend aucun jeu, A/Croix (ou un clic
   sur « Corriger le nom ») rouvre le prompt au lieu de ne rien faire — `R`
   reste le raccourci clavier, mais n'existe pas à la manette. Ouvrir le prompt
@@ -2063,7 +2088,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   disparu de son côté (l'en-tête n'existe plus). Le libellé de tri est
   « **Récents** » (majuscule, demandé le 20/11). L'aide au clavier rappelle
   `O options` et `F2 réglages` (absent des variantes manette, où le chemin
-  reste les boutons/menus).
+  reste les boutons/menus). Le menu des vues porte aussi « Rechercher… »
+  (rappel `/`, accès manette au clavier virtuel de la recherche).
 - **Menus — langage visuel commun** (29/12/2026) : tous les menus (vues, Tri,
   Année, Partages réseau, Options d'un jeu, menu d'image `picker`, Copie,
   Identification) passent par les mêmes helpers : `menu_overlay` (voile +

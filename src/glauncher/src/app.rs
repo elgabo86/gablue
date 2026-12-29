@@ -139,6 +139,9 @@ const MENU_ROW_HEIGHT: f32 = 36.0;
 const MENU_SECTION_HEIGHT: f32 = 24.0;
 const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
 const MENU_ROWS_SPACING: f32 = 4.0;
+/// Clavier virtuel de la recherche : grandes touches (7 colonnes).
+const CLAVIER_CLE_W: f32 = 94.0;
+const CLAVIER_CLE_H: f32 = 52.0;
 /// Identifiant du défilement de la liste d'identification : la navigation
 /// change la sélection sans que le `scrollable` suive, donc les derniers jeux
 /// restaient sous le panneau (signalé le 27/12/2026).
@@ -866,6 +869,24 @@ pub enum Message {
     ViewMenu,
     ViewMenuNav(i32),
     ViewMenuChoose(usize),
+    /// Recherche par nom à la manette : ouvre le filtre et le clavier virtuel
+    /// intégré (le bouton physique `/` garde son comportement).
+    RecherchePad,
+    /// Valide le filtre courant et ouvre le jeu sélectionné (clavier virtuel
+    /// ou recherche pilotée à la manette).
+    RechercheValider,
+    /// Clavier virtuel : déplace la sélection d'une touche.
+    ClavierNav(SensClavier),
+    /// Clavier virtuel : active la touche sélectionnée.
+    ClavierActiver,
+    /// Clavier virtuel : clique une touche (sélection + activation).
+    ClavierChoisir(usize),
+    /// Clavier virtuel : raccourci direct (effacer, espace, valider…).
+    ClavierAction(CleClavier),
+    /// Clavier virtuel : bascule la page lettres / chiffres.
+    ClavierPage,
+    /// Ferme la recherche et efface le filtre (B/Rond, Échap).
+    ClavierFermer,
     /// Menu « partages réseau » : ouvrir, naviguer, choisir un partage.
     SharesMenu,
     SharesNav(i32),
@@ -898,6 +919,221 @@ pub enum Message {
 enum Input {
     Keyboard,
     Pad,
+}
+
+
+/// Clavier virtuel intégré à la recherche (manette, console ou bureau).
+///
+/// Touches en grille fixe (7 colonnes, grandes cases) : la croix/le stick
+/// déplacent la sélection, A/Croix tape la touche, B/Rond efface le filtre et
+/// referme, les boutons et gâchettes donnent les raccourcis courants. La
+/// logique (touches → texte, bordures, effacement, pages) est pure et testée.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClavierPage {
+    Lettres,
+    Chiffres,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SensClavier {
+    Haut,
+    Bas,
+    Gauche,
+    Droite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleClavier {
+    Caractere(char),
+    Espace,
+    Effacer,
+    ToutEffacer,
+    Valider,
+    Page(ClavierPage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EffetClavier {
+    Aucun,
+    ChangerPage(ClavierPage),
+    Valider,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClavierVirtuel {
+    page: ClavierPage,
+    selection: usize,
+}
+
+impl Default for ClavierVirtuel {
+    fn default() -> Self {
+        Self {
+            page: ClavierPage::Lettres,
+            selection: 0,
+        }
+    }
+}
+
+const CLAVIER_COLONNES: usize = 7;
+const CLAVIER_LETTRES: [CleClavier; 31] = [
+    CleClavier::Caractere('a'),
+    CleClavier::Caractere('b'),
+    CleClavier::Caractere('c'),
+    CleClavier::Caractere('d'),
+    CleClavier::Caractere('e'),
+    CleClavier::Caractere('f'),
+    CleClavier::Caractere('g'),
+    CleClavier::Caractere('h'),
+    CleClavier::Caractere('i'),
+    CleClavier::Caractere('j'),
+    CleClavier::Caractere('k'),
+    CleClavier::Caractere('l'),
+    CleClavier::Caractere('m'),
+    CleClavier::Caractere('n'),
+    CleClavier::Caractere('o'),
+    CleClavier::Caractere('p'),
+    CleClavier::Caractere('q'),
+    CleClavier::Caractere('r'),
+    CleClavier::Caractere('s'),
+    CleClavier::Caractere('t'),
+    CleClavier::Caractere('u'),
+    CleClavier::Caractere('v'),
+    CleClavier::Caractere('w'),
+    CleClavier::Caractere('x'),
+    CleClavier::Caractere('y'),
+    CleClavier::Caractere('z'),
+    CleClavier::Effacer,
+    CleClavier::ToutEffacer,
+    CleClavier::Espace,
+    CleClavier::Page(ClavierPage::Chiffres),
+    CleClavier::Valider,
+];
+const CLAVIER_CHIFFRES: [CleClavier; 19] = [
+    CleClavier::Caractere('0'),
+    CleClavier::Caractere('1'),
+    CleClavier::Caractere('2'),
+    CleClavier::Caractere('3'),
+    CleClavier::Caractere('4'),
+    CleClavier::Caractere('5'),
+    CleClavier::Caractere('6'),
+    CleClavier::Caractere('7'),
+    CleClavier::Caractere('8'),
+    CleClavier::Caractere('9'),
+    CleClavier::Caractere('-'),
+    CleClavier::Caractere('\''),
+    CleClavier::Caractere('.'),
+    CleClavier::Caractere(':'),
+    CleClavier::Espace,
+    CleClavier::Effacer,
+    CleClavier::ToutEffacer,
+    CleClavier::Page(ClavierPage::Lettres),
+    CleClavier::Valider,
+];
+
+fn clavier_touches(page: ClavierPage) -> &'static [CleClavier] {
+    match page {
+        ClavierPage::Lettres => &CLAVIER_LETTRES,
+        ClavierPage::Chiffres => &CLAVIER_CHIFFRES,
+    }
+}
+
+impl CleClavier {
+    fn libelle(self) -> String {
+        match self {
+            CleClavier::Caractere(c) if c.is_ascii_alphabetic() => {
+                c.to_ascii_uppercase().to_string()
+            }
+            CleClavier::Caractere(c) => c.to_string(),
+            CleClavier::Espace => "Espace".to_string(),
+            CleClavier::Effacer => "⌫".to_string(),
+            CleClavier::ToutEffacer => "Tout effacer".to_string(),
+            CleClavier::Valider => "✓ Valider".to_string(),
+            CleClavier::Page(ClavierPage::Chiffres) => "123".to_string(),
+            CleClavier::Page(ClavierPage::Lettres) => "ABC".to_string(),
+        }
+    }
+
+    /// Touche d'action (slab plus clair que les lettres) ou caractère.
+    fn action(self) -> bool {
+        !matches!(self, CleClavier::Caractere(_))
+    }
+
+    fn caractere(self) -> bool {
+        matches!(self, CleClavier::Caractere(_))
+    }
+}
+
+/// Applique une touche au texte du filtre. `EffetClavier` dit si la page ou
+/// l'écran doivent changer (validation, bascule chiffres/lettres).
+fn appliquer_cle_clavier(texte: &mut String, cle: CleClavier) -> EffetClavier {
+    match cle {
+        CleClavier::Caractere(c) => {
+            texte.push(c);
+            EffetClavier::Aucun
+        }
+        CleClavier::Espace => {
+            texte.push(' ');
+            EffetClavier::Aucun
+        }
+        CleClavier::Effacer => {
+            texte.pop();
+            EffetClavier::Aucun
+        }
+        CleClavier::ToutEffacer => {
+            texte.clear();
+            EffetClavier::Aucun
+        }
+        CleClavier::Valider => EffetClavier::Valider,
+        CleClavier::Page(page) => EffetClavier::ChangerPage(page),
+    }
+}
+
+/// Déplace la sélection dans la grille (7 colonnes) : gauche/droite bornées à
+/// la rangée, haut/bas à colonne conservée (clamp sur une dernière rangée
+/// plus courte). Une direction impossible laisse la sélection sur place.
+fn clavier_deplacer(
+    touches: &[CleClavier],
+    index: usize,
+    sens: SensClavier,
+) -> usize {
+    if touches.is_empty() {
+        return 0;
+    }
+    let index = index.min(touches.len() - 1);
+    let lignes = touches.len().div_ceil(CLAVIER_COLONNES);
+    let ligne = index / CLAVIER_COLONNES;
+    let colonne = index % CLAVIER_COLONNES;
+    match sens {
+        SensClavier::Gauche => {
+            if colonne > 0 {
+                index - 1
+            } else {
+                index
+            }
+        }
+        SensClavier::Droite => {
+            let suivant = index + 1;
+            if colonne + 1 < CLAVIER_COLONNES && suivant < touches.len() {
+                suivant
+            } else {
+                index
+            }
+        }
+        SensClavier::Haut => {
+            if ligne > 0 {
+                (ligne - 1) * CLAVIER_COLONNES + colonne
+            } else {
+                index
+            }
+        }
+        SensClavier::Bas => {
+            if ligne + 1 >= lignes {
+                return index;
+            }
+            let debut = (ligne + 1) * CLAVIER_COLONNES;
+            ((ligne + 1) * CLAVIER_COLONNES + colonne).min(touches.len() - 1).max(debut)
+        }
+    }
 }
 
 /// Menu de choix d'image (propositions SteamGridDB) pour un type donné.
@@ -2112,6 +2348,9 @@ pub struct App {
     /// recherche par nom : texte saisi, et champ ouvert au clavier
     search: String,
     search_open: bool,
+    /// Clavier virtuel intégré de la recherche (manette) ; `None` = saisie
+    /// clavier physique ou recherche fermée.
+    clavier_virtuel: Option<ClavierVirtuel>,
     /// taille des lignes de la vue LISTE (0 compact, 1 normal, 2 grand)
     list_size: u8,
     /// Barre de défilement visible : seulement quand on se sert de la souris
@@ -2372,6 +2611,7 @@ impl App {
             recent,
             search: String::new(),
             search_open: false,
+            clavier_virtuel: None,
             barre: false,
             all_games,
             active: true,
@@ -2472,6 +2712,18 @@ impl App {
         if std::env::var_os("GLAUNCHER_SHARE_DEMO").is_some() {
             tasks.push(Task::done(Message::SharesMenu));
         }
+        // crochet de banc : clavier virtuel de recherche ouvert au démarrage
+        // (=1 ou texte à taper champ par champ)
+        if let Ok(texte) = std::env::var("GLAUNCHER_SEARCH_DEMO") {
+            tasks.push(Task::done(Message::RecherchePad));
+            if texte != "1" {
+                for caractere in texte.chars() {
+                    tasks.push(Task::done(Message::ClavierAction(CleClavier::Caractere(
+                        caractere,
+                    ))));
+                }
+            }
+        }
         // crochet de banc : ouvre la galerie au démarrage, pour la
         // photographier sans manette (dossiers lus dans recorder.conf)
         if std::env::var_os("GLAUNCHER_GALLERY_DEMO").is_some() {
@@ -2567,6 +2819,7 @@ impl App {
             && self.reset_auto.is_none()
             && self.replace.is_none()
             && self.date.is_none()
+            && self.clavier_virtuel.is_none()
             && self.to_launch.is_none()
             // respiration : ce sont les images de la fenêtre qui la cadence
             // (60 Hz, `breath_pulses` plus bas) ; le minuteur à 20 Hz
@@ -3215,6 +3468,7 @@ impl App {
         // d'effacement ont leur propre transition et ne doivent PAS faire
         // clignoter tout l'écran en noir (23/11)
         bit(self.galerie.is_some());
+        bit(self.clavier_virtuel.is_some());
         sig
     }
 
@@ -5064,6 +5318,69 @@ impl App {
                 }
                 Task::none()
             }
+            Message::RecherchePad => {
+                if self.running.is_some() || self.page.is_some() {
+                    return Task::none();
+                }
+                self.search.clear();
+                self.search_open = true;
+                self.clavier_virtuel = Some(ClavierVirtuel::default());
+                self.apply_filter();
+                Task::none()
+            }
+            Message::RechercheValider => {
+                if self.games.get(self.selected).is_none() {
+                    return Task::none();
+                }
+                self.clavier_virtuel = None;
+                self.search_open = false;
+                Task::done(Message::OpenPage(self.selected))
+            }
+            Message::ClavierNav(sens) => {
+                if let Some(clavier) = self.clavier_virtuel.as_mut() {
+                    let touches = clavier_touches(clavier.page);
+                    clavier.selection = clavier_deplacer(touches, clavier.selection, sens);
+                }
+                Task::none()
+            }
+            Message::ClavierActiver => {
+                let Some(clavier) = self.clavier_virtuel else {
+                    return Task::none();
+                };
+                let touches = clavier_touches(clavier.page);
+                let Some(cle) = touches.get(clavier.selection).copied() else {
+                    return Task::none();
+                };
+                self.clavier_action(cle)
+            }
+            Message::ClavierChoisir(index) => {
+                let Some(clavier) = self.clavier_virtuel else {
+                    return Task::none();
+                };
+                let touches = clavier_touches(clavier.page);
+                if index >= touches.len() {
+                    return Task::none();
+                }
+                if let Some(clavier) = self.clavier_virtuel.as_mut() {
+                    clavier.selection = index;
+                }
+                self.clavier_action(touches[index])
+            }
+            Message::ClavierAction(cle) => self.clavier_action(cle),
+            Message::ClavierPage => {
+                if let Some(clavier) = self.clavier_virtuel.as_mut() {
+                    clavier.page = match clavier.page {
+                        ClavierPage::Lettres => ClavierPage::Chiffres,
+                        ClavierPage::Chiffres => ClavierPage::Lettres,
+                    };
+                    clavier.selection = 0;
+                }
+                Task::none()
+            }
+            Message::ClavierFermer => {
+                self.fermer_recherche();
+                Task::none()
+            }
             Message::ViewMenu => {
                 if self.running.is_some() {
                     return Task::none();
@@ -5073,29 +5390,33 @@ impl App {
             }
             Message::ViewMenuNav(delta) => {
                 if let Some(choice) = self.view_menu.as_mut() {
-                    // les vues, puis « Options du jeu… », « Réglages… »,
-                    // « Galerie… » et « Partages réseau… »
-                    let last = VIEWS.len() + 3;
+                    // les vues, puis « Rechercher… », « Options du jeu… »,
+                    // « Réglages… », « Galerie… » et « Partages réseau… »
+                    let last = VIEWS.len() + 4;
                     *choice = (*choice as i32 + delta).clamp(0, last as i32) as usize;
                 }
                 Task::none()
             }
             Message::ViewMenuChoose(index) => {
                 self.view_menu = None;
-                // les options du jeu sélectionné (même raccourci O)
+                // recherche à la manette : ouvre le champ + clavier virtuel
                 if index == VIEWS.len() {
+                    return Task::done(Message::RecherchePad);
+                }
+                // les options du jeu sélectionné (même raccourci O)
+                if index == VIEWS.len() + 1 {
                     return Task::done(Message::ArtMenuOpen);
                 }
                 // les réglages (dossiers de jeux, à la manette ou F2)
-                if index == VIEWS.len() + 1 {
+                if index == VIEWS.len() + 2 {
                     return Task::done(Message::SettingsOpen);
                 }
                 // la galerie des captures et vidéos
-                if index == VIEWS.len() + 2 {
+                if index == VIEWS.len() + 3 {
                     return Task::done(Message::GalleryOpen(None));
                 }
                 // puis les partages réseau (jeux d'un autre poste)
-                if index == VIEWS.len() + 3 {
+                if index == VIEWS.len() + 4 {
                     return Task::done(Message::SharesMenu);
                 }
                 let Some(&view) = VIEWS.get(index) else {
@@ -5280,6 +5601,10 @@ impl App {
                 Task::none()
             }
             Message::Back => {
+                // le clavier virtuel de recherche se referme le premier
+                if self.clavier_virtuel.is_some() {
+                    return Task::done(Message::ClavierFermer);
+                }
                 // le partage est un écran : le retour y ramène à la bibliothèque
                 if self.share_point.is_some() {
                     return Task::done(Message::SharesLeave);
@@ -8429,6 +8754,35 @@ impl App {
         self.update_scroll_target();
     }
 
+    /// Applique une touche du clavier virtuel au filtre, met la liste à jour
+    /// en direct et gère page/validation.
+    fn clavier_action(&mut self, cle: CleClavier) -> Task<Message> {
+        let effet = appliquer_cle_clavier(&mut self.search, cle);
+        match effet {
+            EffetClavier::Aucun => {
+                self.apply_filter();
+                Task::none()
+            }
+            EffetClavier::ChangerPage(page) => {
+                if let Some(clavier) = self.clavier_virtuel.as_mut() {
+                    clavier.page = page;
+                    clavier.selection = 0;
+                }
+                Task::none()
+            }
+            EffetClavier::Valider => Task::done(Message::RechercheValider),
+        }
+    }
+
+    /// Échap/B/Rond : efface le filtre et referme la recherche (et le clavier
+    /// virtuel s'il était ouvert).
+    fn fermer_recherche(&mut self) {
+        self.search.clear();
+        self.search_open = false;
+        self.clavier_virtuel = None;
+        self.apply_filter();
+    }
+
     fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
         // Wayland route déjà le clavier vers la fenêtre active ; la garde
         // couvre les événements en retard et le cas « jeu lancé ».
@@ -8680,12 +9034,13 @@ impl App {
         if self.search_open {
             return match &key {
                 keyboard::Key::Named(Named::Escape) => {
-                    self.search.clear();
-                    self.search_open = false;
-                    self.apply_filter();
+                    self.fermer_recherche();
                     Task::none()
                 }
                 keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+                    // le clavier physique reste maître : on ne laisse pas le
+                    // clavier virtuel ouvert par-dessus la page qu'on ouvre
+                    self.clavier_virtuel = None;
                     Task::done(Message::OpenPage(self.selected))
                 }
                 keyboard::Key::Named(Named::Backspace) => {
@@ -9283,6 +9638,43 @@ impl App {
                         _ => Task::none(),
                     };
                 }
+                // clavier virtuel de la recherche : il capte la croix et les
+                // boutons tant qu'il est ouvert (A tape, B efface/ferme)
+                if self.clavier_virtuel.is_some() {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::ClavierActiver),
+                        PadButton::Back => Task::done(Message::ClavierFermer),
+                        PadButton::Up => Task::done(Message::ClavierNav(SensClavier::Haut)),
+                        PadButton::Down => Task::done(Message::ClavierNav(SensClavier::Bas)),
+                        PadButton::Left => Task::done(Message::ClavierNav(SensClavier::Gauche)),
+                        PadButton::Right => Task::done(Message::ClavierNav(SensClavier::Droite)),
+                        PadButton::Menu => Task::done(Message::ClavierAction(CleClavier::Effacer)),
+                        PadButton::North => Task::done(Message::ClavierAction(CleClavier::Espace)),
+                        PadButton::ZoomIn => {
+                            Task::done(Message::ClavierAction(CleClavier::Valider))
+                        }
+                        PadButton::ZoomOut => {
+                            Task::done(Message::ClavierAction(CleClavier::ToutEffacer))
+                        }
+                        PadButton::View => Task::done(Message::ClavierPage),
+                        _ => Task::none(),
+                    };
+                }
+                // recherche ouverte au clavier physique, puis pilotée à la
+                // manette : B efface et ferme, A valide, la croix navigue
+                if self.search_open {
+                    return match button {
+                        PadButton::Confirm => Task::done(Message::RechercheValider),
+                        PadButton::Back => Task::done(Message::ClavierFermer),
+                        PadButton::Up => self.navigate(Nav::Up),
+                        PadButton::Down => self.navigate(Nav::Down),
+                        PadButton::Left => self.navigate(Nav::Prev),
+                        PadButton::Right => self.navigate(Nav::Next),
+                        PadButton::PageDown => self.navigate(Nav::PageDown),
+                        PadButton::PageUp => self.navigate(Nav::PageUp),
+                        _ => Task::none(),
+                    };
+                }
                 // page d'un jeu : croix gauche/droite entre les actions ; les
                 // visuels et l'identification passent par « Options ▸ »
                 if self.page.is_some() {
@@ -9512,6 +9904,9 @@ impl App {
         }
         if self.apercu.is_some() {
             menus = stack![menus, self.apercu_view()].into();
+        }
+        if self.clavier_virtuel.is_some() {
+            menus = stack![menus, self.clavier_virtuel_view()].into();
         }
         // Fondu d'apparition : un voile noir AU-DESSUS des menus, dissipé par
         // `tick`. Il existe MÊME à opacité nulle (comme le voile de lancement) :
@@ -12851,6 +13246,99 @@ impl App {
         stack![fond, image, container(pied).width(Fill).height(Fill).align_y(Alignment::End)].into()
     }
 
+    /// Clavier virtuel intégré de la recherche : panneau bas centré, grandes
+    /// touches (7 colonnes), sélection visible, champ et liste filtrée restent
+    /// visibles derrière (voile léger). Aucune dépendance à la souris.
+    fn clavier_virtuel_view(&self) -> Element<'_, Message> {
+        let Some(clavier) = self.clavier_virtuel.as_ref() else {
+            return Row::new().into();
+        };
+        let touches = clavier_touches(clavier.page);
+        let mut grille = Column::new().spacing(8.0);
+        for (ligne, morceau) in touches.chunks(CLAVIER_COLONNES).enumerate() {
+            let mut rangee = Row::new().spacing(8.0);
+            for (colonne, cle) in morceau.iter().enumerate() {
+                let index = ligne * CLAVIER_COLONNES + colonne;
+                let selected = index == clavier.selection;
+                let action = cle.action();
+                let taille = if cle.caractere() { 21.0 } else { 13.5 };
+                let touche = container(
+                    text(cle.libelle())
+                        .size(taille)
+                        .color(if selected { Color::BLACK } else { TEXT }),
+                )
+                .width(Length::Fixed(CLAVIER_CLE_W))
+                .height(Length::Fixed(CLAVIER_CLE_H))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(move |_| clavier_touche_style(selected, action));
+                rangee = rangee.push(mouse_area(touche).on_press(Message::ClavierChoisir(index)));
+            }
+            let element: Element<'_, Message> = if morceau.len() < CLAVIER_COLONNES {
+                container(rangee)
+                    .width(Fill)
+                    .align_x(Alignment::Center)
+                    .into()
+            } else {
+                rangee.into()
+            };
+            grille = grille.push(element);
+        }
+
+        let page = match clavier.page {
+            ClavierPage::Lettres => "Lettres",
+            ClavierPage::Chiffres => "Chiffres",
+        };
+        let sous_titre = if self.search.is_empty() {
+            format!("{page} · tape les lettres du titre")
+        } else {
+            format!("{page} · « {} »", short(&self.search, 36))
+        };
+        let aide: Element<'_, Message> = if self.pad_hints() {
+            row![
+                hint(self.glyphs.confirm.clone(), "Taper"),
+                hint(self.glyphs.back.clone(), "Fermer"),
+                hint(self.glyphs.menu.clone(), "⌫"),
+                hint(self.glyphs.sort.clone(), "Espace"),
+                hint(self.glyphs.zoom_in.clone(), "Valider"),
+                hint(self.glyphs.view.clone(), "Page"),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            text("Tape directement au clavier, ou clique une touche. Échap efface et ferme.")
+                .size(12)
+                .color(MUTED)
+                .into()
+        };
+
+        let contenu = column![
+            menu_title("Rechercher un jeu", Some(sous_titre)),
+            grille,
+            aide,
+        ];
+        let panneau = container(menu_panel(740.0, contenu))
+            .width(Fill)
+            .height(Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 18.0,
+                left: 0.0,
+            })
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.26,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            });
+        mouse_area(panneau).on_press(Message::Nothing).into()
+    }
+
     /// Menu des partages réseau : « toute la bibliothèque » puis un partage
     /// par ligne (`gen1 · lgp`). La liste vient de `share::decouvrir` (mDNS +
     /// SSH), lancée en fond à l'ouverture : le menu peut donc afficher
@@ -12931,31 +13419,37 @@ impl App {
             rows = rows.push(mouse_area(line).on_press(Message::ViewMenuChoose(index)));
         }
 
-        // Bibliothèque : options du jeu sélectionné, réglages, galerie et
-        // partages réseau. Chaque raccourci est rappelé sur sa ligne (O, F2) ;
-        // ces mêmes entrées restent atteignables à la manette.
+        // Bibliothèque : recherche à la manette, options du jeu sélectionné,
+        // réglages, galerie et partages réseau. Chaque raccourci est rappelé
+        // sur sa ligne (/, O, F2) ; ces entrées restent atteignables à la
+        // manette (Start ouvre ce menu, la croix choisit la ligne).
         rows = rows.push(menu_separator());
         rows = rows.push(menu_section("Bibliothèque"));
-        let options_selected = choice == VIEWS.len();
-        let ligne = menu_row("Options du jeu…", menu_key("O"), options_selected);
+        let recherche_selected = choice == VIEWS.len();
+        let ligne = menu_row("Rechercher…", menu_key("/"), recherche_selected);
         rows = rows.push(
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len())),
         );
-        let reglages_selected = choice == VIEWS.len() + 1;
-        let ligne = menu_row("Réglages…", menu_key("F2"), reglages_selected);
+        let options_selected = choice == VIEWS.len() + 1;
+        let ligne = menu_row("Options du jeu…", menu_key("O"), options_selected);
         rows = rows.push(
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 1)),
         );
-        let galerie_selected = choice == VIEWS.len() + 2;
+        let reglages_selected = choice == VIEWS.len() + 2;
+        let ligne = menu_row("Réglages…", menu_key("F2"), reglages_selected);
+        rows = rows.push(
+            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 2)),
+        );
+        let galerie_selected = choice == VIEWS.len() + 3;
         let ligne = menu_row(
             "Galerie…",
             menu_glyph("▸", galerie_selected, MUTED),
             galerie_selected,
         );
         rows = rows.push(
-            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 2)),
+            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 3)),
         );
-        let partages_selected = choice == VIEWS.len() + 3;
+        let partages_selected = choice == VIEWS.len() + 4;
         let actif = self.share_point.is_some();
         let ligne = menu_row(
             "Partages réseau…",
@@ -12967,13 +13461,13 @@ impl App {
             partages_selected,
         );
         rows = rows.push(
-            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 3)),
+            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 4)),
         );
 
         let content = column![
             menu_title(
                 "Menu",
-                Some("Affichage, réglages et bibliothèque".to_string()),
+                Some("Affichage, recherche, réglages et bibliothèque".to_string()),
             ),
             rows,
         ];
@@ -15145,6 +15639,30 @@ fn action_style(selected: bool) -> container::Style {
     }
 }
 
+/// Touche du clavier virtuel : accent sur la sélection, surface légèrement
+/// plus claire pour les actions (⌫, espace, page, valider).
+fn clavier_touche_style(selected: bool, action: bool) -> container::Style {
+    let (fond, bord) = if selected {
+        (ACCENT, ACCENT)
+    } else if action {
+        (
+            Color::from_rgb(0.10, 0.13, 0.20),
+            Color::from_rgba(0.31, 0.60, 1.0, 0.35),
+        )
+    } else {
+        (CELL_BG, CELL_BORDER)
+    };
+    container::Style {
+        background: Some(Background::Color(fond)),
+        border: Border {
+            color: bord,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 fn picker_panel_style() -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgb(0.055, 0.064, 0.09))),
@@ -15541,6 +16059,110 @@ mod tests {
             message_raccourci(RaccourciCommun::Reglages),
             Message::SettingsOpen
         ));
+    }
+
+    #[test]
+    fn clavier_virtuel_saisie_effacement_et_validation() {
+        let mut texte = String::new();
+        for c in "zelda".chars() {
+            assert_eq!(
+                appliquer_cle_clavier(&mut texte, CleClavier::Caractere(c)),
+                EffetClavier::Aucun
+            );
+        }
+        assert_eq!(texte, "zelda");
+        appliquer_cle_clavier(&mut texte, CleClavier::Espace);
+        appliquer_cle_clavier(&mut texte, CleClavier::Caractere('1'));
+        assert_eq!(texte, "zelda 1");
+        // retour arrière puis effacement complet
+        appliquer_cle_clavier(&mut texte, CleClavier::Effacer);
+        assert_eq!(texte, "zelda ");
+        appliquer_cle_clavier(&mut texte, CleClavier::Effacer);
+        assert_eq!(texte, "zelda");
+        appliquer_cle_clavier(&mut texte, CleClavier::ToutEffacer);
+        assert!(texte.is_empty());
+        // effacer sur un texte vide ne panique pas
+        assert_eq!(
+            appliquer_cle_clavier(&mut texte, CleClavier::Effacer),
+            EffetClavier::Aucun
+        );
+        assert!(texte.is_empty());
+        assert_eq!(
+            appliquer_cle_clavier(&mut texte, CleClavier::Valider),
+            EffetClavier::Valider
+        );
+        assert_eq!(
+            appliquer_cle_clavier(
+                &mut texte,
+                CleClavier::Page(ClavierPage::Chiffres)
+            ),
+            EffetClavier::ChangerPage(ClavierPage::Chiffres)
+        );
+        // le texte n'est pas touché par les touches d'action
+        assert!(texte.is_empty());
+    }
+
+    #[test]
+    fn clavier_virtuel_pages_et_libelles() {
+        let lettres = clavier_touches(ClavierPage::Lettres);
+        assert_eq!(lettres.len(), 31);
+        for c in 'a'..='z' {
+            assert!(
+                lettres.contains(&CleClavier::Caractere(c)),
+                "lettre {c} présente"
+            );
+        }
+        assert!(lettres.contains(&CleClavier::Espace));
+        assert!(lettres.contains(&CleClavier::Effacer));
+        assert!(lettres.contains(&CleClavier::ToutEffacer));
+        assert!(lettres.contains(&CleClavier::Valider));
+        assert!(lettres.contains(&CleClavier::Page(ClavierPage::Chiffres)));
+
+        let chiffres = clavier_touches(ClavierPage::Chiffres);
+        assert_eq!(chiffres.len(), 19);
+        for c in '0'..='9' {
+            assert!(
+                chiffres.contains(&CleClavier::Caractere(c)),
+                "chiffre {c} présent"
+            );
+        }
+        assert!(chiffres.contains(&CleClavier::Page(ClavierPage::Lettres)));
+        assert!(chiffres.contains(&CleClavier::Valider));
+
+        assert_eq!(CleClavier::Caractere('a').libelle(), "A");
+        assert_eq!(CleClavier::Caractere('7').libelle(), "7");
+        assert_eq!(CleClavier::Effacer.libelle(), "⌫");
+        assert_eq!(
+            CleClavier::Page(ClavierPage::Chiffres).libelle(),
+            "123"
+        );
+        assert!(CleClavier::Valider.action());
+        assert!(!CleClavier::Caractere('a').action());
+    }
+
+    #[test]
+    fn clavier_virtuel_navigation_grille() {
+        let lettres = clavier_touches(ClavierPage::Lettres);
+        // bords : gauche en colonne 0 et haut en ligne 0 restent sur place
+        assert_eq!(clavier_deplacer(lettres, 0, SensClavier::Gauche), 0);
+        assert_eq!(clavier_deplacer(lettres, 0, SensClavier::Haut), 0);
+        assert_eq!(clavier_deplacer(lettres, 0, SensClavier::Droite), 1);
+        // fin d'une rangée pleine : droite ne passe pas à la ligne
+        assert_eq!(clavier_deplacer(lettres, 6, SensClavier::Droite), 6);
+        assert_eq!(clavier_deplacer(lettres, 6, SensClavier::Bas), 13);
+        assert_eq!(clavier_deplacer(lettres, 13, SensClavier::Gauche), 12);
+        assert_eq!(clavier_deplacer(lettres, 12, SensClavier::Haut), 5);
+        // dernière rangée plus courte (31 touches = 4 × 7 + 3) : bas clampe
+        assert_eq!(clavier_deplacer(lettres, 24, SensClavier::Bas), 30);
+        assert_eq!(clavier_deplacer(lettres, 30, SensClavier::Bas), 30);
+        assert_eq!(clavier_deplacer(lettres, 30, SensClavier::Droite), 30);
+        assert_eq!(clavier_deplacer(lettres, 30, SensClavier::Haut), 23);
+        assert_eq!(clavier_deplacer(lettres, 28, SensClavier::Gauche), 28);
+        // page chiffres : 19 touches = 2 × 7 + 5
+        let chiffres = clavier_touches(ClavierPage::Chiffres);
+        assert_eq!(clavier_deplacer(chiffres, 12, SensClavier::Bas), 18);
+        assert_eq!(clavier_deplacer(chiffres, 18, SensClavier::Haut), 11);
+        assert_eq!(clavier_deplacer(&[], 4, SensClavier::Bas), 0);
     }
 
     #[test]
