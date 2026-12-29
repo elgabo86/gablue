@@ -178,7 +178,15 @@ init_prefix_only() {
     # processus et garde son écran. Rien à restaurer : `--init` est un
     # processus dédié qui se termine après (le lancement de jeu, lui, garde
     # son affichage).
-    export DISPLAY= WAYLAND_DISPLAY=
+    # Exception : un appelant qui fournit déjà un display virtuel jetable
+    # (build ISO sous xvfb-run) pose GWINE_INIT_KEEP_DISPLAY=1 pour que
+    # run_installer_quiet utilise ce display au lieu de lancer gamescope
+    # headless — celui-ci échoue dans le conteneur de build sans GPU/Vulkan et
+    # chaque installateur y attendait son timeout de 900 s (vécu 29/12/2026,
+    # 2 h 42 dans l'init ISO, job coupé à 3 h).
+    if [ "${GWINE_INIT_KEEP_DISPLAY:-0}" != "1" ]; then
+        export DISPLAY= WAYLAND_DISPLAY=
+    fi
 
     # Restauration de l'ancien préfixe sur interruption (SIGTERM de Gablue
     # Manager, Ctrl-C). Le dialogue de progression envoie SIGTERM avant tout

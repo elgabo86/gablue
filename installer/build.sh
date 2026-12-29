@@ -229,6 +229,10 @@ tar -xf /extra/gwine-cache-installer/gwine-cache.tar.xz -C /var/home/liveuser/.c
 # /var/home/liveuser/.local/share/gwine)
 
 # Init du préfixe (Xvfb pour PhysX/OpenAL, cache dans ~/.cache/gwine)
+# GWINE_INIT_KEEP_DISPLAY=1 empêche init-main.sh d'effacer DISPLAY : sinon
+# run_installer_quiet bascule sur `gamescope --backend headless`, qui échoue
+# dans le conteneur de build sans GPU/Vulkan et fait attendre 900 s par
+# installateur à fenêtre (vécu 29/12/2026 : payload coupé au timeout de 3 h).
 # Sur les images NVIDIA, Xvfb crashe car le serveur X charge son propre
 # module GLX via libglxserver_nvidia.so, et libnvidia-egl-gbm.so.1 tente
 # d'initialiser le GPU absent. Les variables GLVND (__GLX_VENDOR_LIBRARY_NAME,
@@ -244,6 +248,7 @@ xvfb-run -a -s "-screen 0 1024x768x24 -ac -nolisten tcp -noreset" \
         __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
         LIBGL_ALWAYS_SOFTWARE=1 \
         HOME=/home/liveuser \
+        GWINE_INIT_KEEP_DISPLAY=1 \
         gwine --init --offline
 # Restaurer les libs NVIDIA
 for nv_lib in \
