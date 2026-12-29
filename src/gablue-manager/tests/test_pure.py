@@ -3448,6 +3448,82 @@ class UtilTest(unittest.TestCase):
         url = util.dolphin_url({"user": "gab", "host": "fd00::1", "port": 2222})
         self.assertEqual(url, "sftp://gab@[fd00::1]:2222/")
 
+    def test_dolphin_url_paths_and_home(self):
+        host = {"user": "gab", "host": "gen1", "port": 22}
+        self.assertEqual(
+            util.dolphin_home_url(host), "sftp://gab@gen1/home/gab"
+        )
+        self.assertEqual(
+            util.dolphin_url(host, "/run/media/gab/Clé USB #2?"),
+            "sftp://gab@gen1/run/media/gab/Cl%C3%A9%20USB%20%232%3F",
+        )
+        self.assertEqual(
+            util.dolphin_url(host, "var/mnt/Cœur data"),
+            "sftp://gab@gen1/var/mnt/C%C5%93ur%20data",
+        )
+        ipv6 = {"user": "gab", "host": "fd00::1", "port": 2222}
+        self.assertEqual(
+            util.dolphin_url(ipv6, "/var/data"),
+            "sftp://gab@[fd00::1]:2222/var/data",
+        )
+
+    def test_findmnt_parse_filtre_et_dedoublonne(self):
+        probe = json.dumps({"filesystems": [
+            {"target": "/", "source": "composefs", "fstype": "overlay",
+             "label": None, "avail": "0"},
+            {"target": "/etc", "source": "/dev/nvme1n1p3[/root00/etc]",
+             "fstype": "btrfs", "label": "ssdsystem", "avail": "291G"},
+            {"target": "/sysroot", "source": "/dev/nvme1n1p3[/root00]",
+             "fstype": "btrfs", "label": "ssdsystem", "avail": "291G"},
+            {"target": "/proc", "source": "proc", "fstype": "proc",
+             "label": None, "avail": "0"},
+            {"target": "/run", "source": "tmpfs", "fstype": "tmpfs",
+             "label": None, "avail": "6G"},
+            {"target": "/run/user/1000", "source": "tmpfs", "fstype": "tmpfs",
+             "label": None, "avail": "6G"},
+            {"target": "/boot/efi", "source": "/dev/nvme0n1p1", "fstype": "vfat",
+             "label": "EFI", "avail": "100M"},
+            {"target": "/sysroot/ostree/deploy/default/var",
+             "source": "/dev/nvme1n1p3[/root00/ostree]",
+             "fstype": "btrfs", "label": "ssdsystem", "avail": "291G"},
+            {"target": "/run/media/gab/USB rouge", "source": "/dev/sdb1",
+             "fstype": "vfat", "label": "Usb Data", "avail": "12G"},
+            {"target": "/var/hdd3", "source": "/dev/sda1", "fstype": "ext4",
+             "label": "hdd3", "avail": "1.8T"},
+            {"target": "/media/gab/CLE", "source": "/dev/sdc1", "fstype": "ext4",
+             "label": None, "avail": "30G"},
+            {"target": "/var/mnt/USB-bind", "source": "/dev/sdb1[/sous]",
+             "fstype": "vfat", "label": "Usb Data", "avail": "12G"},
+            {"target": "/mnt/nfs", "source": "serveur:/export", "fstype": "nfs4",
+             "label": None, "avail": "1T"},
+        ]})
+        rows = util.parse_findmnt(probe)
+        self.assertEqual(len(rows), 13)
+        mounts = util.useful_mounts(rows)
+        self.assertEqual(
+            [m["target"] for m in mounts],
+            ["/media/gab/CLE", "/run/media/gab/USB rouge", "/var/hdd3"],
+        )
+        # /var n'est jamais exclu par préfixe : /var/hdd3 est un disque réel
+        self.assertTrue(any(m["target"] == "/var/hdd3" for m in mounts))
+        # bind-mount du même périphérique dédoublonné
+        self.assertEqual(
+            sum(1 for m in mounts if m["source"] == "/dev/sdb1"), 1
+        )
+        by_target = {m["target"]: m for m in mounts}
+        self.assertEqual(by_target["/run/media/gab/USB rouge"]["label"], "Usb Data")
+        self.assertEqual(by_target["/run/media/gab/USB rouge"]["avail"], "12G")
+        self.assertEqual(by_target["/media/gab/CLE"]["label"], "CLE")
+        self.assertEqual(
+            util.mount_label(by_target["/var/hdd3"]), "hdd3 — 1.8T libres"
+        )
+        self.assertEqual(
+            util.mount_label({"label": "CLE", "avail": ""}), "CLE"
+        )
+        self.assertEqual(util.useful_mounts([]), [])
+        self.assertEqual(util.parse_findmnt("pas du json"), [])
+        self.assertEqual(util.parse_findmnt(""), [])
+
     def test_dolphin_command_injects_composefs_fix(self):
         saved = util.COMPOSEFS_FIX_SO
         try:

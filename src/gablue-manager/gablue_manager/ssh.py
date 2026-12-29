@@ -19,7 +19,10 @@ from .constants import (
     CHECK_DEADLINE, CPUID_EMU_HELPER, KNOWN_HOSTS, PASSWORD_RE, PRIVATE_KEY,
     PUBLIC_KEY, SSH, SSH_COPY_ID, SSH_DIR, SSH_KEYGEN,
 )
-from .util import _ssh_opts, address_text, display_name, host_addresses, ssh_target
+from .util import (
+    _ssh_opts, address_text, display_name, host_addresses, parse_findmnt,
+    ssh_target, useful_mounts,
+)
 
 def ensure_local_key() -> tuple[bool, str]:
     """Crée ~/.ssh/id_ed25519 (sans passphrase) si elle manque."""
@@ -673,6 +676,22 @@ def ssh_capture(host: dict, command: str,
     except (OSError, subprocess.TimeoutExpired):
         return 255, ""
     return result.returncode, result.stdout
+
+MOUNTS_COMMAND = "LC_ALL=C findmnt -J -o TARGET,SOURCE,FSTYPE,LABEL,AVAIL"
+
+
+def remote_mounts(host: dict, timeout: float = 8.0) -> list[dict]:
+    """Disques montés utiles du poste distant, en UNE commande non interactive.
+
+    Une seule connexion, bornée par les timeouts SSH et `timeout` ; tout échec
+    (poste muet, clé refusée, sortie illisible) rend une liste vide : l'appelant
+    retombe silencieusement sur le dossier personnel.
+    """
+    code, output = ssh_capture(host, MOUNTS_COMMAND, timeout=timeout)
+    if code != 0:
+        return []
+    return useful_mounts(parse_findmnt(output))
+
 
 def remote_sudo_nopasswd(host: dict) -> bool:
     """`sudo -n` passe-t-il sur ce poste (image Gablue) ?

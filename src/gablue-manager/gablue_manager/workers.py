@@ -18,7 +18,7 @@ from .local import (cpuid_emu_active, hwinfo, kargs_pending,
                    kernel_cmdline, kernel_state, loaded_modules,
                    memory_modules_from, nvm_smart, pending_reboot_reasons,
                    sata_temperatures, vulkan_gpu_name)
-from .ssh import _kill_group, check_host, install_key, key_status
+from .ssh import _kill_group, check_host, install_key, key_status, remote_mounts
 from .util import _ssh_opts, display_name, ssh_target
 
 class CheckWorker(QThread):
@@ -337,6 +337,23 @@ class RemoteHardwareWorker(QThread):
             )
             values = {}
         self.done.emit(self._id, values)
+
+class MountsWorker(QThread):
+    """Disques montés utiles d'un poste distant (une commande findmnt)."""
+
+    done = Signal(str, object)      # id du poste, montages filtres
+
+    def __init__(self, host: dict, parent=None):
+        super().__init__(parent)
+        self._id = host["id"]
+        self._host = dict(host)
+
+    def run(self) -> None:
+        try:
+            mounts = remote_mounts(self._host)
+        except Exception:            # repli silencieux sur le dossier personnel
+            mounts = []
+        self.done.emit(self._id, mounts)
 
 class SshTaskWorker(QThread):
     """Exécute une commande distante en streaming (arrêt, redémarrage, mise à jour)."""

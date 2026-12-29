@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QProcess, QSize, QThread, QTimer, Qt
-from PySide6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QMenu,
     QMessageBox, QPushButton, QScrollArea, QStackedWidget, QTabWidget,
@@ -72,8 +72,8 @@ from .tasks import (
     start_task,
 )
 from .util import (
-    address_text, display_name, dolphin_command, dolphin_url, has_address_kind,
-    ssh_target,
+    address_text, display_name, dolphin_command, dolphin_home_url, dolphin_url,
+    has_address_kind, mount_label, ssh_target,
 )
 from .widgets import (
     AccessPanel, BusyProgressBar, CenteredTabs, HostCard, InfoPanel, LocalCard,
@@ -81,9 +81,13 @@ from .widgets import (
 )
 from .workers import (
     AddressWorker, AppsUpdateWorker, AvahiWorker, CheckWorker, KeyProbeWorker,
-    HardwareWorker, RebootWorker, RemoteAppsWorker, RemoteHardwareWorker,
-    RemoteUpdatesWorker, UpdateCheckWorker,
+    HardwareWorker, MountsWorker, RebootWorker, RemoteAppsWorker,
+    RemoteHardwareWorker, RemoteUpdatesWorker, UpdateCheckWorker,
 )
+
+# Cache court des montages d'un poste : le menu s'affiche tout de suite aux
+# clics rapprochés, et la sonde est relancée à chaque ouverture du menu.
+MOUNTS_CACHE_TTL = 15.0
 
 def _is_running(worker) -> bool:
     """`isRunning()` d'une sonde, sans exploser si son objet C++ est détruit.
@@ -176,6 +180,9 @@ class MainWindow(QMainWindow):
         self._remote_hardware: dict[str, dict] = {}
         self._remote_hardware_at: dict[str, float] = {}
         self._remote_hardware_workers: dict[str, RemoteHardwareWorker] = {}
+        self._mounts_cache: dict[str, tuple[float, list[dict]]] = {}
+        self._mounts_workers: dict[str, MountsWorker] = {}
+        self._mounts_show_on_done: set[str] = set()
         self._sshd_state: tuple[bool, bool] = (False, False)
         self._avahi_state: tuple[bool, bool] = (False, True)
         self._updates_state: dict | None = None
@@ -2030,10 +2037,96 @@ class MainWindow(QMainWindow):
         self.auto_label.setText(f"Session fermée — {display_name(host)}")
 
     def open_files(self, host_id: str) -> None:
+        """« Fichiers » : menu home + disques montés, ou Dolphin direct.
+
+        Le choix est proposé après la sonde des montages du poste (hors thread
+        GUI, une commande non interactive) ; sans disque supplémentaire, ou si
+        le poste ne répond pas, on ouvre directement le dossier personnel.
+        """
         host = self._host(host_id)
         if host is None:
             return
-        url = dolphin_url(host)
+        state = self._states.get(host_id, ("unknown", ""))[0]
+        if state in NO_AUTO_PROBE_STATES:
+            self._open_files_target(host, "")
+            return
+        cached = self._mounts_cache.get(host_id)
+        fresh = cached is not None and time.time() - cached[0] < MOUNTS_CACHE_TTL
+        if fresh:
+            self._show_files_choices(host, cached[1])
+        else:
+            self._mounts_show_on_done.add(host_id)
+        # relancée à chaque ouverture du menu (le cache ne sert qu'à afficher
+        # tout de suite les choix connus)
+        self._start_mounts_probe(host)
+
+    def _start_mounts_probe(self, host: dict) -> None:
+        host_id = host["id"]
+        if host_id in self._mounts_workers:
+            return
+        worker = MountsWorker(host, self)
+        worker.done.connect(self._mounts_ready)
+        worker.finished.connect(
+            lambda w=worker, hid=host_id: self._mounts_finished(hid, w)
+        )
+        self._mounts_workers[host_id] = worker
+        worker.start()
+
+    def _mounts_finished(self, host_id: str, worker) -> None:
+        if self._mounts_workers.get(host_id) is worker:
+            self._mounts_workers.pop(host_id, None)
+        worker.deleteLater()
+
+    def _mounts_ready(self, host_id: str, mounts: object) -> None:
+        host = self._host(host_id)
+        if host is None:
+            return
+        mounts = mounts if isinstance(mounts, list) else []
+        self._mounts_cache[host_id] = (time.time(), mounts)
+        if host_id in self._mounts_show_on_done:
+            self._mounts_show_on_done.discard(host_id)
+            self._show_files_choices(host, mounts)
+
+    def _show_files_choices(self, host: dict, mounts: list[dict]) -> None:
+        """Menu de destination : dossier personnel en tête, puis les disques."""
+        if not mounts:
+            self._open_files_target(host, "")
+            return
+        menu = QMenu(self)
+        home = menu.addAction("Dossier personnel")
+        home.setToolTip(dolphin_home_url(host))
+        home.setData("")
+        home.triggered.connect(
+            lambda _checked=False, h=host: self._open_files_target(h, "")
+        )
+        menu.setDefaultAction(home)
+        menu.addSection("Disques montés")
+        for mount in mounts:
+            target = mount["target"]
+            action = menu.addAction(mount_label(mount))
+            action.setToolTip(target)
+            action.setData(target)
+            action.triggered.connect(
+                lambda _checked=False, h=host, t=target:
+                self._open_files_target(h, t)
+            )
+        button = self._files_button(host["id"])
+        if button is not None:
+            position = button.mapToGlobal(button.rect().bottomLeft())
+        else:
+            position = QCursor.pos()
+        menu.exec(position)
+
+    def _files_button(self, host_id: str):
+        """Bouton « Fichiers » de la vue visible (page du poste ou liste)."""
+        pane = self._panes.get(host_id)
+        if pane is not None and self.stack.currentWidget() is pane["page"]:
+            return pane["card"].files_button
+        card = self._cards.get(host_id)
+        return card.files_button if card is not None else None
+
+    def _open_files_target(self, host: dict, target: str) -> None:
+        url = dolphin_url(host, target) if target else dolphin_home_url(host)
         if shutil.which("dolphin"):
             command = dolphin_command(url)
         else:
@@ -3100,6 +3193,7 @@ class MainWindow(QMainWindow):
             self._checker, self._updates_worker, self._apps_worker,
             self._avahi_worker, self._hardware_worker, self._reboot_worker,
             *self._remote_hardware_workers.values(),
+            *self._mounts_workers.values(),
             *self._remote_check_workers,
             *self._remote_apps_workers,
             *self._address_workers, *self._key_workers,
@@ -3204,6 +3298,7 @@ class MainWindow(QMainWindow):
             (self._reboot_worker, 2.0),
             *[(worker, 2.0)
               for worker in self._remote_hardware_workers.values()],
+            *[(worker, 2.0) for worker in self._mounts_workers.values()],
             *[(worker, 2.0) for worker in self._remote_check_workers],
             *[(worker, 2.0) for worker in self._remote_apps_workers],
             *[(worker, 2.0) for worker in self._address_workers],

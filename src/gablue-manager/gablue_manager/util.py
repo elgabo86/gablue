@@ -1,8 +1,10 @@
 """Petites fonctions de présentation (cible ssh, nom, URL KIO).
 """
 
+import json
 import time
 import uuid
+from urllib.parse import quote
 
 from .constants import COMPOSEFS_FIX_SO, PRIVATE_KEY
 
@@ -69,15 +71,143 @@ def address_text(host: dict, address: str = "") -> str:
 def display_name(host: dict) -> str:
     return (host.get("label") or "").strip() or host["host"]
 
-def dolphin_url(host: dict) -> str:
-    """URL KIO sftp:// (crochets obligatoires autour d'une IPv6)."""
+def dolphin_url(host: dict, path: str = "") -> str:
+    """URL KIO sftp:// (crochets obligatoires autour d'une IPv6).
+
+    Sans `path`, l'URL pointe sur la racine du compte (comportement historique).
+    Avec un chemin (`/home/<user>`, `/run/media/…`), chaque segment est échappé
+    pour KIO (`%20`, accents UTF-8, `#`, `?`, `%`…) sans toucher aux `/`.
+    """
     addr = active_address(host)
     if ":" in addr and not addr.startswith("["):
         addr = f"[{addr}]"
     url = f'sftp://{host["user"]}@{addr}'
     if host["port"] != 22:
         url += f':{host["port"]}'
-    return url + "/"
+    base = url + "/"
+    if not path:
+        return base
+    return base + quote(str(path).lstrip("/"), safe="/")
+
+
+def dolphin_home_url(host: dict) -> str:
+    """Dossier personnel du poste distant, URL KIO échappée."""
+    return dolphin_url(host, f"/home/{host['user']}")
+
+
+# Montages du poste distant (sonde `findmnt -J`) : pseudo-systèmes et montages
+# internes écartés, les disques réels (y compris sous /var et /run/media) sont
+# gardés ; les bind-mounts d'un même périphérique sont dédoublonnés.
+PSEUDO_FILESYSTEMS = frozenset({
+    "autofs", "binfmt_misc", "bpf", "cgroup", "cgroup2", "configfs",
+    "debugfs", "devpts", "devtmpfs", "efivarfs", "fuse", "fusectl",
+    "fuse.portal", "fuse.gvfsd-fuse", "hugetlbfs", "mqueue", "nsfs",
+    "overlay", "proc", "pstore", "rpc_pipefs", "securityfs", "selinuxfs",
+    "squashfs", "sysfs", "tmpfs", "tracefs",
+    # systèmes de fichiers réseau/containers : pas un disque local du poste
+    "9p", "ceph", "cifs", "glusterfs", "nfs", "nfs4", "smb3", "sshfs",
+    "virtiofs",
+})
+
+_SYSTEM_MOUNT_PREFIXES = (
+    "/usr", "/etc", "/boot", "/proc", "/sys", "/dev", "/sysroot", "/ostree",
+    "/snap", "/run/systemd", "/run/user", "/run/credentials", "/run/lock",
+    "/run/containers", "/var/lib/containers",
+)
+
+
+def _under(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
+
+
+def parse_findmnt(text: str) -> list[dict]:
+    """Aplatit le JSON de `findmnt -J` en lignes {target, source, fstype, label, avail}."""
+    try:
+        payload = json.loads(text or "")
+    except (TypeError, ValueError):
+        return []
+    rows: list[dict] = []
+
+    def walk(items) -> None:
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            target = str(item.get("target") or "").strip()
+            if target:
+                rows.append({
+                    "target": target,
+                    "source": str(item.get("source") or "").strip(),
+                    "fstype": str(item.get("fstype") or "").strip().lower(),
+                    "label": str(item.get("label") or "").strip(),
+                    "avail": str(item.get("avail") or "").strip(),
+                })
+            walk(item.get("children"))
+
+    walk(payload.get("filesystems"))
+    return rows
+
+
+def useful_mounts(entries: list[dict]) -> list[dict]:
+    """Montages proposables à l'utilisateur, triés par point de montage.
+
+    Écarte les pseudo-systèmes, la racine et les montages système internes,
+    mais garde les disques réels sous `/var`, `/run/media`, `/media`, `/mnt`…
+    Un même périphérique monté plusieurs fois (bind-mounts, sous-volumes)
+    n'apparaît qu'une fois — et un bind-mount du disque système est écarté.
+    """
+    source_base = lambda row: str(row.get("source") or "").split("[", 1)[0]
+    system_devices: set[str] = set()
+    for row in entries or []:
+        target = str(row.get("target") or "").rstrip("/") or "/"
+        if target == "/" or _under(target, _SYSTEM_MOUNT_PREFIXES):
+            base = source_base(row)
+            if base and base != "none":
+                system_devices.add(base)
+
+    found: list[dict] = []
+    seen: set[str] = set()
+    for row in entries or []:
+        target = str(row.get("target") or "").rstrip("/") or "/"
+        fstype = str(row.get("fstype") or "").strip().lower()
+        source = str(row.get("source") or "").strip()
+        if target == "/" or _under(target, _SYSTEM_MOUNT_PREFIXES):
+            continue
+        if _under(target, ("/run",)) and not _under(target, ("/run/media",)):
+            continue
+        if not fstype or fstype in PSEUDO_FILESYSTEMS or fstype.startswith("fuse."):
+            continue
+        if not source or source == "none":
+            continue
+        base = source.split("[", 1)[0]
+        if not base or base in system_devices:
+            continue
+        # dédoublonner les bind-mounts / sous-volumes du même périphérique
+        if base in seen:
+            continue
+        seen.add(base)
+        label = str(row.get("label") or "").strip()
+        if not label:
+            label = target.rstrip("/").rsplit("/", 1)[-1] or target
+        found.append({
+            "target": target,
+            "label": label,
+            "avail": str(row.get("avail") or "").strip(),
+            "source": base,
+            "fstype": fstype,
+        })
+    found.sort(key=lambda item: item["target"].casefold())
+    return found
+
+
+def mount_label(mount: dict) -> str:
+    """Libellé de menu d'un montage : nom lisible, taille libre si connue."""
+    label = str(mount.get("label") or mount.get("target") or "").strip()
+    avail = str(mount.get("avail") or "").strip()
+    if avail:
+        return f"{label} — {avail} libres"
+    return label
 
 def dolphin_command(target: str) -> list[str]:
     """Commande Dolphin, hook composefs de l'image réinjecté.

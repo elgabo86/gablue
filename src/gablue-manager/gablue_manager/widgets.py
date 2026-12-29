@@ -28,7 +28,7 @@ from .updates import (
     total_updates, unverified_domains,
 )
 from .uiutil import restyle_label
-from .util import active_kind, address_text, display_name, dolphin_url, ssh_target
+from .util import active_kind, address_text, display_name, dolphin_home_url, ssh_target
 
 class ClickLabel(QLabel):
     """Libellé cliquable : ouvre Filelight sur le disque qu'il décrit.
@@ -1265,7 +1265,7 @@ class HostCard(QFrame):
         self.files_button = QPushButton("Fichiers", self)
         self.files_button.setCursor(Qt.PointingHandCursor)
         self.files_button.setIcon(QIcon.fromTheme("folder-remote"))
-        self.files_button.setToolTip(f"Parcourir {dolphin_url(host)}")
+        self.files_button.setToolTip(f"Parcourir {dolphin_home_url(host)}")
         self.files_button.clicked.connect(
             lambda: self.files_requested.emit(self.host["id"])
         )
