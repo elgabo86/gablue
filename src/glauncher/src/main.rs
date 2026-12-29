@@ -9,6 +9,7 @@ mod covers;
 mod cursor;
 mod descriptions;
 mod favorites;
+mod filtre;
 mod folders;
 mod gallery;
 mod gamepad;

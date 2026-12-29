@@ -31,6 +31,7 @@ use crate::cursor;
 use crate::chooser;
 use crate::descriptions;
 use crate::favorites;
+use crate::filtre::{self, CoverFilter, IdentFilter};
 use crate::recent;
 use crate::folders;
 use crate::gallery;
@@ -1505,17 +1506,27 @@ fn art_menu_layout(entries: &[ArtMenuEntry]) -> (f32, Vec<f32>) {
 enum SortMenuEntry {
     Sort(SortBy),
     Year,
+    Cover,
+    Identification,
     Scope,
+    /// Remise à zéro des filtres (année, cover, identification, portée,
+    /// recherche) : présent seulement quand un filtre est actif.
+    ClearFilters,
     Clear,
 }
 
-fn sort_menu_entries(historique_vide: bool) -> Vec<SortMenuEntry> {
+fn sort_menu_entries(historique_vide: bool, filtres_actifs: bool) -> Vec<SortMenuEntry> {
     let mut entries: Vec<SortMenuEntry> = SortBy::ALL
         .iter()
         .map(|&sort| SortMenuEntry::Sort(sort))
         .collect();
     entries.push(SortMenuEntry::Year);
+    entries.push(SortMenuEntry::Cover);
+    entries.push(SortMenuEntry::Identification);
     entries.push(SortMenuEntry::Scope);
+    if filtres_actifs {
+        entries.push(SortMenuEntry::ClearFilters);
+    }
     if !historique_vide {
         entries.push(SortMenuEntry::Clear);
     }
@@ -1526,7 +1537,11 @@ fn sort_menu_entries(historique_vide: bool) -> Vec<SortMenuEntry> {
 fn sort_menu_section(entry: SortMenuEntry) -> &'static str {
     match entry {
         SortMenuEntry::Sort(_) => "Ordre",
-        SortMenuEntry::Year | SortMenuEntry::Scope => "Filtres",
+        SortMenuEntry::Year
+        | SortMenuEntry::Cover
+        | SortMenuEntry::Identification
+        | SortMenuEntry::Scope
+        | SortMenuEntry::ClearFilters => "Filtres",
         SortMenuEntry::Clear => "Historique",
     }
 }
@@ -2175,6 +2190,12 @@ pub struct App {
     year_menu: Option<usize>,
     /// Filtre d'année actif (None = toutes les années).
     year_filter: Option<u32>,
+    /// Filtre sur la cover : toutes, avec Grid présent, sans Grid.
+    cover_filter: CoverFilter,
+    /// Filtre sur l'identification SteamGridDB (tous, non identifiés,
+    /// identifiés, choix manuel). Les deux filtres d'état vivent en mémoire
+    /// pour la session et ne sont pas écrits dans `state.txt`.
+    ident_filter: IdentFilter,
     status: Option<(String, bool)>,
     /// Mise à jour en cours (ou la dernière) : sa barre et son libellé vivent
     /// dans le pied de page.
@@ -2612,6 +2633,8 @@ impl App {
             sort_menu: None,
             year_menu: None,
             year_filter: saved.year,
+            cover_filter: CoverFilter::Toutes,
+            ident_filter: IdentFilter::Tous,
             scroll_id: Id::unique(),
             scroll: 0.0,
             scroll_target: 0.0,
@@ -3637,6 +3660,9 @@ impl App {
                             .map(|game| game.name.clone())
                             .unwrap_or_default();
                         self.request_description_for(&slug, &pack_name, false);
+                        if self.cover_filter != CoverFilter::Toutes {
+                            self.reapply_filtres_etat();
+                        }
                     }
                 }
                 // une image choisie efface le message d'attente
@@ -3668,6 +3694,9 @@ impl App {
                 );
                 self.identities.insert(slug.clone(), identity);
                 self.oublier_absent(&slug);
+                if self.ident_filter != IdentFilter::Tous {
+                    self.reapply_filtres_etat();
+                }
                 // l'identification sert aussi à la description française
                 let pack_name = self
                     .games
@@ -5645,6 +5674,36 @@ impl App {
                     // qu'on voie la valeur changer, et la liste suit tout de
                     // suite (sans annoncer la ligne vide, la pastille de tri
                     // dit déjà la portée)
+                    SortMenuEntry::Cover => {
+                        self.cover_filter = self.cover_filter.next();
+                        self.apply_filter();
+                        self.update_scroll_target();
+                        self.request_visible_covers();
+                    }
+                    SortMenuEntry::Identification => {
+                        self.ident_filter = self.ident_filter.next();
+                        self.apply_filter();
+                        self.update_scroll_target();
+                        self.request_visible_covers();
+                    }
+                    SortMenuEntry::ClearFilters => {
+                        self.year_filter = None;
+                        self.cover_filter = CoverFilter::Toutes;
+                        self.ident_filter = IdentFilter::Tous;
+                        self.search.clear();
+                        self.search_open = false;
+                        if self.share_point.is_some() || self.scope == Scope::Partage {
+                            self.sort_menu = None;
+                            return Task::done(Message::SharesLeave);
+                        }
+                        self.scope = Scope::Tous;
+                        self.remember();
+                        self.apply_filter();
+                        self.update_scroll_target();
+                        self.request_visible_covers();
+                        self.sort_menu = None;
+                        self.status = Some(("filtres effacés".to_string(), false));
+                    }
                     SortMenuEntry::Scope => {
                         // depuis un partage, la portée repasse par la
                         // bibliothèque : on quitte l'écran à part entière
@@ -6465,6 +6524,14 @@ impl App {
                     self.reset_desc_scroll();
                     self.art_menu = None;
                     self.page_hero = 0.0;
+                    // une identification ou une cover arrivée pendant la page
+                    // peut avoir changé l'appartenance aux filtres d'état
+                    if self.cover_filter != CoverFilter::Toutes
+                        || self.ident_filter != IdentFilter::Tous
+                    {
+                        self.apply_filter();
+                        self.request_visible_covers();
+                    }
                     self.page_logo = 0.0;
                     self.page_cover = 0.0;
                     // de retour sur la liste : les covers de fond reprennent
@@ -8809,50 +8876,72 @@ impl App {
 
     fn apply_filter(&mut self) {
         let current = self.games.get(self.selected).map(|game| game.slug.clone());
-        let favorites = self.sort == SortBy::Favorites;
-        let year = self.year_filter;
-        // recherche : sous-chaîne, minuscules et sans accents (« zelda »
-        // trouve « The Legend of Zelda », « epee » trouve « Épée »)
-        let requete = normalise(&self.search);
+        let favorites_only = self.sort == SortBy::Favorites;
         // portée : d'où vient le paquet. Les dossiers choisis priment sur les
         // disques (un dossier de `config.toml` posé sur un disque externe est
-        // « choisi », pas « trouvé »).
-        let scope = self.scope;
+        // « choisi », pas « trouvé »). Les partages réseau n'apparaissent que
+        // lorsque leur portée est choisie (demandé le 28/11/2026).
         let choisis = self.config.game_dirs();
         let disques = self.config.extra_dirs.clone();
-        // les jeux d'un partage réseau ne font PAS partie de la bibliothèque :
-        // ils n'apparaissent que lorsque ce partage est la portée choisie
-        // (demandé le 28/11/2026 — sinon un poste branché mélange ses 600
-        // paquets à ceux du poste)
         let partages = self.config.share_dirs.clone();
-        self.games = self
+        let criteria = filtre::FilterCriteria {
+            search: &self.search,
+            year: self.year_filter,
+            scope: self.scope,
+            cover: self.cover_filter,
+            identification: self.ident_filter,
+            favorites_only,
+            game_dirs: &choisis,
+            extra_dirs: &disques,
+            share_dirs: &partages,
+            share_point: self.share_point.as_deref(),
+        };
+        // état par jeu : lu dans les tables déjà chargées, aucune requête
+        // SteamGridDB n'est déclenchée ici
+        let games: Vec<Game> = self
             .all_games
             .iter()
-            .filter(|game| requete.is_empty() || normalise(&game.name).contains(&requete))
-            .filter(|game| match scope {
-                Scope::Tous => !partages.iter().any(|dir| game.path.starts_with(dir)),
-                Scope::Dossiers => choisis.iter().any(|dir| game.path.starts_with(dir)),
-                Scope::Disques => {
-                    disques.iter().any(|dir| game.path.starts_with(dir))
-                        && !choisis.iter().any(|dir| game.path.starts_with(dir))
-                }
-                Scope::Partage => match self.share_point.as_ref() {
-                    Some(point) => game.path.starts_with(point),
-                    None => false,
-                },
+            .filter(|game| {
+                let facts = filtre::GameFacts {
+                    name: &game.name,
+                    path: &game.path,
+                    has_cover: game.cover.is_some(),
+                    year: self.year_of(&game.slug),
+                    identified: self.identities.contains_key(&game.slug),
+                    manual: self.manuals.contains(&game.slug),
+                    favorite: self.favorites.contains(&game.slug),
+                };
+                filtre::matches(&facts, &criteria)
             })
-            .filter(|game| !favorites || self.favorites.contains(&game.slug))
-            // filtre d'année : seuls les jeux dont la date est connue peuvent
-            // y répondre (elle s'apprend page par page)
-            .filter(|game| year.is_none_or(|year| self.year_of(&game.slug) == Some(year)))
             .cloned()
             .collect();
+        self.games = games;
         self.sort_games();
-        self.selected = current
-            .and_then(|slug| self.games.iter().position(|game| game.slug == slug))
-            .unwrap_or(0)
-            .min(self.games.len().saturating_sub(1));
+        let visibles: Vec<&str> = self.games.iter().map(|game| game.slug.as_str()).collect();
+        self.selected = filtre::selection_apres_filtre(current.as_deref(), &visibles);
         self.update_scroll_target();
+    }
+
+    /// Vrai si au moins un filtre (hors tri) est actif : la ligne « Effacer
+    /// les filtres » du menu Tri apparaît alors.
+    fn filtres_actifs(&self) -> bool {
+        self.year_filter.is_some()
+            || self.cover_filter != CoverFilter::Toutes
+            || self.ident_filter != IdentFilter::Tous
+            || self.scope != Scope::Tous
+            || !self.search.is_empty()
+    }
+
+    /// Réapplique les filtres d'état quand le cache d'images a changé (cover
+    /// arrivée ou identification apprise) et que la liste est visible.
+    fn reapply_filtres_etat(&mut self) {
+        if self.page.is_some() {
+            return;
+        }
+        if self.cover_filter != CoverFilter::Toutes || self.ident_filter != IdentFilter::Tous {
+            self.apply_filter();
+            self.request_visible_covers();
+        }
     }
 
     /// Applique une touche du clavier virtuel au filtre, met la liste à jour
@@ -10385,6 +10474,10 @@ impl App {
                 self.recent_empty()
             } else if let Some(year) = self.year_filter {
                 self.year_empty(year)
+            } else if self.cover_filter != CoverFilter::Toutes
+                || self.ident_filter != IdentFilter::Tous
+            {
+                self.filter_empty()
             } else {
                 self.empty_state()
             }
@@ -10795,7 +10888,7 @@ impl App {
     /// manette Xbox ne s'adresse qu'aux `.wgp`).
     /// Lignes du menu « Tri », dans l'ordre affiché.
     fn sort_menu_entries(&self) -> Vec<SortMenuEntry> {
-        sort_menu_entries(self.recent.is_empty())
+        sort_menu_entries(self.recent.is_empty(), self.filtres_actifs())
     }
 
     /// Fait défiler le menu Options pour garder la sélection visible : la
@@ -13722,6 +13815,34 @@ impl App {
                         selected,
                     )
                 }
+                SortMenuEntry::Cover => {
+                    let couleur = if selected {
+                        Color::BLACK
+                    } else if self.cover_filter == CoverFilter::Toutes {
+                        MUTED
+                    } else {
+                        ACCENT
+                    };
+                    menu_row(
+                        "Couvertures",
+                        text(self.cover_filter.label()).size(13).color(couleur).into(),
+                        selected,
+                    )
+                }
+                SortMenuEntry::Identification => {
+                    let couleur = if selected {
+                        Color::BLACK
+                    } else if self.ident_filter == IdentFilter::Tous {
+                        MUTED
+                    } else {
+                        ACCENT
+                    };
+                    menu_row(
+                        "Identification",
+                        text(self.ident_filter.label()).size(13).color(couleur).into(),
+                        selected,
+                    )
+                }
                 SortMenuEntry::Scope => {
                     let couleur = if selected {
                         Color::BLACK
@@ -13736,6 +13857,11 @@ impl App {
                         selected,
                     )
                 }
+                SortMenuEntry::ClearFilters => menu_row(
+                    "Effacer les filtres",
+                    menu_glyph("↺", selected, MUTED),
+                    selected,
+                ),
                 SortMenuEntry::Clear => menu_row(
                     "Effacer les derniers lancés",
                     text("").size(13).into(),
@@ -13748,7 +13874,11 @@ impl App {
         let content = column![
             menu_title(
                 "Tri",
-                Some("Ordre, filtres et historique".to_string()),
+                Some(
+                    "Ordre, filtres et historique · cover = visuel Grid présent · \
+                     non identifié = aucun jeu SteamGridDB retenu"
+                        .to_string(),
+                ),
             ),
             rows,
         ];
@@ -14597,6 +14727,24 @@ impl App {
     /// Vue « favoris » sans aucun favori : on explique comment en poser un.
     /// Aucun jeu pour l'année filtrée : le dire, sinon l'écran « aucun jeu »
     /// laisse croire que la bibliothèque est vide.
+    fn filter_empty(&self) -> Element<'_, Message> {
+        container(
+            column![
+                text("Aucun jeu avec ces filtres").size(22).color(TEXT),
+                text("Le menu Tri (T) → Effacer les filtres remet toute la bibliothèque.")
+                    .size(14)
+                    .color(MUTED),
+            ]
+            .spacing(8),
+        )
+        .width(Fill)
+        .height(Fill)
+        .padding(24)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+    }
+
     fn year_empty(&self, year: u32) -> Element<'_, Message> {
         container(
             column![
@@ -14786,6 +14934,15 @@ impl App {
         if self.scope != Scope::Tous {
             tri.push_str(" · ");
             tri.push_str(self.scope.short());
+        }
+        // filtres d'état : « sans cover », « non identifiés » dans la même pastille
+        if !self.cover_filter.short().is_empty() {
+            tri.push_str(" · ");
+            tri.push_str(self.cover_filter.short());
+        }
+        if !self.ident_filter.short().is_empty() {
+            tri.push_str(" · ");
+            tri.push_str(self.ident_filter.short());
         }
         let sort: Element<'_, Message> = container(
             row![
@@ -16076,29 +16233,6 @@ fn list_style(selected: bool) -> container::Style {
     }
 }
 
-/// Texte de comparaison de la recherche : minuscules, sans accents ni
-/// ligatures. « Épée » et « epee » doivent trouver le même jeu, et un titre
-/// français tapé sans accent ne doit pas demander de le taper avec.
-fn normalise(texte: &str) -> String {
-    let mut sortie = String::with_capacity(texte.len());
-    for c in texte.to_lowercase().chars() {
-        match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => sortie.push('a'),
-            'ç' => sortie.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => sortie.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => sortie.push('i'),
-            'ñ' => sortie.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => sortie.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => sortie.push('u'),
-            'ý' | 'ÿ' => sortie.push('y'),
-            'œ' => sortie.push_str("oe"),
-            'æ' => sortie.push_str("ae"),
-            _ => sortie.push(c),
-        }
-    }
-    sortie
-}
-
 /// Nom court pour l'affichage (les noms de paquets peuvent être longs).
 fn short(name: &str, max: usize) -> String {
     if name.chars().count() <= max {
@@ -16111,7 +16245,7 @@ fn short(name: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod recherche_tests {
-    use super::normalise;
+    use crate::filtre::normalise;
 
     #[test]
     fn recherche_insensible_aux_accents_et_la_casse() {
@@ -16254,7 +16388,7 @@ mod tests {
 
     #[test]
     fn tri_groupe_en_sections_contigues() {
-        let entries = sort_menu_entries(false);
+        let entries = sort_menu_entries(false, true);
         let sections: Vec<&str> = entries
             .iter()
             .map(|entry| sort_menu_section(*entry))
@@ -16270,12 +16404,32 @@ mod tests {
             }
         }
         assert_eq!(vues, vec!["Ordre", "Filtres", "Historique"]);
-        let vide = sort_menu_entries(true);
+        // les lignes existantes du menu Tri restent toutes présentes
+        assert!(entries.iter().any(|e| matches!(e, SortMenuEntry::Year)));
+        assert!(entries.iter().any(|e| matches!(e, SortMenuEntry::Cover)));
+        assert!(entries
+            .iter()
+            .any(|e| matches!(e, SortMenuEntry::Identification)));
+        assert!(entries.iter().any(|e| matches!(e, SortMenuEntry::Scope)));
+        assert!(entries
+            .iter()
+            .any(|e| matches!(e, SortMenuEntry::ClearFilters)));
+        assert!(entries.iter().any(|e| matches!(e, SortMenuEntry::Clear)));
+        // sans filtre actif : pas de ligne « Effacer les filtres »
+        let sans_filtre = sort_menu_entries(false, false);
+        assert!(!sans_filtre
+            .iter()
+            .any(|e| matches!(e, SortMenuEntry::ClearFilters)));
+        // historique vide : la section Historique disparaît
+        let vide = sort_menu_entries(true, false);
         assert!(
             !vide
                 .iter()
                 .any(|entry| sort_menu_section(*entry) == "Historique")
         );
+        assert!(!vide
+            .iter()
+            .any(|entry| matches!(entry, SortMenuEntry::Clear)));
     }
 
     #[test]

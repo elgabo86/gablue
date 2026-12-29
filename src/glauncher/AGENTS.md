@@ -165,6 +165,10 @@ leurs icônes, pour l'interface.
   `XDG_SESSION_DESKTOP`/`XDG_CURRENT_DESKTOP` (`GLAUNCHER_MODE` pour le banc)
 - `src/state.rs` — type de vue, tri **et portée** (tous / dossiers choisis /
   disques scannés) retenus (`<cache>/state.txt`)
+- `src/filtre.rs` — filtres d'état `CoverFilter` / `IdentFilter`, critères
+  combinés et prédicat pur `matches` (recherche, année, portée, favoris,
+  couverture, identification), `selection_apres_filtre`, `normalise` —
+  aucune requête SteamGridDB : lit les tables déjà chargées
 - `src/copy.rs` — copie d'un paquet vers un autre dossier, en tâche de fond :
   destination (téléchargements XDG ou dossier de jeux), place libre
   (`statvfs`), règle de date, écriture `.part` + renommage, progression par
@@ -1490,13 +1494,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   La conversion horodatage → année est une petite boucle depuis 1970
   (`year_from_unix`, testée aux réveillons et au 29 février) ; une date `0`
   vaut « inconnue », pas 1970.
-- **Filtre d'année** : dernière ligne du menu « Tri » (`T`/Carré), qui ouvre le
-  menu « Année » — une ligne par année **connue**, avec son nombre de jeux, plus
-  « Toutes les années ». Le filtre se combine avec le tri et les favoris
-  (`apply_filter`), se retient dans `state.txt` (`annee=1998`) et s'affiche
-  dans la pastille de tri (« TRI A→Z · 1998 »). Il ne peut porter que sur les
-  jeux dont l'année est connue : leur nombre grandit avec les pages ouvertes et
-  les `--update`.
+- **Filtre d'année** : ligne « Année » du menu « Tri » (`T`/Carré), qui ouvre
+  le menu « Année » — une ligne par année **connue**, avec son nombre de jeux,
+  plus « Toutes les années ». Le filtre se combine avec le tri, les favoris et
+  les filtres d'état (`apply_filter` → `filtre::matches`), se retient dans
+  `state.txt` (`annee=1998`) et s'affiche dans la pastille de tri
+  (« TRI A→Z · 1998 »). Il ne peut porter que sur les jeux dont l'année est
+  connue : leur nombre grandit avec les pages ouvertes et les `--update`.
 - **Portée de la bibliothèque** (ligne « Bibliothèque » du même menu « Tri ») :
   `Tous les jeux` → `Dossiers choisis` → `Disques scannés` → retour, à chaque
   `Croix` **sans refermer le menu** (on voit la valeur changer). Le filtre
@@ -1508,11 +1512,54 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (`portee=disques`) et se lit dans la pastille (« TRI A→Z · disques »).
   Couper `scan_disks` ramène la portée à `Tous` : « disques scannés » sans
   disque scanné n'a plus de sens.
+- **Filtres d'état : couvertures et identification (29/12/2026)** — lignes du
+  menu « Tri » (`SortMenuEntry::Cover`, `Identification`), cycle sur place à
+  chaque `Croix`/Entrée sans refermer le menu, comme la portée, et cumulables
+  avec année, portée, recherche, favoris, tri :
+  - **Couvertures** (`CoverFilter`) : `toutes` (défaut) → `avec cover` → `sans
+    cover` → retour. **Cover = visuel Grid présent** (`game.cover.is_some()`,
+    fichier de `assets/grids/` chargé dans `Game`), pas la miniature dérivée
+    ni le héros/logo/icône ; le sous-titre du menu et la pastille le disent
+    (« avec/sans cover »). On ne sonde jamais SteamGridDB pour l'état : seule
+    la table en mémoire est lue.
+  - **Identification** (`IdentFilter`) : `tous` (défaut) → `non identifiés` →
+    `identifiés` → `à la main` → retour. `non identifiés` = **aucune entrée
+    retenue dans `assets/identities.txt`** pour le slug — les jeux marqués
+    `absent` (`absents.txt`) ou `.miss` (par type de visuel) en font partie
+    puisqu'ils n'ont pas d'identité ; `identifiés` = entrée présente (auto ou
+    manuelle) ; `à la main` = présence dans `assets/manuals.txt`. Aucune
+    requête SGDB n'est déclenchée par le filtre : les tables sont déjà
+    chargées au démarrage et tenues à jour par les événements existants.
+  - **Combinaison pure** : `apply_filter` construit `GameFacts` (nom, chemin,
+    `has_cover`, année, `identified`, `manual`, favori) et `FilterCriteria`
+    (recherche, année, portée, cover, identification, favoris, dossiers
+    choisis/disques/partages/point de partage), puis appelle
+    `filtre::matches` — la même fonction est testée seule sur toutes les
+    combinaisons. La sélection passe par `filtre::selection_apres_filtre` :
+    le jeu courant reste sélectionné s'il est encore visible, sinon le
+    premier jeu visible (index 0, même liste vide) ; le total du pied de page
+    compte `self.games`, donc grille, liste et mosaïque suivent toutes le même
+    filtre.
+  - **État et effacement** : `cover_filter`/`ident_filter` vivent dans `App`
+    (mémoire de la session, **jamais** dans `state.txt`) et survivent aux
+    changements de vue, de tri et de navigation ; la pastille TRI les affiche
+    (« TRI A→Z · sans cover · non identifiés »). Dès qu'un filtre est actif
+    (`filtres_actifs`), une ligne conditionnelle **« Effacer les filtres »**
+    apparaît sous « Filtres » : elle remet année, cover, identification,
+    recherche et portée à zéro (et sort d'un partage monté), referme le menu et
+    annonce « filtres effacés ». Liste vide par filtre d'état :
+    `filter_empty` renvoie vers cette ligne.
+  - Une cover arrivée en fond ou une identification apprise réapplique le
+    filtre si la liste est visible (`reapply_filtres_etat`) ; depuis une page
+    ouverte, la réapplication attend sa fermeture (`PageStep::Close`).
 - **Menu « Tri » construit sur une liste de lignes** (`SortMenuEntry` :
-  `Sort`, `Year`, `Scope`, `Clear`, `sort_menu_entries`) et non sur des indices
+  `Sort`, `Year`, `Cover`, `Identification`, `Scope`, `ClearFilters`, `Clear`,
+  `sort_menu_entries(historique_vide, filtres_actifs)`) et non sur des indices
   calculés : l'ancienne arithmétique (`SortBy::ALL.len()` + 1 pour
   « Effacer les derniers lancés ») se décalait dès qu'une ligne conditionnelle
-  apparaissait.
+  apparaissait. Les sections restent contiguës : Ordre (tris), Filtres
+  (année, cover, identification, portée, effacement conditionnel), Historique
+  (effacement des derniers lancés, conditionnel).
 - **Page d'un jeu : moitié basse dimensionnée par l'écran.** La cover prend
   **72 % de la hauteur restante** sous la bande héros (bornée 300 à 520 px), et
   tout le bloc (logo, nom, temps de jeu, pastilles, marges, aide) suit
