@@ -1,7 +1,7 @@
 ---
 id: TK-9
 title: "glauncher : description du jeu sur demande (bouton + panneau centré) au lieu de la carte latérale"
-status: open
+status: closed
 labels: []
 parent: null
 blocked_by: []
@@ -30,3 +30,15 @@ Dans la page d'un jeu de glauncher, retirer la carte « DESCRIPTION » collée �
 - Ne pas supprimer la récupération, le cache `descriptions.txt`, ni l'action `Rafraîchir la description` du menu Options.
 - Ne pas afficher le panneau si aucune description n'existe (pas de carte vide).
 - Ne pas ajouter d'animation par image ni recalculer la mise en page de la page pendant le défilement.
+
+## Rapport
+
+Page d'un jeu : carte latérale « DESCRIPTION » retirée ; cover jusqu'à 540 px et pastilles à taille pleine, bloc titre/pastilles centré et symétrique. Nouvelle pastille **Description** dans `page_actions` (`actions_page` pure) uniquement si une description française existe ; raccourci clavier `D`, bouton manette Triangle/Y (`PadButton::North`), glyphes/pastilles d'aide affichés seulement si disponible. `Message::DescriptionOpen` ouvre le panneau centré `description_view` : voile sombre léger, carte de largeur bornée (`description_geometrie` : ~70 % écran max 880 px, hauteur max 75 %, coins arrondis `desc_card_style`), en-tête nom + « Description » + bouton Fermer, texte 15,5 px interligne 1,5 en colonne 620 px max. Fondu d'apparition/sortie par `overlay_fade`/`FONDU_MENUS` et `Sortie::Description`/`sortie_fade`, montée de 12 px (`DESCRIPTION_MONTEE`) pendant le fondu, aucun recalcul par image une fois ouvert. Défilement flèches/stick (72 px), Page↑↓/L1-R1 (`description_pas_page`), molette, scrollbar masquée ; auto-scroll existant conservé seulement si le texte déborde et panneau ouvert, mis en pause par un défilement manuel (`desc_auto_pause`). Fermeture Échap/B/Rond, clic hors carte (mouse_area externe) ou bouton Fermer ; sélection et état de la page conservés. Sans description, aucune pastille et rien ne change. Récupération, cache `descriptions.txt` et « Rafraîchir la description » intacts. Banc : `GLAUNCHER_PAGE_DEMO=0 GLAUNCHER_DESCRIPTION_DEMO=1` (smoke headless gamescope : premier rendu 126 ms, aucun panic). Tests purs ajoutés : `page_actions_description_conditionnelle`, `description_geometrie_et_defilement_bornes`. `src/glauncher/AGENTS.md` mis à jour (description latérale remplacée).
+
+```
+test covers::tests::normalisation_allege_et_respecte_le_format ... ok
+
+test result: ok. 190 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+OK
+```

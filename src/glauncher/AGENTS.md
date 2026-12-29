@@ -1529,15 +1529,35 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (`descriptions::ensure_game`) ; la description vit dans
   `assets/descriptions.txt` (partagé
   par Syncthing, même clé que `years.txt` ; les entrées promotionnelles sont
-  ignorées à la lecture). Carte à droite : `DESCRIPTION`, hauteur adaptée au
-  texte plafonnée à la place libre sous la bande ; si le texte déborde, il
-  **défile tout seul** (pause en haut, descente lente, pause en bas, retour en
-  haut avec easing cubique — `desc_auto_offset`, `DescScrolled { max }`), sans
-  barre de défilement visible (`Scrollbar::hidden()`) et aucun bouton/consigne
-  manuel. Une description existante se refait par
-  **Options ▸ Rafraîchir la description**. Quand une description est affichée,
-  la cover est plafonnée à 360 px et les pastilles sont un peu plus compactes
-  pour que la carte tienne en 720p. **`glauncher --descriptions`** amorce tout
+  ignorées à la lecture). **Panneau centré à la demande (29/12/2026)** :
+  plus de carte latérale sur la page (cover et bloc titre/pastilles restent
+  centrés et symétriques, cover jusqu'à 540 px, pastilles à taille pleine).
+  La pastille **`Description`** (ajoutée à `page_actions` / `actions_page`
+  seulement si une description française existe, donc jamais vide), le
+  raccourci clavier `D` ou le bouton manette **Triangle/Y** (`PageAction::
+  Description`, `Message::DescriptionOpen`) ouvrent `description_view` :
+  voile sombre léger, carte centrée de largeur bornée par
+  `description_geometrie` (~70 % de l'écran, max 880 px, hauteur max 75 %,
+  coins arrondis `desc_card_style`), en-tête nom du jeu + « Description » +
+  bouton `Fermer`, texte 15,5 px interligne 1,5 en colonne ~65-75 caractères
+  (620 px max). Apparition et sortie en **fondu** par le mécanisme existant
+  (`overlay_fade` / `FONDU_MENUS`, 0,18 s ; `Sortie::Description` et
+  `sortie_fade` pour la fermeture, la carte monte de `DESCRIPTION_MONTEE` 12 px
+  pendant le fondu) ; aucun recalcul par image une fois ouvert. Défilement :
+  flèches/stick (`DESCRIPTION_PAS` 72 px), Page haut/bas ou L1/R1
+  (`description_pas_page`), molette/glisser, scrollbar masquée
+  (`Scrollbar::hidden()`) ; si le texte déborde, il **défile tout seul**
+  (pause en haut, descente lente, pause en bas, retour en haut avec easing
+  cubique — `desc_auto_offset`, `DescScrolled { offset, max }`) et un
+  défilement manuel met l'auto en pause (`desc_auto_pause`) jusqu'à la
+  réouverture. Fermeture : `Échap`, `B/Rond`, clic hors de la carte ou bouton
+  `Fermer` (`Message::DescriptionClose`), la page garde sa sélection et son
+  état. Sans description, aucune pastille et rien ne change. Banc :
+  `GLAUNCHER_PAGE_DEMO=<n>` + `GLAUNCHER_DESCRIPTION_DEMO=1`. Tests purs :
+  `page_actions_description_conditionnelle`,
+  `description_geometrie_et_defilement_bornes`. Une description existante se
+  refait par **Options ▸ Rafraîchir la description**.
+  **`glauncher --descriptions`** amorce tout
   le cache sans ouvrir chaque page : `descriptions::update_all` saute les clés
   déjà décrites (dédupliquées par clé de jeu), interroge Steam/Wikipédia avec
   4 workers parallèles, et le fil principal écrit `descriptions.txt` en fusion
@@ -1612,13 +1632,16 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   cache existant, lancé depuis `gwine`/`lgplaunch` sans passer par le launcher.
 - **Page d'un jeu** : un clic sur une vignette déjà sélectionnée, ou Entrée/A,
   l'ouvre : héros en bande (largeur **explicite**, `ContentFit::Cover`), logo,
-  cover, nom, **année de sortie** (sous le titre) et temps de jeu, puis trois
-  pastilles — `Jouer`, `☆ Favori`, `Options ▸` (renommée le 20/11 : le menu ne
-  contient plus seulement des images) — auxquelles s'ajoute **`Galerie`**
-  quand le jeu a au moins une capture ou une vidéo (voir *Galerie*). Les
-  actions sont **dynamiques** (`App::page_actions`) : `PageNav`, `PageChoose`
-  et les flèches bornent sur cette liste, jamais sur les trois actions de
-  base — sinon la manette n'atteignait pas « Galerie » (signalé le 24/11). **Ni chemin du paquet, ni état des visuels** (`Grid ✓ · Héros …`) :
+  cover, nom, **année de sortie** (sous le titre) et temps de jeu, puis les
+  pastilles `Jouer`, `☆ Favori`, `Options ▸` (renommée le 20/11 : le menu ne
+  contient plus seulement des images), **`Description`** quand le jeu a une
+  description française (raccourci `D` au clavier, Triangle/Y à la manette,
+  glyphe et pastille de touche affichés ; panneau centré, voir *Description
+  française*) et **`Galerie`** quand le jeu a au moins une capture ou une
+  vidéo (voir *Galerie*). Les actions sont **dynamiques**
+  (`App::page_actions` → `actions_page`) : `PageNav`, `PageChoose` et les
+  flèches bornent sur cette liste, jamais sur les trois actions de base —
+  sinon la manette n'atteignait pas « Galerie » (signalé le 24/11). **Ni chemin du paquet, ni état des visuels** (`Grid ✓ · Héros …`) :
   retiré le 20/11, la page doit rester une affiche, pas une fiche technique.
   Échap/B referme et rend la liste avec la
   sélection et le défilement intacts. **Sans héros, aucune bande n'est

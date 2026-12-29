@@ -669,8 +669,14 @@ pub enum Message {
         text: String,
         year: Option<u32>,
     },
-    /// Maximum du défilement de la description (0 = le texte tient).
-    DescScrolled { max: f32 },
+    /// Ouvre le panneau centré de la description du jeu de la page.
+    DescriptionOpen,
+    /// Demande la fermeture en fondu du panneau de description.
+    DescriptionClose,
+    /// Défilement manuel du panneau de description (pixels, + = vers le bas).
+    DescScroll(f32),
+    /// Position et maximum du défilement de la description (0 = le texte tient).
+    DescScrolled { offset: f32, max: f32 },
     /// Ajoute ou retire le jeu des favoris (étoile de la page).
     /// Identifie le jeu chez SteamGridDB (menu d'images) : nom recherché,
     /// puis choix dans la liste des jeux proposés.
@@ -1284,19 +1290,32 @@ struct Zoom {
 enum PageAction {
     Play,
     Favorite,
+    Description,
     Options,
     Gallery,
 }
 
-/// Actions présentes pour **tout** jeu ; « Galerie » s'ajoute au bout selon ce
-/// que les dossiers de sortie contiennent pour lui (`page_actions`).
-const PAGE_ACTIONS: [PageAction; 3] = [PageAction::Play, PageAction::Favorite, PageAction::Options];
+/// Actions de la page : trois de base, « Description » seulement si le jeu a
+/// une description française, « Galerie » seulement s'il a des captures ou
+/// vidéos. Fonction pure pour tester la liste sans interface.
+fn actions_page(avec_description: bool, avec_galerie: bool) -> Vec<PageAction> {
+    let mut actions = vec![PageAction::Play, PageAction::Favorite];
+    if avec_description {
+        actions.push(PageAction::Description);
+    }
+    actions.push(PageAction::Options);
+    if avec_galerie {
+        actions.push(PageAction::Gallery);
+    }
+    actions
+}
 
 impl PageAction {
     fn label(self) -> &'static str {
         match self {
             PageAction::Play => "Jouer",
             PageAction::Favorite => "Favori",
+            PageAction::Description => "Description",
             PageAction::Options => "Options",
             PageAction::Gallery => "Galerie",
         }
@@ -1793,6 +1812,8 @@ enum Sortie {
     Apercu,
     /// Retour à la liste des jeux.
     Galerie,
+    /// Retour à la page du jeu (panneau de description).
+    Description,
 }
 
 /// Page « Réglages » du launcher (hors jeu) : la liste des dossiers de jeux.
@@ -2131,13 +2152,18 @@ pub struct App {
     /// Clés dont la récupération de description a déjà été demandée pendant
     /// cette session (pas de requête en boucle sur un jeu introuvable).
     desc_requested: HashSet<String>,
-    /// Défilement automatique de la description : maximum (0 = le texte
-    /// tient), identifiant neuf à chaque page pour repartir en haut, dernière
-    /// position envoyée et horloge du cycle (secondes).
+    /// Panneau centré de la description de la page ouvert.
+    description_open: bool,
+    /// Défilement de la description : maximum (0 = le texte tient),
+    /// identifiant neuf à chaque ouverture pour repartir en haut, position
+    /// envoyée, position réelle, horloge du cycle auto (secondes) et pause
+    /// de l'auto après un défilement manuel.
     desc_scroll_max: f32,
     desc_scroll_id: Id,
     desc_scroll_sent: f32,
+    desc_scroll_pos: f32,
     desc_auto: f32,
+    desc_auto_pause: bool,
     /// Ordre de la bibliothèque (A→Z par défaut).
     sort: SortBy,
     /// Menu « type de liste » (triangle / Y) : index choisi.
@@ -2573,10 +2599,13 @@ impl App {
             years: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             desc_requested: HashSet::new(),
+            description_open: false,
             desc_scroll_max: 0.0,
             desc_scroll_id: Id::unique(),
             desc_scroll_sent: 0.0,
+            desc_scroll_pos: 0.0,
             desc_auto: 0.0,
+            desc_auto_pause: false,
             sort: saved.sort,
             list_size: saved.list_size.min(2),
             view_menu: None,
@@ -2741,7 +2770,13 @@ impl App {
         // lancement : gamescope, résolution, mode manette Xbox)
         if let Ok(index) = std::env::var("GLAUNCHER_PAGE_DEMO") {
             let index = index.parse::<usize>().unwrap_or(0);
-            if std::env::var_os("GLAUNCHER_OPTIONS_DEMO").is_some() {
+            if std::env::var_os("GLAUNCHER_DESCRIPTION_DEMO").is_some() {
+                // crochet de banc : page + panneau de description ouverts
+                // directement (la description doit exister dans le cache)
+                app.pending_page = Some(PageStep::Open(index));
+                app.page_fade_target = 1.0;
+                app.description_open = true;
+            } else if std::env::var_os("GLAUNCHER_OPTIONS_DEMO").is_some() {
                 // `OpenPage` remet `art_menu` à zéro : on pose directement la
                 // bascule différée, puis le menu (la page s'installe au
                 // sommet du fondu, sans passer par un message qui l'efface)
@@ -2884,19 +2919,26 @@ impl App {
             || self.sortie.is_some()
     }
 
-    /// La description de la page déborde-t-elle de sa carte ? Si oui, elle
-    /// défile toute seule (besoin d'images à la cadence de la fenêtre).
+    /// La description déborde-t-elle de sa carte (panneau ouvert) ? Si oui et
+    /// que l'utilisateur n'a pas défilé à la main, elle défile toute seule
+    /// (besoin d'images à la cadence de la fenêtre).
     fn desc_scrolls(&self) -> bool {
-        self.active && self.page.is_some() && self.desc_scroll_max > 0.5
+        self.active
+            && self.page.is_some()
+            && self.description_open
+            && !self.desc_auto_pause
+            && self.desc_scroll_max > 0.5
     }
 
-    /// Remet le défilement de la description à zéro (nouvelle page ou
-    /// description rechargée).
+    /// Remet le défilement de la description à zéro (nouvelle page, panneau
+    /// rouvert ou description rechargée).
     fn reset_desc_scroll(&mut self) {
         self.desc_scroll_max = 0.0;
         self.desc_scroll_id = Id::unique();
         self.desc_scroll_sent = 0.0;
+        self.desc_scroll_pos = 0.0;
         self.desc_auto = 0.0;
+        self.desc_auto_pause = false;
     }
 
     /// Téléchargements en cours (ou tout juste finis) : la roue de chargement
@@ -3469,6 +3511,7 @@ impl App {
         // clignoter tout l'écran en noir (23/11)
         bit(self.galerie.is_some());
         bit(self.clavier_virtuel.is_some());
+        bit(self.description_open);
         sig
     }
 
@@ -4968,6 +5011,42 @@ impl App {
                 self.page_act()
             }
             Message::PageAct => self.page_act(),
+            Message::DescriptionOpen => {
+                if self.page.is_none() || self.sortie.is_some() || self.description_open {
+                    return Task::none();
+                }
+                let disponible = self
+                    .page_game()
+                    .is_some_and(|game| self.description_of(&game.slug).is_some());
+                if !disponible {
+                    return Task::none();
+                }
+                self.description_open = true;
+                self.reset_desc_scroll();
+                Task::none()
+            }
+            Message::DescriptionClose => {
+                if self.description_open {
+                    self.demander_sortie(Sortie::Description);
+                }
+                Task::none()
+            }
+            Message::DescScroll(delta) => {
+                if !self.description_open {
+                    return Task::none();
+                }
+                let cible =
+                    description_defilement(self.desc_scroll_pos, delta, self.desc_scroll_max);
+                self.desc_scroll_pos = cible;
+                self.desc_scroll_sent = cible;
+                // un défilement manuel met l'auto en pause jusqu'à la
+                // prochaine ouverture du panneau
+                self.desc_auto_pause = true;
+                operation::scroll_to(
+                    self.desc_scroll_id.clone(),
+                    AbsoluteOffset { x: 0.0, y: cible },
+                )
+            }
             Message::Description { key, text, year } => {
                 self.descriptions.insert(key.clone(), text);
                 if let Some(year) = year
@@ -4976,7 +5055,7 @@ impl App {
                     self.remember_year(&key, Some(year));
                 }
                 // description (re)chargée pour la page courante : repartir en
-                // haut et refaire la mise en page (cover plus modeste)
+                // haut (le panneau, s'il est ouvert, affiche le texte neuf)
                 if self
                     .page_game()
                     .map(|game| self.key_of(&game.slug))
@@ -4987,8 +5066,17 @@ impl App {
                 }
                 Task::none()
             }
-            Message::DescScrolled { max } => {
+            Message::DescScrolled { offset, max } => {
+                self.desc_scroll_pos = offset;
                 self.desc_scroll_max = max;
+                // molette ou glisser : la position s'écarte de la cible auto,
+                // on met l'auto en pause pour ne pas lutter contre la main
+                if self.description_open
+                    && !self.desc_auto_pause
+                    && (offset - self.desc_scroll_sent).abs() > 2.0
+                {
+                    self.desc_auto_pause = true;
+                }
                 Task::none()
             }
             Message::ArtMenuNav(delta) => {
@@ -5601,6 +5689,10 @@ impl App {
                 Task::none()
             }
             Message::Back => {
+                // le panneau de description se referme le premier
+                if self.description_open {
+                    return Task::done(Message::DescriptionClose);
+                }
                 // le clavier virtuel de recherche se referme le premier
                 if self.clavier_virtuel.is_some() {
                     return Task::done(Message::ClavierFermer);
@@ -6225,6 +6317,7 @@ impl App {
         let present = match cible {
             Sortie::Apercu => self.apercu.is_some(),
             Sortie::Galerie => self.galerie.is_some(),
+            Sortie::Description => self.description_open,
         };
         if !present || self.sortie.is_some() {
             return;
@@ -6240,6 +6333,11 @@ impl App {
         };
         match cible {
             Sortie::Apercu => self.apercu = None,
+            Sortie::Description => {
+                self.description_open = false;
+                self.desc_scroll_max = 0.0;
+                self.desc_auto_pause = false;
+            }
             Sortie::Galerie => {
                 // une capture ou une vidéo a pu passer à la corbeille : le
                 // bouton « Galerie » de la page doit suivre
@@ -6363,6 +6461,7 @@ impl App {
                 }
                 PageStep::Close => {
                     self.page = None;
+                    self.description_open = false;
                     self.reset_desc_scroll();
                     self.art_menu = None;
                     self.page_hero = 0.0;
@@ -6512,13 +6611,15 @@ impl App {
             self.swap_fade_target = 0.0;
         }
 
-        // Description trop longue pour sa carte : défilement automatique
-        // (pause en haut, descente lente, pause en bas, retour en haut).
+        // Panneau de description ouvert et texte trop long : défilement
+        // automatique (pause en haut, descente lente, pause en bas, retour en
+        // haut). Tais-toi après un défilement manuel.
         if self.desc_scrolls() {
             self.desc_auto += dt;
             let cible = desc_auto_offset(self.desc_auto, self.desc_scroll_max);
             if (cible - self.desc_scroll_sent).abs() > 0.001 {
                 self.desc_scroll_sent = cible;
+                self.desc_scroll_pos = cible;
                 tasks.push(operation::scroll_to(
                     self.desc_scroll_id.clone(),
                     AbsoluteOffset {
@@ -8517,6 +8618,7 @@ impl App {
                 self.toggle_favorite(index);
                 Task::none()
             }
+            PageAction::Description => Task::done(Message::DescriptionOpen),
             PageAction::Options => {
                 self.art_menu = Some(0);
                 Task::none()
@@ -8528,18 +8630,17 @@ impl App {
         }
     }
 
-    /// Actions de la page du jeu courant : les trois de base, plus « Galerie »
+    /// Actions de la page du jeu courant : les trois de base, plus
+    /// « Description » si le jeu a une description française, plus « Galerie »
     /// quand les dossiers de sortie contiennent au moins une capture ou une
     /// vidéo **de ce jeu** (comptées en fond par `spawn_comptes_galerie`).
     fn page_actions(&self) -> Vec<PageAction> {
-        let mut actions = PAGE_ACTIONS.to_vec();
         let jeu = self.page.as_ref().and_then(|page| self.games.get(page.index));
-        if let Some(game) = jeu
-            && self.galerie_comptes.get(&game.name).copied().unwrap_or(0) > 0
-        {
-            actions.push(PageAction::Gallery);
-        }
-        actions
+        let avec_description = jeu.is_some_and(|game| self.description_of(&game.slug).is_some());
+        let avec_galerie = jeu.is_some_and(|game| {
+            self.galerie_comptes.get(&game.name).copied().unwrap_or(0) > 0
+        });
+        actions_page(avec_description, avec_galerie)
     }
 
     /// Étoile de la page : ajoute/retire le jeu des favoris et l'écrit tout de
@@ -9232,6 +9333,29 @@ impl App {
         // Réglages ; visuels, identification et date restent dans ce menu,
         // atteignable aussi par la pastille « Options ▸ ».
         if self.page.is_some() {
+            // panneau de description ouvert : flèches/page défilent, Échap
+            // ferme en fondu (le reste des raccourcis attend la page)
+            if self.description_open {
+                let pas_page = description_pas_page(self.viewport.1);
+                return match &key {
+                    keyboard::Key::Named(Named::Escape) => {
+                        Task::done(Message::DescriptionClose)
+                    }
+                    keyboard::Key::Named(Named::ArrowDown) => {
+                        Task::done(Message::DescScroll(DESCRIPTION_PAS))
+                    }
+                    keyboard::Key::Named(Named::ArrowUp) => {
+                        Task::done(Message::DescScroll(-DESCRIPTION_PAS))
+                    }
+                    keyboard::Key::Named(Named::PageDown) => {
+                        Task::done(Message::DescScroll(pas_page))
+                    }
+                    keyboard::Key::Named(Named::PageUp) => {
+                        Task::done(Message::DescScroll(-pas_page))
+                    }
+                    _ => Task::none(),
+                };
+            }
             return match &key {
                 keyboard::Key::Named(Named::Escape) => Task::done(Message::ClosePage),
                 keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
@@ -9249,6 +9373,8 @@ impl App {
                     match ch.as_ref() {
                         "j" => Task::done(Message::PageChoose(0)),
                         "f" => Task::done(Message::PageChoose(1)),
+                        // « d » : la description du jeu, si elle existe
+                        "d" => Task::done(Message::DescriptionOpen),
                         // « c » : copier le paquet (téléchargements ou dossier de jeux)
                         "c" => Task::done(Message::CopyOpen),
                         // « g » : les captures et vidéos de CE jeu (bouton Galerie)
@@ -9678,11 +9804,26 @@ impl App {
                 // page d'un jeu : croix gauche/droite entre les actions ; les
                 // visuels et l'identification passent par « Options ▸ »
                 if self.page.is_some() {
+                    // panneau de description ouvert : croix/page défilent, B
+                    // ferme en fondu
+                    if self.description_open {
+                        let pas_page = description_pas_page(self.viewport.1);
+                        return match button {
+                            PadButton::Back => Task::done(Message::DescriptionClose),
+                            PadButton::Up => Task::done(Message::DescScroll(-DESCRIPTION_PAS)),
+                            PadButton::Down => Task::done(Message::DescScroll(DESCRIPTION_PAS)),
+                            PadButton::PageUp => Task::done(Message::DescScroll(-pas_page)),
+                            PadButton::PageDown => Task::done(Message::DescScroll(pas_page)),
+                            _ => Task::none(),
+                        };
+                    }
                     return match button {
                         PadButton::Confirm => Task::done(Message::PageAct),
                         PadButton::Back => Task::done(Message::ClosePage),
                         PadButton::Left => Task::done(Message::PageNav(-1)),
                         PadButton::Right => Task::done(Message::PageNav(1)),
+                        // Triangle / Y : la description du jeu (si elle existe)
+                        PadButton::North => Task::done(Message::DescriptionOpen),
                         _ => Task::none(),
                     };
                 }
@@ -9907,6 +10048,9 @@ impl App {
         }
         if self.clavier_virtuel.is_some() {
             menus = stack![menus, self.clavier_virtuel_view()].into();
+        }
+        if self.description_open {
+            menus = stack![menus, self.description_view()].into();
         }
         // Fondu d'apparition : un voile noir AU-DESSUS des menus, dissipé par
         // `tick`. Il existe MÊME à opacité nulle (comme le voile de lancement) :
@@ -10392,8 +10536,7 @@ impl App {
         let Some(game) = self.games.get(page.index) else {
             return Row::new().into();
         };
-        let description = self.description_of(&game.slug);
-        let avec_desc = description.is_some();
+        let avec_desc = self.description_of(&game.slug).is_some();
 
         // bannière : les héros SteamGridDB font 1920×620. Largeur EXPLICITE
         // (un `Fill` laissait l'image à sa taille intrinsèque, d'où une bande
@@ -10425,13 +10568,9 @@ impl App {
         // vide sous la ligne d'aide, qui paraissait remontée (signalé le
         // 23/11). Le plafond évite qu'il touche le bas sur un écran très haut.
         let dispo = (self.viewport.1 - band_h * reveal - 12.0).max(300.0);
-        // avec une description, la cover reste plus modeste pour laisser la
-        // place à la carte sur la droite (surtout en fenêtre 720p)
-        let cover_h = if avec_desc {
-            (dispo * 0.78).clamp(300.0, 360.0)
-        } else {
-            (dispo * 0.78).clamp(300.0, 540.0)
-        };
+        // plus de carte latérale : la cover garde toute sa place et le bloc
+        // (cover, titre, pastilles) se centre symétriquement
+        let cover_h = (dispo * 0.78).clamp(300.0, 540.0);
         let cover_w = cover_h * 205.0 / 308.0;
         // tout le bloc suit la cover : textes, pastilles et espacements
         let ech = (cover_h / 308.0).clamp(1.0, 1.7);
@@ -10513,16 +10652,9 @@ impl App {
         );
 
         let favorite = self.favorites.contains(&game.slug);
-        // pastilles un peu plus compactes quand la description prend la
-        // droite : les quatre boutons (Galerie compris) tiennent sur la même
-        // ligne en 720p
-        let taille_pastille = if avec_desc { 16.0 } else { 18.0 } * ech;
-        let (pad_y, pad_x) = if avec_desc {
-            (10.0 * ech, 16.0 * ech)
-        } else {
-            (13.0 * ech, 24.0 * ech)
-        };
-        let ecart_pastilles = if avec_desc { 10.0 } else { 14.0 } * ech;
+        let taille_pastille = 18.0 * ech;
+        let (pad_y, pad_x) = (13.0 * ech, 24.0 * ech);
+        let ecart_pastilles = 14.0 * ech;
         let mut actions = Row::new()
             .spacing(ecart_pastilles)
             .align_y(Alignment::Center);
@@ -10561,13 +10693,16 @@ impl App {
         // n'a pas de glyphe dans le jeu d'images embarqué, elle reste en
         // texte)
         let help: Element<'_, Message> = if self.pad_hints() {
-            row![
+            let mut aide = row![
                 hint(self.glyphs.confirm.clone(), "Valider"),
                 hint(self.glyphs.back.clone(), "Retour"),
-            ]
-            .spacing(18.0 * ech)
-            .align_y(Alignment::Center)
-            .into()
+            ];
+            if avec_desc {
+                aide = aide.push(hint(self.glyphs.sort.clone(), "Description"));
+            }
+            aide.spacing(18.0 * ech)
+                .align_y(Alignment::Center)
+                .into()
         } else {
             let mut aide = row![
                 key_hint(&["Entrée"], "valider"),
@@ -10577,6 +10712,9 @@ impl App {
                 key_hint(&["O"], "options"),
                 key_hint(&["F2"], "réglages"),
             ];
+            if avec_desc {
+                aide = aide.push(key_hint(&["D"], "description"));
+            }
             if self.page_actions().contains(&PageAction::Gallery) {
                 aide = aide.push(key_hint(&["G"], "galerie"));
             }
@@ -10585,68 +10723,21 @@ impl App {
                 .into()
         };
 
-        // Description française : carte sur le côté droit de la page. La
-        // hauteur suit le texte, plafonnée à la place libre sous la bande ;
-        // au-delà le texte défile tout seul (pause haut, descente lente, pause
-        // bas, retour en haut avec easing), sans barre de défilement visible.
-        let carte_description: Option<Element<'_, Message>> =
-            description.map(|desc| {
-                let dispo_h = (self.viewport.1 - band_h * reveal - 20.0 * ech - 40.0)
-                    .max(140.0);
-                let desc_w = (width * 0.32).clamp(300.0, 640.0);
-                let entete = row![
-                    container(text("DESCRIPTION").size(11.0 * ech).color(ACCENT))
-                        .width(Fill)
-                ]
-                .width(Fill)
-                .align_y(Alignment::Center);
-                let corps = scrollable(
-                    container(
-                        text(desc)
-                            .size(15.0 * ech)
-                            .line_height(1.5)
-                            .color(Color::from_rgb(0.82, 0.85, 0.92))
-                            .width(Fill),
-                    )
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 10.0,
-                        bottom: 2.0,
-                        left: 0.0,
-                    }),
-                )
-                .id(self.desc_scroll_id.clone())
-                .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
-                .width(Fill)
-                .on_scroll(|viewport| Message::DescScrolled {
-                    max: (viewport.content_bounds().height - viewport.bounds().height)
-                        .max(0.0),
-                });
-                container(column![entete, corps].spacing(10.0 * ech))
-                    .width(Length::Fixed(desc_w))
-                    .max_height(dispo_h)
-                    .padding([16.0 * ech, 20.0 * ech])
-                    .style(|_| desc_card_style())
-                    .into()
-            });
-
-        // Le bloc (cover, textes, pastilles, description) se centre dans la
-        // place laissée libre **au-dessus** de l'aide de commande. Posé en
-        // bas (23/11), il descendait trop : avec une bande héros, tout
-        // l'espace gagné partait sous lui. L'aide, elle, reste la dernière
-        // ligne, collée au bas de la page (demandé le 23/11).
-        let mut bloc = Row::new()
+        // Le bloc (cover, textes, pastilles) se centre dans la place laissée
+        // libre **au-dessus** de l'aide de commande. Posé en bas (23/11), il
+        // descendait trop : avec une bande héros, tout l'espace gagné partait
+        // sous lui. L'aide, elle, reste la dernière ligne, collée au bas de
+        // la page (demandé le 23/11). Aucune carte latérale : cover et bloc
+        // titre/pastilles restent centrés et symétriques.
+        let bloc = Row::new()
             .spacing(30.0 * ech)
-            .align_y(Alignment::Center);
-        bloc = bloc.push(cover);
-        bloc = bloc.push(
-            column![details, actions]
-                .spacing(20.0 * ech)
-                .align_x(Alignment::Center),
-        );
-        if let Some(carte) = carte_description {
-            bloc = bloc.push(carte);
-        }
+            .align_y(Alignment::Center)
+            .push(cover)
+            .push(
+                column![details, actions]
+                    .spacing(20.0 * ech)
+                    .align_x(Alignment::Center),
+            );
         let milieu = container(bloc)
             .width(Fill)
             .height(Fill)
@@ -13246,6 +13337,119 @@ impl App {
         stack![fond, image, container(pied).width(Fill).height(Fill).align_y(Alignment::End)].into()
     }
 
+    /// Panneau centré de la description du jeu de la page : voile sombre
+    /// léger, carte de largeur bornée (`description_geometrie`), texte en
+    /// colonne lisible (~65-75 caractères) qui défile seul si nécessaire ou à
+    /// la main. Fondu d'apparition et de sortie via `overlay_fade` /
+    /// `sortie_fade` ; la carte monte de quelques pixels pendant le fondu.
+    /// Fermé par Échap/B/Rond, un clic hors de la carte ou « Fermer ».
+    fn description_view(&self) -> Element<'_, Message> {
+        let Some(game) = self.page_game() else {
+            return Row::new().into();
+        };
+        let Some(desc) = self.description_of(&game.slug) else {
+            return Row::new().into();
+        };
+        let (card_w, card_h, texte_w) =
+            description_geometrie(self.viewport.0, self.viewport.1);
+        let fermer = mouse_area(
+            container(text("Fermer").size(13.5).color(TEXT))
+                .padding([7.0, 14.0])
+                .style(|_| container::Style {
+                    background: Some(Background::Color(CELL_BG)),
+                    border: Border {
+                        color: CELL_BORDER,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    ..container::Style::default()
+                }),
+        )
+        .on_press(Message::DescriptionClose);
+        let entete = row![
+            container(menu_title(
+                short(&game.name, 60),
+                Some("Description".to_string())
+            ))
+            .width(Fill),
+            fermer,
+        ]
+        .align_y(Alignment::Start);
+        let corps = scrollable(
+            container(
+                text(desc)
+                    .size(15.5)
+                    .line_height(1.5)
+                    .color(Color::from_rgb(0.82, 0.85, 0.92))
+                    .width(Length::Fixed(texte_w)),
+            )
+            .width(Fill)
+            .align_x(Alignment::Center)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 4.0,
+                left: 0.0,
+            }),
+        )
+        .id(self.desc_scroll_id.clone())
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
+        .width(Fill)
+        .on_scroll(|viewport| Message::DescScrolled {
+            offset: viewport.absolute_offset().y,
+            max: (viewport.content_bounds().height - viewport.bounds().height).max(0.0),
+        });
+        let aide: Element<'_, Message> = if self.pad_hints() {
+            row![
+                hint(self.glyphs.back.clone(), "Fermer"),
+                text("Stick ou flèches : défiler").size(13).color(MUTED),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            row![
+                key_hint(&["↑↓", "Page↑↓"], "défiler"),
+                key_hint(&["Échap"], "fermer"),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let contenu = column![entete, corps, aide].spacing(14).width(Fill);
+        let carte: Element<'_, Message> = container(contenu)
+            .width(Length::Fixed(card_w))
+            .max_height(card_h)
+            .padding([26.0, 30.0])
+            .style(|_| desc_card_style())
+            .into();
+        // pendant le fondu (apparition ou sortie), la carte glisse de quelques
+        // pixels vers sa place : même effet que les autres overlays
+        let montee = DESCRIPTION_MONTEE * self.overlay_fade.max(self.sortie_fade);
+        let carte: Element<'_, Message> = if montee > 0.01 {
+            Pose::new(carte).offset(Vector::new(0.0, montee)).into()
+        } else {
+            carte
+        };
+        // la carte absorbe les clics (bouton « Fermer » compris) ; un clic
+        // sur le voile hors carte referme
+        let carte = mouse_area(carte).on_press(Message::Nothing);
+        let fond = container(carte)
+            .width(Fill)
+            .height(Fill)
+            .padding(16)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.55,
+                    ..Color::BLACK
+                })),
+                ..container::Style::default()
+            });
+        mouse_area(fond).on_press(Message::DescriptionClose).into()
+    }
+
     /// Clavier virtuel intégré de la recherche : panneau bas centré, grandes
     /// touches (7 colonnes), sélection visible, champ et liste filtrée restent
     /// visibles derrière (voile léger). Aucune dépendance à la souris.
@@ -15556,6 +15760,36 @@ fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style 
     }
 }
 
+/// Panneau de description : pas de défilement manuel flèches/stick (px),
+/// amplitude de la montée pendant le fondu (px) et bornes de la carte.
+const DESCRIPTION_PAS: f32 = 72.0;
+const DESCRIPTION_MONTEE: f32 = 12.0;
+
+/// Géométrie de la carte centrée de description : (largeur carte, hauteur
+/// max, largeur de la colonne de texte). Largeur ~70 % de l'écran bornée à
+/// 880 px, hauteur max 75 %, texte ~65-75 caractères.
+fn description_geometrie(largeur: f32, hauteur: f32) -> (f32, f32, f32) {
+    let card_w = (largeur * 0.70)
+        .clamp(300.0, 880.0)
+        .min((largeur - 32.0).max(260.0));
+    let card_h = (hauteur * 0.75)
+        .clamp(180.0, (hauteur - 32.0).max(160.0));
+    let texte_w = (card_w - 60.0).clamp(220.0, 620.0);
+    (card_w, card_h, texte_w)
+}
+
+/// Grand pas de défilement (Page haut/bas, L1/R1) : la zone visible de la
+/// carte, moins l'en-tête et l'aide.
+fn description_pas_page(hauteur: f32) -> f32 {
+    (hauteur * 0.75 - 150.0).max(120.0)
+}
+
+/// Position de défilement après un pas manuel, bornée à [0, max].
+fn description_defilement(position: f32, delta: f32, max: f32) -> f32 {
+    let max = max.max(0.0);
+    (position + delta).clamp(0.0, max)
+}
+
 /// Pauses (s) en haut et en bas, vitesse (px/s) du défilement automatique de
 /// la description et du retour en haut.
 const DESC_PAUSE_HAUT: f32 = 2.0;
@@ -15608,8 +15842,8 @@ fn desc_auto_offset(elapsed: f32, max: f32) -> f32 {
     }
 }
 
-/// Carte de la description sur la page d'un jeu : surface sombre légèrement
-/// bleutée, filet d'accent discret, coins ronds comme les autres panneaux.
+/// Carte centrée de la description : surface sombre légèrement bleutée,
+/// filet d'accent discret, coins ronds comme les autres panneaux.
 fn desc_card_style() -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(0.07, 0.08, 0.11, 0.88))),
@@ -16163,6 +16397,74 @@ mod tests {
         assert_eq!(clavier_deplacer(chiffres, 12, SensClavier::Bas), 18);
         assert_eq!(clavier_deplacer(chiffres, 18, SensClavier::Haut), 11);
         assert_eq!(clavier_deplacer(&[], 4, SensClavier::Bas), 0);
+    }
+
+    #[test]
+    fn page_actions_description_conditionnelle() {
+        assert_eq!(
+            actions_page(false, false),
+            vec![PageAction::Play, PageAction::Favorite, PageAction::Options]
+        );
+        assert_eq!(
+            actions_page(true, false),
+            vec![
+                PageAction::Play,
+                PageAction::Favorite,
+                PageAction::Description,
+                PageAction::Options
+            ]
+        );
+        assert_eq!(
+            actions_page(true, true),
+            vec![
+                PageAction::Play,
+                PageAction::Favorite,
+                PageAction::Description,
+                PageAction::Options,
+                PageAction::Gallery
+            ]
+        );
+        assert_eq!(
+            actions_page(false, true),
+            vec![
+                PageAction::Play,
+                PageAction::Favorite,
+                PageAction::Options,
+                PageAction::Gallery
+            ]
+        );
+        assert_eq!(PageAction::Description.label(), "Description");
+    }
+
+    #[test]
+    fn description_geometrie_et_defilement_bornes() {
+        // 1280×720 : largeur 880, hauteur 75 %, colonne 620 px
+        let (w, h, t) = description_geometrie(1280.0, 720.0);
+        assert_eq!(w, 880.0);
+        assert_eq!(h, 540.0);
+        assert_eq!(t, 620.0);
+        // fenêtre plus étroite : la carte suit ~70 %, sans déborder
+        let (w, h, t) = description_geometrie(1000.0, 600.0);
+        assert!((w - 700.0).abs() < 0.01, "{w}");
+        assert!((h - 450.0).abs() < 0.01, "{h}");
+        assert!(t <= 620.0 && t > 400.0, "{t}");
+        // très petite fenêtre : jamais plus large que la fenêtre utile
+        let (w, _, t) = description_geometrie(320.0, 240.0);
+        assert!(w <= 288.0, "{w}");
+        assert!(t >= 220.0, "{t}");
+        // défilement manuel : borné en haut et en bas, pas de mouvement sur
+        // un texte qui tient dans la carte
+        assert_eq!(description_defilement(0.0, -DESCRIPTION_PAS, 500.0), 0.0);
+        assert_eq!(
+            description_defilement(0.0, DESCRIPTION_PAS, 500.0),
+            DESCRIPTION_PAS
+        );
+        assert_eq!(description_defilement(480.0, DESCRIPTION_PAS, 500.0), 500.0);
+        assert_eq!(description_defilement(120.0, 0.0, 500.0), 120.0);
+        assert_eq!(description_defilement(0.0, DESCRIPTION_PAS, 0.0), 0.0);
+        // pas de page : borné à 120 px minimum, proportionnel à l'écran
+        assert_eq!(description_pas_page(200.0), 120.0);
+        assert_eq!(description_pas_page(720.0), 390.0);
     }
 
     #[test]
