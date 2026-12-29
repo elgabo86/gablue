@@ -575,7 +575,8 @@ prendre `recording` pour une promesse éternelle.
   rend la main qu'après le moov ; un second Ctrl-C ne coupe pas la
   finalisation). Code de sortie 130.
 - `grec toggle` = démarrage/arrêt sans rester attaché : c'est ce que lance
-  l'entrée de menu (`Exec=grec toggle`, sans terminal).
+  l'entrée de menu (`Exec=grec --mouse toggle`, sans terminal) — le menu force
+  donc le curseur affiché pour la session, quel que soit `recorder.conf`.
 - `start`, `stop`, `status`, `save`, `replay start|stop|status`, `dir`.
 - `grec --nomouse` / `grec --mouse` = curseur de **cet** enregistrement : le
   drapeau part dans `record.start` (`"curseur":"masque"|"affiche"`, transmis par

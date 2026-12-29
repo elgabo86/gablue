@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Enregistrer l'écran
-Comment=Démarre ou arrête un enregistrement (grec toggle)
-Exec=grec toggle
+Comment=Démarre ou arrête un enregistrement, curseur inclus (grec --mouse toggle)
+Exec=grec --mouse toggle
 TryExec=grec
 Icon=gablue-record
 Terminal=false
