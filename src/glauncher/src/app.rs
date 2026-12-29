@@ -872,6 +872,9 @@ pub enum Message {
     /// La musique de fond a changé (activée/coupée, volume) : appliqué à
     /// chaud puis écrit dans `config.toml`.
     SettingsMusic,
+    /// Les bruitages de navigation ont changé (activés/coupés) : appliqué à
+    /// chaud puis écrit dans `config.toml`.
+    SettingsSfx,
     /// Message transitoire des lignes audio (aucune écriture de config : le
     /// défaut est retenu par WirePlumber).
     SettingsAudio(String),
@@ -1919,6 +1922,8 @@ struct Settings {
     musique: bool,
     /// Volume de la musique en pourcentage (`music_volume`), par pas de 5.
     volume: u8,
+    /// Bruitages de navigation (`sounds` de `config.toml`), actifs par défaut.
+    bruitages: bool,
     /// Sorties audio disponibles (PipeWire, `pactl list sinks`) et l'index du
     /// défaut courant : choix au gauche/droite, appliqué tout de suite.
     sorties: Vec<audio::Peripherique>,
@@ -2027,6 +2032,7 @@ impl Settings {
             shots: recorder::dossier(recorder::CLE_SHOTS),
             musique: config.music,
             volume: config.music_volume.min(100),
+            bruitages: config.sounds,
             sorties,
             sortie,
             entrees,
@@ -2061,38 +2067,43 @@ impl Settings {
         self.dossiers.len() + 5
     }
 
+    /// Ligne des bruitages de navigation (activés / coupés).
+    fn ligne_bruitages(&self) -> usize {
+        self.dossiers.len() + 6
+    }
+
     /// Ligne du volume de la musique.
     fn ligne_volume(&self) -> usize {
-        self.dossiers.len() + 6
+        self.dossiers.len() + 7
     }
 
     /// Ligne « Réseau… » (ouvre l'écran filaire / Wi-Fi).
     fn ligne_reseau(&self) -> usize {
-        self.dossiers.len() + 7
+        self.dossiers.len() + 8
     }
 
     /// Ligne « Manettes… » (ouvre l'écran de gestion des manettes).
     fn ligne_manettes(&self) -> usize {
-        self.dossiers.len() + 8
+        self.dossiers.len() + 9
     }
 
     /// Ligne de la préférence d'écran (après « ajouter » et les dossiers).
     fn ligne_ecran(&self) -> usize {
-        self.dossiers.len() + 9
+        self.dossiers.len() + 10
     }
 
     /// Ligne « Oublier les jeux disparus », dernière de la page (entretien).
     fn ligne_oublier(&self) -> usize {
-        self.dossiers.len() + 10
+        self.dossiers.len() + 11
     }
 
     /// Ligne « Scanner les disques externes » (entretien).
     fn ligne_disques(&self) -> usize {
-        self.dossiers.len() + 11
+        self.dossiers.len() + 12
     }
 
     fn lignes(&self) -> usize {
-        self.dossiers.len() + 12
+        self.dossiers.len() + 13
     }
 
     /// Clé de `recorder.conf` d'une ligne de sortie, si c'en est une.
@@ -2386,6 +2397,12 @@ pub struct App {
     to_launch: Option<(String, launch::Launch, std::time::Instant)>,
     /// Musique de fond (`music = false` dans la config, ou `mpv` absent : aucune).
     music: Option<music::Music>,
+    /// Bruitages de navigation (`sounds = false` dans la config, ou cache
+    /// inaccessible : aucun).
+    sfx: Option<crate::sfx::Sfx>,
+    /// PID partagés des bruitages en cours : `mpv` les exclut du contrôle des
+    /// autres flux audio pour qu'un bruitage ne fasse jamais taire la musique.
+    audio_pids: crate::sfx::Pids,
     /// Galerie des captures et vidéos (ouvre le menu des vues si `None`).
     galerie: Option<Galerie>,
     /// Combien de captures/vidéos par jeu, compté **en fond** : la page d'un
@@ -2674,6 +2691,8 @@ impl App {
             returning: false,
             to_launch: None,
             music: None,
+            sfx: None,
+            audio_pids: crate::sfx::Pids::default(),
             galerie: None,
             galerie_comptes: std::collections::HashMap::new(),
             galerie_comptes_at: None,
@@ -2753,11 +2772,24 @@ impl App {
         // captures et vidéos par jeu : comptées en fond dès le départ, pour que
         // la première page ouverte sache déjà si elle a un bouton « Galerie »
         app.rafraichir_comptes_galerie(true);
+        // bruitages de navigation : WAV embarqués recopiés dans le cache et
+        // lus par `pw-play` dans un fil dédié ; leurs PID sont partagés avec
+        // la musique pour ne jamais la faire taire
+        let audio_pids = app.audio_pids.clone();
+        app.sfx = crate::sfx::Sfx::start(
+            &app.config.cache_dir(),
+            app.config.sounds,
+            audio_pids,
+        );
         // musique de fond : lecture par `mpv` dans un fil à part, l'UI
         // n'attend rien (et sans `mpv` le launcher reste simplement muet)
         // volume 0 = muet : inutile de lancer `mpv` pour rien
         if app.config.music && app.config.music_volume > 0 {
-            app.music = music::Music::start(&app.config.cache_dir(), app.config.music_volume);
+            app.music = music::Music::start(
+                &app.config.cache_dir(),
+                app.config.music_volume,
+                app.audio_pids.clone(),
+            );
         }
         // poussière d'étoiles : le minuteur n'existe pas si c'est coupé, donc
         // aucune image n'est demandée au moteur pour rien
@@ -5083,6 +5115,7 @@ impl App {
                     Task::done(Message::OpenPage(index))
                 } else {
                     self.selected = index;
+                    self.geste(crate::sfx::Geste::Navigation);
                     self.update_scroll_target();
                     self.request_visible_covers();
                     Task::none()
@@ -5158,6 +5191,11 @@ impl App {
                 // même chose dans l'autre sens : la page sort au sommet du
                 // fondu, on ne la retire pas à l'aveugle
                 if self.page.is_some() {
+                    // un seul retour sonore, même si un second appui arrive
+                    // pendant le fondu de fermeture
+                    if self.pending_page.is_none() {
+                        self.geste(crate::sfx::Geste::Retour);
+                    }
                     self.pending_page = Some(PageStep::Close);
                     self.page_fade_target = 1.0;
                 }
@@ -6257,6 +6295,11 @@ impl App {
                     settings.musique = !settings.musique;
                     return Task::done(Message::SettingsMusic);
                 }
+                // ligne bruitages : Croix coupe / réactive, tout de suite
+                if settings.selected == settings.ligne_bruitages() {
+                    settings.bruitages = !settings.bruitages;
+                    return Task::done(Message::SettingsSfx);
+                }
                 // dossier de sortie : naviguer à partir du dossier courant
                 if let Some(cle) = settings.cle_sortie(settings.selected) {
                     let courant = if cle == recorder::CLE_CAPTURES {
@@ -6304,6 +6347,7 @@ impl App {
             }
             Message::SettingsChanged(message) => self.persist_dirs(message),
             Message::SettingsMusic => self.persist_musique(),
+            Message::SettingsSfx => self.persist_sfx(),
             Message::SettingsAudio(message) => {
                 self.status = Some((message, false));
                 Task::none()
@@ -6505,10 +6549,29 @@ impl App {
         })
     }
 
+    /// Joue le bruitage d'un geste (mapping pur `crate::sfx::bruitage_pour`).
+    /// Muet pendant un lancement (voile monté) et en jeu, même si un geste
+    /// arrivait par un chemin non gardé.
+    fn geste(&self, geste: crate::sfx::Geste) {
+        if self.running.is_some() || self.to_launch.is_some() || !self.config.sounds {
+            return;
+        }
+        let bruitage = crate::sfx::bruitage_pour(geste);
+        if std::env::var_os("GLAUNCHER_SFX_DEBUG").is_some() {
+            eprintln!("glauncher : bruitage — {geste:?} → {bruitage:?}");
+        }
+        if let Some(bruitage) = bruitage
+            && let Some(local) = &self.sfx
+        {
+            local.jouer(bruitage);
+        }
+    }
+
     fn navigate(&mut self, nav: Nav) -> Task<Message> {
         if self.games.is_empty() {
             return Task::none();
         }
+        let avant = self.selected;
         let step = match self.config.view {
             ViewMode::Grid | ViewMode::Mosaic => self.metrics().2,
             ViewMode::List => 1,
@@ -6524,6 +6587,11 @@ impl App {
             Nav::PageDown => (self.selected + page).min(last),
             Nav::PageUp => self.selected.saturating_sub(page),
         };
+        // le bruitage suit un vrai déplacement, pas un appui dans le vide en
+        // bout de liste
+        if self.selected != avant {
+            self.geste(crate::sfx::Geste::Navigation);
+        }
         self.update_scroll_target();
         self.request_visible_covers();
 
@@ -6568,6 +6636,9 @@ impl App {
             }
         }
 
+        // bruitage de lancement : joué au moment de l'action, avant le voile
+        // noir et avant que `running`/`to_launch` ne rendent les gestes muets
+        self.geste(crate::sfx::Geste::Lancement);
         let command = launch::build(&self.config, &game);
         self.noter_lancement(&game.slug);
         self.running = Some(game.name.clone());
@@ -6791,6 +6862,10 @@ impl App {
                 "glauncher : écran noir en {} ms, lancement de {name}",
                 started.elapsed().as_millis()
             );
+            // aucun bruitage ne doit survivre à l'entrée en jeu
+            if let Some(sfx) = &self.sfx {
+                sfx.arreter();
+            }
             // le chrono du temps de jeu part au lancement EFFECTIF du jeu
             let slug = self.pending_slug.take().unwrap_or_default();
             let key = self.pending_key.take().unwrap_or_else(|| slug.clone());
@@ -8447,12 +8522,34 @@ impl App {
             music.volume(volume);
             music.resume();
         } else {
-            self.music = music::Music::start(&self.config.cache_dir(), volume);
+            self.music = music::Music::start(
+                &self.config.cache_dir(),
+                volume,
+                self.audio_pids.clone(),
+            );
         }
         // aucun message d'état : le réglage se voit sur la ligne (interrupteur,
         // barre) — « musique de fond : 60 % » dans le pied de page était du
         // bruit (demandé le 22/11)
         if let Err(err) = crate::config::save_music(&self.config_path, musique, volume) {
+            self.status = Some((format!("écriture impossible ({err})"), true));
+        }
+        Task::none()
+    }
+
+    /// Applique à chaud les bruitages (coupés : les sons en cours s'arrêtent)
+    /// puis écrit `sounds` seul dans `config.toml`, même contrat que la
+    /// musique : commentaires et clés inconnues conservés.
+    fn persist_sfx(&mut self) -> Task<Message> {
+        let Some(settings) = self.settings.as_ref() else {
+            return Task::none();
+        };
+        let actif = settings.bruitages;
+        self.config.sounds = actif;
+        if let Some(sfx) = &self.sfx {
+            sfx.activer(actif);
+        }
+        if let Err(err) = crate::config::save_sounds(&self.config_path, actif) {
             self.status = Some((format!("écriture impossible ({err})"), true));
         }
         Task::none()
@@ -8871,6 +8968,7 @@ impl App {
         let Some(_) = self.games.get(index) else {
             return Task::none();
         };
+        self.geste(crate::sfx::Geste::Choix);
         // le bouton « Galerie » dépend de ce que contiennent les
         // dossiers de sortie : recompter au besoin (une capture prise
         // depuis le dernier comptage doit apparaître)
@@ -12671,6 +12769,39 @@ impl App {
                 continue;
             }
 
+            // bruitages de navigation : Croix coupe / réactive (tout de suite)
+            if index == settings.ligne_bruitages() {
+                let ligne = container(
+                    row![
+                        text("Bruitages")
+                            .size(17)
+                            .width(Fill)
+                            .color(if selected { Color::BLACK } else { TEXT }),
+                        text(if settings.bruitages { "activés" } else { "coupés" })
+                            .size(14)
+                            .color(if selected {
+                                Color::BLACK
+                            } else if settings.bruitages {
+                                ACCENT
+                            } else {
+                                MUTED
+                            }),
+                        interrupteur(settings.bruitages, selected),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .padding([11.0, 14.0])
+                .style(move |_| action_style(selected));
+                rows = rows.push(mouse_area(ligne).on_press(if selected {
+                    Message::SettingsAct
+                } else {
+                    Message::Nothing
+                }));
+                continue;
+            }
+
             // volume de la musique : gauche/droite par pas de 5 %
             if index == settings.ligne_volume() {
                 let ligne = container(
@@ -12903,6 +13034,12 @@ impl App {
             } else {
                 "Croix = relancer la musique de fond (elle reprend là où elle s'était arrêtée).".to_string()
             }
+        } else if settings.selected == settings.ligne_bruitages() {
+            if settings.bruitages {
+                "Croix = couper les bruitages de navigation, de choix, de retour et de lancement du lanceur.".to_string()
+            } else {
+                "Croix = réactiver les bruitages de navigation du lanceur.".to_string()
+            }
         } else if settings.selected == settings.ligne_volume() {
             "Gauche/droite = volume de la musique, par pas de 5 % — 0 % la rend silencieuse sans la couper.".to_string()
         } else if settings.selected == settings.ligne_ecran() {
@@ -12941,6 +13078,14 @@ impl App {
                 (
                     &self.glyphs.confirm,
                     if settings.musique { "Couper" } else { "Relancer" },
+                ),
+                (&self.glyphs.back, "Fermer"),
+            ]
+        } else if settings.selected == settings.ligne_bruitages() {
+            vec![
+                (
+                    &self.glyphs.confirm,
+                    if settings.bruitages { "Couper" } else { "Activer" },
                 ),
                 (&self.glyphs.back, "Fermer"),
             ]

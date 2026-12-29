@@ -31,6 +31,7 @@ mod copy;
 mod recent;
 mod pose;
 mod recorder;
+mod sfx;
 mod share;
 mod sons;
 mod sparkles;

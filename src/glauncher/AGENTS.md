@@ -45,10 +45,11 @@ système au-delà de `unsquashfs` (icône dans un `.wgp`), `qdbus6`/`qdbus` (ple
   29/11/2026 : plein écran enfermait l'utilisateur) ; la demande inverse a été
   faite par l'utilisateur le 27/12/2026.
 - Réglages : le launcher lit `~/.config/glauncher/config.toml` et ne l'écrit
-  **le launcher, lui, n'écrit QUE trois clés** — `game_dirs`, `music` et
-  `music_volume` —, chacune en préservant commentaires, ordre et clés inconnues
-  (`save_game_dirs`, `save_music`), le même contrat que l'écrivain de Gablue
-  Manager (`dialogs/glauncher.py`) : les deux sont interchangeables. Le reste
+  **le launcher, lui, n'écrit QUE quatre clés** — `game_dirs`, `music`,
+  `music_volume` et `sounds` —, chacune en préservant commentaires, ordre et
+  clés inconnues (`save_game_dirs`, `save_music`, `save_sounds`), le même
+  contrat que l'écrivain de Gablue Manager
+  (`dialogs/glauncher.py`) : les deux sont interchangeables. Le reste
   (plein écran, SteamGridDB) appartient au manager. Vue, tri et taille des
   vignettes se règlent dans le launcher et vivent dans son cache
   (`state.txt`).
@@ -150,8 +151,11 @@ leurs icônes, pour l'interface.
   (`lgp-saves/glauncher/`, `LocalSavesWGP/glauncher/`), migration de l'ancien
   fichier du cache
 - `src/music.rs` — musique de fond : `mpv` en tâche de fond, fondu par IPC
+- `src/sfx.rs` — bruitages de navigation embarqués (`assets/sounds/*.wav`) :
+  `pw-play` par canal unique dans un fil dédié, PID partagés avec la musique
 - `src/sons.rs` — autres flux audio du poste (`pactl`), pour taire la musique
-  quand quelqu'un d'autre joue du son
+  quand quelqu'un d'autre joue du son (exclut les PID de `mpv` **et** des
+  bruitages `pw-play` du lanceur)
 - `src/sparkles.rs` — poussière d'étoiles du fond (`canvas`, minuteur 20 Hz)
 - `src/pose.rs` — `Pose` : échelle + décalage d'un élément au rendu (plongée de
   la page, retour des vignettes, respiration de la sélection), sans surcouche
@@ -245,10 +249,15 @@ et `O options`.
   écartés côté entrée) et la description de l'appareil est affichée ; le choix
   **survit** aux sessions, WirePlumber retenant le défaut par utilisateur —
   aucun fichier du launcher n'est écrit pour ça.
-- **Son** : deux lignes entre la sortie et l'affichage. *Musique de fond* —
+- **Son** : entre la sortie et l'affichage, *Musique de fond*, *Bruitages* et
+  *Volume de la musique*. *Musique de fond* —
   `Croix` coupe ou relance, appliqué **tout de suite** (couper envoie `Stop` au
   fil de lecture, qui garde sa position : relancer reprend la piste où elle
-  était) puis écrit `music = true|false`. *Volume de la musique* — au
+  était) puis écrit `music = true|false`. *Bruitages* —
+  `Croix` coupe ou réactive les bruitages de navigation, appliqué **tout de
+  suite** (`Sfx::activer`, couper arrête aussi un son en cours) puis écrit
+  `sounds = true|false` (`save_sounds`, même contrat que `save_music`), actif
+  par défaut. *Volume de la musique* — au
   **gauche/droite**, par pas de 5 % (0 à 100), appliqué à chaud par
   `music::Music::volume` (la rampe de fondu suit, `mpv` ne redémarre pas) et
   écrit dans `music_volume`. Le retour de partie ne relance la musique que si
@@ -1274,7 +1283,10 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `mpv` est exclu par son **PID**, jamais par son nom ; sous PipeWire ce PID
   se lit sur le **client** (`pactl list clients`, le flux `mpv` ne publie pas
   `application.process.id` — constaté le 22/11, sans quoi la musique se taisait
-  toute seule). Contrôle toutes les 2 s (`AUDIO_CHECK`), **et tout de suite à
+  toute seule). Les PID des `pw-play` des **bruitages** du launcher sont exclus
+  de la même façon (`sfx::Pids`, `autre_flux(&[…])` reçoit plusieurs PID) : un
+  bruitage émis par le launcher ne fait jamais baisser la musique. Contrôle
+  toutes les 2 s (`AUDIO_CHECK`), **et tout de suite à
   chaque changement de focus** (`Music::check` sur `Message::Active`, 01/12/2026) :
   une fenêtre qui passe devant (YouTube, Gablue TV, jeu) ne laissait sinon
   jusqu'à 2 s de musique par-dessus son début, plus la rampe de sortie. Au
@@ -1296,6 +1308,36 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `libc` + `PR_SET_PDEATHSIG` (dans `pre_exec`) : un launcher qui meurt, même
   par plantage, ne laisse pas une musique orpheline. Le réglage s'écrit dans
   Gablue Manager → Lanceur de jeux (case « Jouer une musique de fond »).
+- **Bruitages de navigation** (`sounds = true`, défaut ; `src/sfx.rs`) : quatre
+  WAV **embarqués** dans le binaire (`assets/sounds/quicksysselect.wav`,
+  `select.wav`, `back.wav`, `launch.wav`, sources EmulationStation DE
+  recopiées dans le dépôt — jamais lues depuis `/var/ssdtemp`), recopiés une
+  fois dans `<cache>/sounds/` (comme la musique). Déclencheurs (mapping pur
+  `sfx::bruitage_pour(Geste)`) :
+  - **navigation dans la liste** (clavier, stick/croix, clic sur une autre
+    vignette — seulement si la sélection change réellement) →
+    `quicksysselect.wav` ;
+  - **ouverture de la page d'un jeu** (Entrée/Croix, clic sur la vignette
+    sélectionnée, valider la recherche, `O` depuis la liste) → `select.wav` ;
+  - **retour page → liste** (Rond/Échap, un seul son même sur double appui) →
+    `back.wav` ;
+  - **lancement d'un jeu** (Jouer / `j` sur la page, avant le voile noir) →
+    `launch.wav` ; `Geste::Muet` (survol, particules) ne joue rien ; muet dès
+    que `running`/`to_launch` est posé (voile monté et en jeu) et les sons en
+    cours sont coupés au lancement effectif du jeu.
+  Lecture par **`pw-play`** (`--volume=0.8 --latency=10ms`, `PDEATHSIG`)
+  dans un **fil dédié** (`glauncher-sfx`) : `spawn` ~0,2 ms, démarrage ~11 ms
+  mesuré, l'UI n'attend jamais rien. **Un canal unique par bruitage**
+  (`sfx::Canaux`) : une répétition manette (toutes les 130 ms) tue le `pw-play`
+  précédent du même canal avant d'en lancer un autre ; au plus 4 processus
+  fils vivants, récoltés dès leur fin (`try_wait`, aucun zombie). Les PID
+  actifs sont publiés dans `sfx::Pids`, lu par le fil de la musique pour que
+  `sons.rs` les exclue (la musique ne se tait pas). Réglage coupable/relancé
+  à chaud dans Réglages ▸ Son (clé `sounds` de `config.toml`, défaut vrai ;
+  `save_sounds` conserve commentaires et clés inconnues). `GLAUNCHER_SFX_DEBUG=1`
+  trace chaque geste et son bruitage ; tests purs dans `sfx::tests` (mapping,
+  canaux, WAV embarqués) et `config::tests` (`sounds`), test réel ignoré
+  `sons::tests::flux_pw_play_reel` (PID `pw-play` attribué par `pactl`).
 - **Plein écran du jeu (KWin)** : `kwin::watch` suit les PID du jeu et force
   l'attribut `fullScreen` de KWin sur leurs fenêtres **normales** via un script
   KWin chargé par D-Bus (`org.kde.kwin.Scripting`, `qdbus6` puis `qdbus`) :
@@ -2228,8 +2270,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   `tri=nom|recents|favoris`, `.part` + renommage) à chaque changement — `V`,
   menu « Menu » et menu « Tri » compris. `view` de `config.toml` ne sert plus que de
   valeur par défaut au tout premier lancement. Le launcher n'écrit dans
-  `config.toml` que `game_dirs`, `music` et `music_volume` (ses trois réglages) ;
-  tout le reste du fichier appartient à `gablue-manager`.
+  `config.toml` que `game_dirs`, `music`, `music_volume` et `sounds` (ses
+  quatre réglages) ; tout le reste du fichier appartient à `gablue-manager`.
 - **Rien à rafraîchir à la main** : le veilleur inotify met la liste à jour,
   donc plus de touche `R` ni de bouton Start/Menu « Rafraîchir » (retour 18/11).
 - **Pied de page** : l'aide des touches est **centrée**, et **à gauche la

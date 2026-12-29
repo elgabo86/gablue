@@ -33,13 +33,13 @@ struct Flux {
 }
 
 impl Flux {
-    fn retenu(&self, clients: &HashMap<u32, u32>, exclure: Option<u32>) -> bool {
+    fn retenu(&self, clients: &HashMap<u32, u32>, exclure: &[u32]) -> bool {
         let pid = if self.pid > 0 {
             self.pid
         } else {
             clients.get(&self.client).copied().unwrap_or(0)
         };
-        self.actif && self.audible && Some(pid) != exclure
+        self.actif && self.audible && !exclure.contains(&pid)
     }
 }
 
@@ -128,15 +128,17 @@ fn parser(texte: &str) -> Vec<Flux> {
 }
 
 /// Y a-t-il un flux audible dont le PID (résolu par la table des clients)
-/// n'est pas `exclure` ?
-pub fn joue(texte: &str, clients: &HashMap<u32, u32>, exclure: Option<u32>) -> bool {
+/// n'est pas dans `exclure` ? `exclure` porte à la fois le PID de la musique
+/// du lanceur et ceux de ses bruitages (`pw-play`), tous les deux reconnus
+/// comme nôtres.
+pub fn joue(texte: &str, clients: &HashMap<u32, u32>, exclure: &[u32]) -> bool {
     parser(texte)
         .iter()
         .any(|flux| flux.retenu(clients, exclure))
 }
 
 /// Une autre application joue-t-elle du son maintenant ?
-pub fn autre_flux(exclure: Option<u32>) -> bool {
+pub fn autre_flux(exclure: &[u32]) -> bool {
     let lire = |quoi: &str| {
         std::process::Command::new("/usr/bin/pactl")
             .args(["list", quoi])
@@ -181,10 +183,10 @@ Sink Input #71
 
     #[test]
     fn une_video_qui_joue_bloque_la_musique() {
-        assert!(joue(DEUX, &seuls(), None));
+        assert!(joue(DEUX, &seuls(), &[]));
         // notre propre flux est exclu : l'autre bloc est bouchonné (vidéo en
         // pause), donc plus rien ne joue
-        assert!(!joue(DEUX, &seuls(), Some(3895)));
+        assert!(!joue(DEUX, &seuls(), &[3895]));
     }
 
     #[test]
@@ -197,7 +199,7 @@ Sink Input #1
 \tProperties:
 \t\tapplication.process.id = \"10\"
 ";
-        assert!(!joue(muet, &seuls(), None));
+        assert!(!joue(muet, &seuls(), &[]));
         let nul = "\
 Sink Input #2
 \tCorked: no
@@ -206,18 +208,18 @@ Sink Input #2
 \tProperties:
 \t\tapplication.process.id = \"11\"
 ";
-        assert!(!joue(nul, &seuls(), None));
+        assert!(!joue(nul, &seuls(), &[]));
     }
 
     #[test]
     fn sortie_vide_ou_traduite() {
-        assert!(!joue("", &seuls(), None));
+        assert!(!joue("", &seuls(), &[]));
         // poste en français sans LC_ALL=C : aucune ligne reconnue, donc aucune
         // conclusion — c'est pourquoi la commande force la locale C
         assert!(!joue(
             "Entrée de la destination #88\n\tBouchonné : non\n\tSourdine : non\n",
             &seuls(),
-            None
+            &[]
         ));
     }
 
@@ -232,7 +234,7 @@ Sink Input #5
         // ni propriété ni client connu : on ne peut pas l'attribuer à notre
         // mpv, donc il compte (mieux vaut taire un fond sonore que le
         // superposer à ce que l'utilisateur écoute)
-        assert!(joue(sans_pid, &seuls(), Some(1234)));
+        assert!(joue(sans_pid, &seuls(), &[1234]));
     }
 
     #[test]
@@ -258,8 +260,8 @@ Client #125
 ";
         let table = clients(clients_txt);
         assert_eq!(table.get(&125), Some(&77422));
-        assert!(!joue(nôtre, &table, Some(77422)), "notre propre flux");
-        assert!(joue(nôtre, &table, Some(999)), "un autre mpv compte");
+        assert!(!joue(nôtre, &table, &[77422]), "notre propre flux");
+        assert!(joue(nôtre, &table, &[999]), "un autre mpv compte");
 
         // une vidéo à côté, elle, reste un autre flux
         let video = "\
@@ -272,7 +274,7 @@ Sink Input #118
 ";
         let mut table = table;
         table.insert(126, 3895);
-        assert!(joue(video, &table, Some(77422)));
+        assert!(joue(video, &table, &[77422]));
     }
 
     /// Vérification RÉELLE du poste (audio, pas de simulation) : un `mpv`
@@ -327,8 +329,8 @@ Sink Input #118
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        let propre = autre_flux(Some(mien));
-        let etranger = autre_flux(Some(mien + 1));
+        let propre = autre_flux(&[mien]);
+        let etranger = autre_flux(&[mien + 1]);
         let _ = enfant.kill();
         let _ = enfant.wait();
         assert!(
@@ -337,6 +339,48 @@ Sink Input #118
         );
         assert!(!propre, "notre propre flux ne compte pas comme un autre");
         assert!(etranger, "vu d'un autre PID, ce flux est un autre flux");
+    }
+
+    /// Vérification RÉELLE du poste de l'exclusion d'un bruitage (`pw-play`,
+    /// le même programme que `src/sfx.rs`) : son flux est attribué à son PID
+    /// par la table des clients et `autre_flux` le reconnaît comme nôtre.
+    /// Ignoré par défaut : `cargo test flux_pw_play_reel -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "touche au son du poste : vérification manuelle de pw-play + pactl"]
+    fn flux_pw_play_reel() {
+        let wav = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/sounds/launch.wav");
+        let mut enfant = std::process::Command::new("/usr/bin/pw-play")
+            .args(["--volume=0.01", "--latency=10ms", wav])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("pw-play doit être installé");
+        let mien = enfant.id();
+        let lire = |quoi: &str| {
+            std::process::Command::new("/usr/bin/pactl")
+                .args(["list", quoi])
+                .env("LC_ALL", "C")
+                .output()
+                .map(|sortie| String::from_utf8_lossy(&sortie.stdout).to_string())
+                .unwrap_or_default()
+        };
+        let mut attribue = false;
+        for _ in 0..40 {
+            let table = clients(&lire("clients"));
+            attribue = parser(&lire("sink-inputs"))
+                .iter()
+                .any(|flux| flux.retenu(&table, &[]))
+                && parser(&lire("sink-inputs"))
+                    .iter()
+                    .any(|flux| !flux.retenu(&table, &[mien]));
+            if attribue {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = enfant.kill();
+        let _ = enfant.wait();
+        assert!(attribue, "le flux pw-play doit être attribué à son PID");
     }
 
     #[test]

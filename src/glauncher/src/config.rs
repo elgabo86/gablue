@@ -82,6 +82,9 @@ pub struct Config {
     /// Volume de la musique de fond, en pourcentage (0 = muet, 100 = maximum).
     /// Réglé dans Gablue Manager → Lanceur de jeux.
     pub music_volume: u8,
+    /// Bruitages de navigation du lanceur (quicksysselect, select, back,
+    /// launch), actifs par défaut ; coupables à chaud dans Réglages ▸ Son.
+    pub sounds: bool,
     /// Poussière d'étoiles du fond (particules scintillantes, façon PS3) :
     /// animée à 20 Hz seulement quand le launcher est à l'écran, coupée
     /// autrement (voir `src/sparkles.rs`).
@@ -135,6 +138,7 @@ impl Default for Config {
             covers: true,
             music: true,
             music_volume: crate::music::DEFAULT_VOLUME,
+            sounds: true,
             sparkles: true,
             steamgriddb_key: String::new(),
             launch_wgp: "gwine".into(),
@@ -677,6 +681,14 @@ pub fn save_scan_disks(path: &Path, actif: bool) -> Result<(), String> {
     write_atomic(path, &rewrite_bool(&text, "scan_disks", actif))
 }
 
+/// Écrit `sounds` seul dans `config.toml`, même contrat que `save_music` :
+/// commentaires, ordre et clés inconnues conservés, clé ajoutée avant la
+/// première section si elle manque.
+pub fn save_sounds(path: &Path, actif: bool) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    write_atomic(path, &rewrite_bool(&text, "sounds", actif))
+}
+
 /// Remplace (ou ajoute) une clé booléenne, sans toucher au reste du fichier.
 fn rewrite_bool(text: &str, cle: &str, valeur: bool) -> String {
     let ligne = format!("{cle} = {}", if valeur { "true" } else { "false" });
@@ -694,9 +706,23 @@ fn rewrite_bool(text: &str, cle: &str, valeur: bool) -> String {
         }
     }
     if !vu {
-        out.push(ligne);
+        // en fin de clés de tête, avant la première section (même règle que
+        // `rewrite_music`) : jamais après un `[section]`, où la clé
+        // appartiendrait à cette table
+        let insert_at = out
+            .iter()
+            .position(|line| line.trim_start().starts_with('['))
+            .unwrap_or(out.len());
+        let mut block = vec![ligne];
+        if insert_at < out.len() {
+            block.push(String::new());
+            if insert_at > 0 && !out[insert_at - 1].trim().is_empty() {
+                block.insert(0, String::new());
+            }
+        }
+        out.splice(insert_at..insert_at, block);
     }
-    let mut texte = out.join("\n");
+    let mut texte = out.join("\n").trim_end_matches('\n').to_string();
     texte.push('\n');
     texte
 }
@@ -984,6 +1010,36 @@ x = 1
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "# mes réglages\nmusic = false\nmusic_volume = 45\n"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bruitages_actifs_par_defaut_et_ecriture_isolee() {
+        assert!(Config::default().sounds, "bruitages actifs par défaut");
+        // `sounds` n'existe pas : ajouté avant la section, pas dedans
+        let out = rewrite_bool("game_dirs = []\n[autre]\nx = 1\n", "sounds", false);
+        assert_eq!(
+            out,
+            "game_dirs = []\n\nsounds = false\n\n[autre]\nx = 1\n"
+        );
+        let out = rewrite_bool("sounds = true\nmusic = false\n", "sounds", false);
+        assert_eq!(out, "sounds = false\nmusic = false\n");
+        // le reste du fichier (commentaires, ordre, clés inconnues) intact
+        let base = std::env::temp_dir().join(format!("glauncher-snd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("config.toml");
+        std::fs::write(&path, "# mes réglages\nmusic = true\n").unwrap();
+        save_sounds(&path, true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mes réglages\nmusic = true\nsounds = true\n"
+        );
+        save_sounds(&path, false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# mes réglages\nmusic = true\nsounds = false\n"
         );
         let _ = std::fs::remove_dir_all(&base);
     }

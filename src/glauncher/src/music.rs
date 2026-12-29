@@ -100,12 +100,12 @@ impl Music {
     /// Démarre la musique. `None` quand la piste ne peut pas être écrite :
     /// le launcher continue sans musique. `mpv` absent est vu par le fil de
     /// lecture (il ne démarre rien et le dit une fois).
-    pub fn start(cache: &Path, volume: u8) -> Option<Self> {
+    pub fn start(cache: &Path, volume: u8, bruitages: crate::sfx::Pids) -> Option<Self> {
         let track = write_track(cache)?;
         let (commands, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("glauncher-music".into())
-            .spawn(move || runner(track, receiver, volume))
+            .spawn(move || runner(track, receiver, volume, bruitages))
             .ok()?;
         let music = Self { commands };
         music.resume();
@@ -171,7 +171,12 @@ fn write_track(cache: &Path) -> Option<PathBuf> {
 ///
 /// Le fil meurt quand `Music` est lâchée ; il tue alors `mpv` (et `mpv` reçoit
 /// en plus `SIGTERM` si le launcher disparaît sans lâcher proprement).
-fn runner(track: PathBuf, commands: std::sync::mpsc::Receiver<Order>, volume: u8) {
+fn runner(
+    track: PathBuf,
+    commands: std::sync::mpsc::Receiver<Order>,
+    volume: u8,
+    bruitages: crate::sfx::Pids,
+) {
     // le volume vient de la configuration (0 à 100) : au-delà, `mpv` sature
     let mut volume = volume.min(100) as f32;
     // deux rampes : montée plus douce que la descente (`in_step` est recalculé
@@ -224,10 +229,15 @@ fn runner(track: PathBuf, commands: std::sync::mpsc::Receiver<Order>, volume: u8
         let now = std::time::Instant::now();
         if now >= prochain_controle {
             prochain_controle = now + AUDIO_CHECK;
-            // quand le lecteur est arrêté, notre flux n'existe pas : aucun PID
-            // à exclure
-            let exclure = player.as_ref().map(|player| player.child.id());
-            bloque = crate::sons::autre_flux(exclure);
+            // quand le lecteur est arrêté, notre flux n'existe pas : seuls les
+            // bruitages en cours restent à exclure. Le PID de `mpv` ET ceux des
+            // `pw-play` des bruitages sont reconnus comme nôtres : un bruitage
+            // ne doit jamais faire taire la musique.
+            let mut exclure = bruitages.liste();
+            if let Some(player) = player.as_ref() {
+                exclure.push(player.child.id());
+            }
+            bloque = crate::sons::autre_flux(&exclure);
             if bloque
                 && std::env::var_os("GLAUNCHER_MUSIC_DEBUG").is_some()
             {
