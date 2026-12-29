@@ -128,6 +128,8 @@ bootc --source-imgref=containers-storage:$imageref:$imagetag --target-imgref=$im
 %include /usr/share/anaconda/post-scripts/install-extra.ks
 %include /usr/share/anaconda/post-scripts/secureboot-enroll-key.ks
 %include /usr/share/anaconda/post-scripts/secureboot-docs.ks
+# Doit tourner en dernier car set-kargs écrit une nouvelle version de boot.
+%include /usr/share/anaconda/post-scripts/set-vconsole-keymap.ks
 KSEOF
 
 # =============================================================================
