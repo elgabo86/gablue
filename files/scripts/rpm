@@ -21,6 +21,10 @@ if [ "$SOURCE_IMAGE" == "kinoite" ]; then
     dnf5 versionlock add "qt6-*" "plasma-*"
 fi
 
+# Garder zstd et libzstd alignés : un désalignement casse dracut
+# (Bazzite 54c45d59 / Aurora 7f6ccc4e)
+dnf5 versionlock add zstd libzstd
+
 # =============================================================================
 # PAQUETS UBLUE-OS (précédemment hérités de l'image intermédiaire kinoite-main)
 # =============================================================================
