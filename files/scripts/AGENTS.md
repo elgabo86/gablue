@@ -32,6 +32,7 @@ Exclusions importantes :
 ### kernel — Installation du kernel OGC + akmods
 
 - Récupération depuis `ghcr.io/ublue-os/akmods` et `akmods-extra` ; kernel installé depuis `/tmp/kernel-rpms/`
+- Suppression du kernel existant : `rpm -q` avant chaque `rpm --erase --noscripts --nodeps` (Bazzite `23b7dcc6` tolérance aux paquets absents, Aurora `839f80ab` `--noscripts` — les scripts dracut/rpm-ostree sont de toute façon neutralisés par les shims)
 - Helper `/ctx/install-kmods` : vérifie l'existence de chaque RPM avant install (évite l'échec si un module disparaît de l'image akmods)
 - Kmods communs : framework-laptop, kvmfr, nct6687d, openrazer, v4l2loopback, xone, wl, zenergy
 - Kmods extras : gcadapter, evdi, kvmfr, new-lg4ff, hid-tmff2, t150-driver, hid-fanatecff, ryzen_smu, sc0710, system76, vhba

@@ -25,9 +25,12 @@ popd
 # SECTION 2 : SUPPRESSION DU KERNEL EXISTANT
 # =============================================================================
 
-# Suppression des paquets kernel existants
+# Suppression des paquets kernel existants (Bazzite 23b7dcc6 : ne pas échouer
+# sur un paquet absent ; Aurora 839f80ab : --noscripts, image jetable)
 for pkg in kernel kernel{-core,-modules,-modules-core,-modules-extra,-tools-libs,-tools}; do
-    rpm --erase "${pkg}" --nodeps 2>/dev/null || true
+    if rpm -q "$pkg" >/dev/null 2>&1; then
+        rpm --erase --noscripts --nodeps "$pkg" 2>/dev/null || true
+    fi
 done
 
 # Nettoyage des résidus non couverts par les paquets kernel-*
