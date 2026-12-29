@@ -18,8 +18,8 @@ use iced::widget::{
 };
 use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Padding, Point,
-    Radians, Rectangle, Renderer, Shadow, Size, Subscription, Task, Theme, Vector, border, gradient,
-    keyboard, mouse, window,
+    Radians, Rectangle, Renderer, Shadow, Size, Subscription, Task, Theme, Vector, border, font,
+    gradient, keyboard, mouse, window,
 };
 
 use crate::assets;
@@ -62,6 +62,18 @@ use crate::updates;
 
 const BG: Color = Color::from_rgb(0.035, 0.04, 0.06);
 const TEXT: Color = Color::from_rgb(0.88, 0.90, 0.95);
+/// Titre de jeu au repos (grille et liste) : bien plus clair que `MUTED`
+/// pour se lire sur `BG` et derrière les décors (étoiles, tranche, ombre).
+const TITLE_IDLE: Color = Color::from_rgb(0.80, 0.84, 0.93);
+/// Titre du jeu sélectionné : reste distinct du repos, sans jamais être moins
+/// lisible que lui.
+const TITLE_SELECTED: Color = Color::from_rgb(0.98, 0.99, 1.0);
+/// Graisse des titres de jeux (grille et liste) : le poids normal se perdait
+/// sur le fond sombre et à côté des covers.
+const TITLE_FONT: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
 const MUTED: Color = Color::from_rgb(0.48, 0.52, 0.60);
 const ACCENT: Color = Color::from_rgb(0.31, 0.60, 1.0);
 const DANGER: Color = Color::from_rgb(1.0, 0.42, 0.42);
@@ -176,16 +188,29 @@ const CARD_INSET: f32 = 9.0;
 /// Ratio hauteur/largeur d'une cover (600×900) : les vignettes ont la forme des
 /// vraies covers, sample compris.
 const ART_RATIO: f32 = 1.5;
-/// Hauteur de la ligne de titre sous une vignette.
-const CARD_CAPTION: f32 = 24.0;
 /// Écart entre la cover et son titre.
 const TITLE_GAP: f32 = 6.0;
+
+/// Taille du titre sous une vignette de grille : proportionnelle à la largeur
+/// de la case (donc aux crans de zoom et à la fenêtre 720p/1080p), bornée pour
+/// rester lisible sans écraser les grandes grilles. 720p (case ~226 px) :
+/// ~21,5 px ; 1080p (case ~292 px) : ~27,7 px.
+fn card_title_size(cell: f32) -> f32 {
+    (cell * 0.095).clamp(18.0, 30.0)
+}
+
+/// Hauteur réservée sous la cover pour une ligne de titre : l'écart plus la
+/// ligne rendue (interligne iced par défaut de 1,3), arrondie vers le haut
+/// pour que le texte ne déborde jamais sur la rangée suivante.
+fn card_caption(cell: f32) -> f32 {
+    TITLE_GAP + (card_title_size(cell) * 1.3).ceil()
+}
 
 /// Hauteur, sous le bas de la cover, du **milieu** de la ligne de titre : c'est
 /// le point fixe de la respiration (le texte ne bouge pas d'un pixel, la
 /// vignette grossit autour de lui).
-fn caption_middle() -> f32 {
-    TITLE_GAP + (CARD_CAPTION - TITLE_GAP) * 0.5
+fn caption_middle(cell: f32) -> f32 {
+    TITLE_GAP + (card_caption(cell) - TITLE_GAP) * 0.5
 }
 
 /// En mosaïque, les vignettes sont plus petites que `cell_size` (densité façon
@@ -3012,9 +3037,12 @@ impl App {
     /// défilement) que laisser figé un titre qui déborde en pixels.
     fn title_budget(&self) -> usize {
         let (cell, _, _) = self.metrics();
-        let size = if cell >= 220.0 { 17.0 } else { 15.5 };
+        let size = card_title_size(cell);
         let available = (cell - 2.0 * self.cell_inset() - 2.0 * PADDING).max(40.0);
-        (available / (size * 0.62)) as usize
+        // 0,64 em par caractère : un peu plus large que l'ancien 0,62 parce
+        // que le titre est désormais en gras (une coupure trop généreuse vaut
+        // mieux qu'un débordement sur la vignette voisine)
+        (available / (size * 0.64)) as usize
     }
 
     /// Le jeu de la page ouverte, s'il y en a une.
@@ -6799,7 +6827,9 @@ impl App {
         let row = (index / columns) as f32;
         let mosaic = matches!(self.config.view, ViewMode::Mosaic);
         let pad = if mosaic { 0.0 } else { PADDING };
-        let height = layout.art * ART_RATIO + 2.0 * pad + if mosaic { 0.0 } else { CARD_CAPTION };
+        let height = layout.art * ART_RATIO
+            + 2.0 * pad
+            + if mosaic { 0.0 } else { card_caption(layout.cell) };
         let card = Rectangle::new(
             Point::new(
                 PAGE_PADDING_X + column * (layout.cell + layout.gap) + layout.inset,
@@ -6875,7 +6905,8 @@ impl App {
         let Some((_, art)) = self.slot_rect(self.selected) else {
             return 1.0;
         };
-        let pivot_y = art.y + art.height + caption_middle();
+        let (cell, _, _) = self.metrics();
+        let pivot_y = art.y + art.height + caption_middle(cell);
         breath_borne(
             base,
             art,
@@ -6890,9 +6921,9 @@ impl App {
     /// reste immobile (aucune re-rasterisation, aucun saut d'un pixel), la
     /// vignette monte au-dessus de son nom.
     fn caption_pivot(&self) -> f32 {
-        let (_, art_width, _) = self.metrics();
+        let (cell, art_width, _) = self.metrics();
         let art_height = art_width * ART_RATIO;
-        PADDING + art_height + caption_middle() - self.row_height() * 0.5
+        PADDING + art_height + caption_middle(cell) - self.row_height() * 0.5
     }
 
     /// La vignette sélectionnée respire-t-elle ? Sert au facteur d'échelle
@@ -14393,10 +14424,10 @@ impl App {
 
     /// Hauteur d'une vignette de grille (image portrait + titre + marges).
     fn row_height(&self) -> f32 {
-        let (_, art_width, _) = self.metrics();
+        let (cell, art_width, _) = self.metrics();
         match self.config.view {
             ViewMode::Mosaic => art_width * ART_RATIO,
-            _ => art_width * ART_RATIO + 2.0 * PADDING + CARD_CAPTION,
+            _ => art_width * ART_RATIO + 2.0 * PADDING + card_caption(cell),
         }
     }
 
@@ -14471,13 +14502,16 @@ impl App {
 
         // Titre : la sélection fait défiler son nom s'il ne tient pas (lecture
         // complète, sans élargir la vignette ni animer toute la grille) ; les
-        // autres restent tronqués avec une ellipse.
-        let title_size = if cell >= 220.0 { 17.0 } else { 15.5 };
+        // autres restent tronqués avec une ellipse. Taille, graisse et couleur
+        // sont communes aux deux états, la sélection se distingue par son
+        // blanc plus pur (et son cadre) sans jamais être moins lisible.
+        let title_size = card_title_size(cell);
         let title: Element<'_, Message> = if selected {
             marquee::Marquee::new(
                 text(game.name.as_str())
                     .size(title_size)
-                    .color(TEXT)
+                    .font(TITLE_FONT)
+                    .color(TITLE_SELECTED)
                     .wrapping(Wrapping::None)
                     .width(Length::Shrink),
             )
@@ -14486,7 +14520,9 @@ impl App {
         } else {
             text(short(&game.name, self.title_budget()))
                 .size(title_size)
-                .color(MUTED)
+                .font(TITLE_FONT)
+                .color(TITLE_IDLE)
+                .wrapping(Wrapping::None)
                 .into()
         };
         // Respiration : la vignette grossit, le TITRE NON. iced re-rasterise un
@@ -14501,7 +14537,7 @@ impl App {
         let breath = if selected { self.breath_factor() } else { 1.0 };
         let largeur = cell - 2.0 * self.cell_inset();
         let hauteur = self.row_height();
-        let pivot = Vector::new(largeur * 0.5, PADDING + art_height + caption_middle());
+        let pivot = Vector::new(largeur * 0.5, PADDING + art_height + caption_middle(cell));
         let (zoom_scale, zoom_offset) = self
             .zoom_pose(index, pivot)
             .unwrap_or((1.0, Vector::ZERO));
@@ -14513,7 +14549,7 @@ impl App {
         let canvas_frame = self.canvas_frame() && selected && !self.returning;
         let visuel = Pose::new(art)
             // même point de l'écran que le fond, exprimé dans SES coordonnées
-            .pivot(Point::new(art_width * 0.5, art_height + caption_middle()))
+            .pivot(Point::new(art_width * 0.5, art_height + caption_middle(cell)))
             .scale(scale)
             .offset(zoom_offset);
         let contenu = container(
@@ -14640,7 +14676,7 @@ impl App {
 
         for (index, game) in self.games.iter().enumerate() {
             let selected = index == self.selected;
-            let titre = if selected { TEXT } else { Color::from_rgb(0.80, 0.83, 0.89) };
+            let titre = if selected { TITLE_SELECTED } else { TITLE_IDLE };
 
             // art : la pochette d'abord (c'est elle qui identifie un jeu),
             // l'icône du paquet ensuite, une vignette générée en dernier
@@ -14671,6 +14707,7 @@ impl App {
             };
             let titre_texte = text(short(&game.name, 72))
                 .size(taille_titre)
+                .font(TITLE_FONT)
                 .color(titre)
                 .width(Length::Fill);
             let meta_texte: Element<'_, Message> = if meta.is_empty() {
@@ -16294,7 +16331,7 @@ mod tests {
         // grande couver de 3 colonnes en 1080p : sans borne, 5 % de 852 px
         // font 42 px pour une marge de 21 px au-dessus de l'image
         let art = Rectangle::new(Point::new(26.0, 39.0), Size::new(562.0, 843.0));
-        let pivot = art.y + art.height + caption_middle();
+        let pivot = art.y + art.height + caption_middle(562.0);
         let top = PAGE_PADDING_Y;
         let bottom = 1080.0 - FOOTER_BAND;
         let f = breath_borne(1.05, art, pivot, top, bottom);
@@ -16303,14 +16340,14 @@ mod tests {
         assert!(haut >= top - 0.001, "bord haut : {haut} < {top}");
         // rangée du milieu : aucune borne ne mord
         let art_milieu = Rectangle::new(Point::new(26.0, 400.0), Size::new(562.0, 843.0));
-        let pivot_milieu = art_milieu.y + art_milieu.height + caption_middle();
+        let pivot_milieu = art_milieu.y + art_milieu.height + caption_middle(562.0);
         assert_eq!(
             breath_borne(1.05, art_milieu, pivot_milieu, 0.0, 2000.0),
             1.05
         );
         // dernière rangée près du pied : le bord bas est borné aussi
         let art_bas = Rectangle::new(Point::new(26.0, 100.0), Size::new(562.0, 843.0));
-        let pivot_bas = art_bas.y + art_bas.height + caption_middle();
+        let pivot_bas = art_bas.y + art_bas.height + caption_middle(562.0);
         let f = breath_borne(1.05, art_bas, pivot_bas, 0.0, 950.0);
         let bas = pivot_bas + (art_bas.y + art_bas.height - pivot_bas) * f;
         assert!(bas <= 950.0 + 0.001, "bord bas : {bas} > 950");
@@ -16856,6 +16893,30 @@ mod tests {
         let (cell, _, columns) = grid_metrics(1280.0, 220.0, 8, 0.0);
         assert_eq!(columns, 5);
         assert!((cell * columns as f32 - usable_width(1280.0)).abs() <= 5.0);
+    }
+
+    #[test]
+    fn titres_grille_proportionnels_et_hauteur_reservee() {
+        // 720p (case ~226 px) et 1080p (case ~292 px) : titres nettement plus
+        // grands que l'ancien 17 px fixe, et proportionnels au zoom
+        let t720 = card_title_size(226.0);
+        let t1080 = card_title_size(292.0);
+        assert!(t720 > 20.0, "720p : {t720}");
+        assert!(t1080 > t720, "1080p {t1080} > 720p {t720}");
+        assert!(card_title_size(80.0) >= 18.0, "borne basse");
+        assert!(card_title_size(1000.0) <= 30.0, "borne haute");
+        // la ligne de titre (interligne iced 1,3) tient toujours dans la
+        // hauteur réservée : aucun chevauchement avec la rangée suivante
+        for cell in [120.0, 226.0, 292.0, 520.0] {
+            let size = card_title_size(cell);
+            let caption = card_caption(cell);
+            assert!(TITLE_GAP + size * 1.3 <= caption + 0.01, "{cell} : {caption}");
+            let middle = caption_middle(cell);
+            assert!(middle > TITLE_GAP && middle < caption, "{cell} : {middle}");
+        }
+        // les deux états restent distincts mais clairs (titre non sélectionné
+        // bien au-dessus de l'ancien MUTED)
+        assert!(f32::from(TITLE_IDLE.r) > 0.75 && f32::from(TITLE_IDLE.r) < f32::from(TITLE_SELECTED.r));
     }
 
     #[test]

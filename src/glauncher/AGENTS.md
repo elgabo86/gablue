@@ -1853,6 +1853,28 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   quand l'écran est noir), retour en fondu à la fin du jeu ; défilement animé
   vers la sélection. Tout est piloté au temps (dt), pas par image, et
   l'abonnement `window::frames()` n'existe que pendant une animation.
+- **Typographie des titres de grille (29/12/2026)** : lisibilité demandée —
+  les titres sous les vignettes étaient à 17/15,5 px en `MUTED` (0,48) et se
+  lisaient mal sur `BG`. Taille désormais **proportionnelle à la case**
+  (`card_title_size(cell)` = `cell × 0,095`, bornée 18 à 30 px : ~21,5 px en
+  720p avec 5-6 colonnes, ~27,7 px en 1080p), donc elle suit le zoom et les
+  trois crans de la vue liste restent intacts (15/18/21 px). Graisse **Bold**
+  (`TITLE_FONT`, `font::Weight::Bold`) partagée grille/liste ; couleurs
+  `TITLE_IDLE` (0,80, 0,84, 0,93 — bien plus clair que `MUTED`) et
+  `TITLE_SELECTED` (0,98, 0,99, 1,0) : la sélection reste distincte (blanc plus
+  pur + cadre + fond teinté) sans jamais devenir moins lisible. La hauteur
+  réservée sous la cover suit la police (`card_caption(cell)` = `TITLE_GAP`
+  6 px + `ceil(taille × 1,3)`), utilisée par `row_height`, `rects_in`,
+  `caption_middle` (respiration/zoom/cadre canvas) et les `Pose` de la carte :
+  aucun débordement sur la rangée suivante, aucun saut au zoom/survol. Les
+  noms longs restent sur une ligne : le jeu sélectionné défile (`Marquee`,
+  `Wrapping::None`), les autres sont tronqués avec ellipse par `short` sur un
+  budget `title_budget` à 0,64 em par caractère (gras) ; le sous-titre du
+  sample sans cover garde son nom au-dessus de la vignette. La vue liste
+  applique les mêmes couleurs et la même graisse (sans refonte), la mosaïque
+  n'a toujours pas de titre. Vérifié sur captures réelles headless (gamescope
+  + `test-reel.py`, 1280×720 et 1920×1080, avec cover, icône et placeholder,
+  avant/après) ; test pur `titres_grille_proportionnels_et_hauteur_reservee`.
 - **Titre trop long = défilement continu** : la vignette sélectionnée affiche
   le nom **entier** et le fait défiler quand il ne tient pas. Une pause de
   1,2 s (on lit le début), puis défilement **sans fin** vers la gauche à
