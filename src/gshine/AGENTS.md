@@ -2789,8 +2789,10 @@ l'image :
 - **Build jetable** : étape `gshine-build` du `Containerfile-gablue` +
   `files/scripts/build-gshine` (installe `cargo rust gcc cmake perl` dans
   l'étape, `cargo build --release --locked --workspace`, copie `Cargo.toml`,
-  `Cargo.lock`, `src/`, `core/`, `remote/` et `assets/` — l'icône du tray est
-  embarquée par `include_bytes!`). Trois binaires partent en `/out/` :
+  `Cargo.lock`, `src/`, `core/`, `remote/`, `assets/` et `web/` — l'icône du
+  tray est embarquée par `include_bytes!` et `web/assistance.html` par
+  `include_str!("../../../web/assistance.html")` de `gremote-streamd`, donc un
+  `web/` absent de `/build` casse le build). Trois binaires partent en `/out/` :
   `/out/gshine`, `/out/gremote-streamd`, `/out/gremote-client` puis
   `COPY --from=gshine-build /out/<binaire> /usr/bin/<binaire>`.
 - **Assets installés** : `web/` → `/usr/share/gshine/web`, `tunnel.sh` →

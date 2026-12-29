@@ -137,10 +137,12 @@ RUN --mount=type=cache,dst=/var/cache \
 # streaming de jeux + bureau distant : gremote-streamd et gremote-client).
 # Même raison d'être que les précédentes : la toolchain reste ici, l'étape
 # finale ne reçoit que les binaires. `assets/` est copié avec les sources
-# (icône du tray embarquée par `include_bytes!`) ; `web/` et `tunnel.sh` sont
-# installés dans `/usr/share/gshine/` par le Containerfile. `core/` porte le
-# cœur de streaming commun (capture/encodage/qualité/transport) et `remote/`
-# les binaires gremote (serveur KWin + client natif).
+# (icône du tray embarquée par `include_bytes!`) et `web/` l'est aussi pour
+# `include_str!("../../../web/assistance.html")` de gremote-streamd ; `web/` et
+# `tunnel.sh` restent en plus installés dans `/usr/share/gshine/` par le
+# Containerfile. `core/` porte le cœur de streaming commun
+# (capture/encodage/qualité/transport) et `remote/` les binaires gremote
+# (serveur KWin + client natif).
 FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS gshine-build
 ENV CARGO_HOME=/cargo
 COPY src/gshine/Cargo.toml /build/Cargo.toml
@@ -149,6 +151,7 @@ COPY src/gshine/src /build/src
 COPY src/gshine/core /build/core
 COPY src/gshine/remote /build/remote
 COPY src/gshine/assets /build/assets
+COPY src/gshine/web /build/web
 RUN --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/var/log \
     --mount=type=cache,dst=/cargo \

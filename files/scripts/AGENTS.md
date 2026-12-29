@@ -149,7 +149,7 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 **build-gshine** (étape `gshine-build`, avant l'image finale) :
 - Workspace Cargo (`Cargo.toml`, `core/` = `gshine-core`, `remote/` = `gremote-stream`) : même schéma que `build-retroplayer` (étape jetée, `CARGO_HOME=/cargo`, caches `/cargo` + `/build/target`, `cargo build --release --locked --workspace`) → trois binaires dans `/out/` copiés par `COPY --from=gshine-build` : `/out/gshine`, `/out/gremote-streamd` et `/out/gremote-client` vers `/usr/bin/`
 - `dnf5 install cargo rust gcc cmake perl` : `cmake`/`perl` servent à `aws-lc-sys` (cryptographie de `rustls`, tiré par `axum-server`)
-- `assets/`, `core/` et `remote/` sont copiés avec les sources : l'icône du tray `gshine-ruby-64.rgba` est embarquée par `include_bytes!`, le helper `core/src/gst_helper.py` aussi
+- `assets/`, `web/`, `core/` et `remote/` sont copiés avec les sources : l'icône du tray `gshine-ruby-64.rgba` est embarquée par `include_bytes!`, le helper `core/src/gst_helper.py` aussi, et `web/assistance.html` par `include_str!("../../../web/assistance.html")` de `gremote-streamd` (sans `COPY src/gshine/web /build/web`, build rouge — vécu 29/12/2026)
 - Le Containerfile copie aussi `src/gshine/web` vers `/usr/share/gshine/web` et `src/gshine/tunnel.sh` (755) vers `/usr/share/gshine/tunnel.sh` : le binaire installé les retrouve par ces chemins (`find_web_dir`, `tunnel_script`)
 - `.desktop`, icônes hicolor et dépendances runtime GStreamer/Python/Opus (`files/scripts/rpm`) → voir § rpm et `files/system/AGENTS.md` ; contrat → `src/gshine/AGENTS.md`
 
