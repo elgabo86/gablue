@@ -22,7 +22,7 @@ d'animation KWin à attendre. Mesuré : premier tampon 6 ms, panneau en place
 |---|---|---|
 | `gpad/` | overlay (Rust, wayland-client brut + layer-shell + shm) : panneau latéral droit, menu système, réglages intégrés, **clavier virtuel** (Home+carré), deux habillages RETRO / MODERNE | `/usr/bin/gpad` |
 | `gpad/assets/` | embarqués dans le binaire : `NotoSans-Regular.ttf`, `glyphes/{ps,xbox}/` | — (dans le binaire) |
-| `trigger/` | déclencheur : Home → overlay, combos, menu système, rescan des manettes, inhibition d'écran | `/usr/bin/gpad-trigger` |
+| `trigger/` | déclencheur : Home → overlay, combos, menu système, rescan des manettes, scan Bluetooth auto du mode jeu, inhibition d'écran | `/usr/bin/gpad-trigger` |
 | `gate/` | démon root + programme BPF LSM qui coupe les lectures `hidraw`/`js` pendant le menu, et `padnodes.sh` (inventaire js/hidraw par périphérique physique) | `/usr/libexec/gablue-pad/gpad-gate` (+ `.bpf.o`, `gate/padnodes.sh`) |
 | `mouse/` | mode souris/clavier (Home+R3) : **grabbe** le node evdev de la manette et **coupe** ses nodes js/hidraw par le gate, pour que le jeu ne la reçoive plus pendant qu'on pointe | `/usr/bin/gpad-mouse` |
 | `login/` | écran de connexion : pointeur manette (`gpad-login`) et pont du greeter (`login-bridge.sh` : thème sombre, clavier visuel ouvert **au premier mouvement** d'une manette, jamais à son simple branchement) | `/usr/bin/gpad-login`, `/usr/libexec/gablue-pad/login-bridge.sh` |
@@ -618,3 +618,41 @@ avec un vrai jeu.
 | Gate BPF : hook LSM, protocole du démon, cibles, pistes écartées | `gate/AGENTS.md` |
 | Retour haptique | `rumble/AGENTS.md` |
 | Bancs et invariants de test | `evgrab/AGENTS.md` |
+
+
+## Scan Bluetooth et appairage automatique des manettes
+
+- **Mode jeu seulement** : en session console (`gablue-gaming`, drapeau
+  `$XDG_RUNTIME_DIR/gablue/session-console` ; `GPAD_MODE=console|desktop` au
+  banc), quand **aucune manette evdev** n'est présente, `gpad-trigger` lance
+  automatiquement le helper `gpad --bt-scan --auto` et l'overlay
+  `gpad --attente` (état clair à l'écran : « Recherche de manette… », nom
+  trouvé, appairage, connexion, succès). Dès qu'une manette est présente, le
+  scan radio et l'overlay sont coupés ; le helper laisse 5 s à une manette
+  evdev pour apparaître avant de retenter. En session bureau Plasma : **aucun
+  scan automatique** (seul le menu système ou l'écran Manettes de glauncher
+  le déclenchent à la demande).
+- **Délais et arrêt** : auto = scans bornés de **20 s** + pause **5 s**
+  (`GPAD_BT_SCAN_SECS`/`GPAD_BT_PAUSE_SECS` au banc), relance après 5 s si le
+  helper meurt ; manuel (menu système `RECHERCHER UNE MANETTE`) = scan continu
+  **sans timeout ni backoff**, menu bloqué ouvert (B/Échap, page, inactivité,
+  Home court refusés) jusqu'à `ARRETER LE SCAN` ou la connexion d'une manette
+  (succès affiché ~1,2 s puis fermeture). Sortie de session/service : les
+  helpers et `bluetoothctl` portent `PR_SET_PDEATHSIG`, aucun processus ne
+  reste.
+- **Filtrage strict** : jamais de téléphone, casque, souris ou clavier —
+  seules les manettes passent (icône BlueZ `input-gaming`, classe/apparence
+  joystick/gamepad, vendor de manette + HID, ou famille connue
+  DualSense/DualShock/Xbox/Switch/8BitDo…). Chaque appareil refusé est
+  journalisé **une fois** (`IGNORE mac (nom) : raison`). Une manette déjà
+  appairée est reconnectée sans re-pairing et passe avant les inconnues
+  (grâce 1 s). BlueZ/`bluetoothctl` seulement, pas de démon supplémentaire :
+  le helper est le binaire `gpad` lui-même (`--bt-scan`), état dans
+  `$XDG_RUNTIME_DIR/gablue/gpad-btscan.state` (verrou `flock` associé),
+  surcharges de banc `BLUETOOTHCTL`, `GPAD_BT_STATE`, `GPAD_BT_SCAN`,
+  `GPAD_ATTENTE`, `GPAD_BT_GRACE_MS`.
+- Détail du déclencheur, du menu bloquant et du banc → `trigger/AGENTS.md`
+  (« Scan Bluetooth et appairage automatique ») et `gpad/AGENTS.md`
+  (« Scan Bluetooth : menu système et overlay d'attente »). Vérifié au banc
+  stub `bluetoothctl` + `vpad` + gamescope headless ; à confirmer sur manette
+  réelle.

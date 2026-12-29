@@ -105,6 +105,13 @@
   l'écriture de la clé du curseur et le chargement de l'effet (pièges
   HUP/INT/TERM compris, `restaurer_curseur` idempotent) puis relaie son code
   de sortie.
+  Le drapeau `$XDG_RUNTIME_DIR/gablue/session-console` posé ici sert aussi à
+  `gpad-trigger` pour reconnaître le **mode jeu** : sans manette evdev, il
+  lance le scan/appairage Bluetooth automatique (20 s de scan + 5 s de pause,
+  overlay `gpad --attente` affichant « Recherche de manette… » → succès) et
+  coupe tout dès qu'une manette est connectée ; hors session console (bureau
+  Plasma, drapeau absent) aucun scan automatique. Détail et arrêt →
+  `src/gablue-pad/AGENTS.md`.
   Jamais `set -e` : un service absent n'est pas une panne de session.
 - ~~**gablue-gaming-removable**~~ : **retiré le 24/11/2026**. Ce helper lancé
   par `gablue-gaming-launcher` montait les disques en écriture (contre la
@@ -244,7 +251,8 @@ Drop-ins dans `*.service.d/`, appliqués à l'échelle du système (priorité pl
 - **gablue-share.service** : démon de partage en **mode permanent** (opt-in, livré désactivé ; réglé depuis Gablue Share ou gablue-manager). Démarre avec la session : pour un poste sans session graphique, `loginctl enable-linger` serait nécessaire — hors périmètre. Contrat → `src/gablue-share/AGENTS.md`
 - **gablue-pad-gate.service** (système) : démon du **gate BPF** de l'overlay manette, lancé en root au boot (`/usr/libexec/gablue-pad/gpad-gate --socket /run/gablue-pad/gate.sock --timeout 0`, `RuntimeDirectory=gablue-pad`). Le programme BPF est chargé une fois et **attaché seulement entre `open` et `close`** : hors menu, aucun hook dans le noyau. Les cibles (`target`/`clear`) sont posées par l'utilisateur à chaque ouverture, donc un démon qui vit depuis le boot ne garde aucun `dev_t` périmé après une reconnexion. Contrat → `src/gablue-pad/gate/AGENTS.md`
 - **gablue-pad-usb.service** (système, oneshot) + **gablue-pad-usb.timer** (30 s) + règle `99-gablue-pad-usb.rules` : re-probe le HID USB d'une manette Sony resté **sans driver** après un refus « Duplicate device » (même MAC déjà en Bluetooth), qui sinon ne revient jamais — même câble rebranché — sans redémarrage. Ne touche jamais à une manette Bluetooth (le câble ne fait que charger dans ce cas). Aucun démon. Contrat et vécu → `src/gablue-pad/AGENTS.md`
-- **gablue-pad.service** : overlay manette de la session (`ExecStart=/usr/bin/gpad-trigger /usr/bin/gpad`, `Restart=always`/`RestartSec=1`, `After=` + `PartOf=graphical-session.target`, `StartLimitIntervalSec=0`) ; l'unité exporte tous les chemins (`RECORDER`, `SCRIPTS`, `KWIN_SCRIPTS`, `GPAD_GATE`…), le banc les déduit du binaire. **Activée pour tous les comptes** (`systemctl --global enable` dans `files/scripts/systemd`) ; `gablue-pad off` la neutralise par **masque utilisateur** et les trois options (`menu`, `shortcuts`, `inhibit`) se coupent séparément, à chaud (SIGHUP). **Au login Plasma**, `etc/xdg/autostart/gablue-pad.desktop` →
+- **gablue-pad.service** : overlay manette de la session (`ExecStart=/usr/bin/gpad-trigger /usr/bin/gpad`, `Restart=always`/`RestartSec=1`, `After=` + `PartOf=graphical-session.target`, `StartLimitIntervalSec=0`) ; l'unité exporte tous les chemins (`RECORDER`, `SCRIPTS`, `KWIN_SCRIPTS`, `GPAD_GATE`…), le banc les déduit du binaire. **Activée pour tous les comptes** (`systemctl --global enable` dans `files/scripts/systemd`) ; `gablue-pad off` la neutralise par **masque utilisateur** et les trois options (`menu`, `shortcuts`, `inhibit`) se coupent séparément, à chaud (SIGHUP). **Mode jeu** : sans manette, `gpad-trigger` lance le scan Bluetooth automatique (`gpad --bt-scan --auto` + `gpad --attente`, scans de 20 s / pause 5 s, arrêt dès qu'une manette revient) ; en bureau aucun scan auto (seul le menu système `RECHERCHER UNE MANETTE` ou l'écran Manettes de glauncher le déclenche). Contrat → `src/gablue-pad/AGENTS.md`.
+  **Au login Plasma**, `etc/xdg/autostart/gablue-pad.desktop` →
   `/usr/libexec/gablue-pad/session-start.sh` la **redémarre** (attente du socket Wayland importé dans le gestionnaire, puis `restart` — jamais `start` : revenue de la session console, elle est déjà active avec l'ancien `WAYLAND_DISPLAY`). Contrat → `src/gablue-pad/AGENTS.md`
 - **gablue-login-guard.service** (système, oneshot, `After=plasmalogin.service`,
   `WantedBy=graphical.target`, `TimeoutStartSec=240`) : `/usr/libexec/gablue-login-guard`

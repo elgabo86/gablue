@@ -52,6 +52,19 @@ static volatile sig_atomic_t ask_console;
 /* pid de CE gpad-trigger, passé en GPAD_TRIGGER_PID aux overlays : c'est lui qu'ils
  * préviennent quand Home est maintenu pendant qu'ils ont le grab. */
 static char own_pid[16];
+/* Scan Bluetooth automatique du mode jeu (quand aucune manette n'est vue) et
+ * overlay d'attente. Deux enfants séparés du `child`/`resident` des overlays :
+ * le helper `gpad --bt-scan --auto` tourne tant que nf == 0, l'overlay
+ * `gpad --attente` affiche son état. Arrêtés dès qu'une manette revient. */
+static pid_t bt_child = -1;
+static pid_t attente_child = -1;
+static long long bt_relance_at;
+static long long attente_relance_at;
+static long long attente_fin_at;
+static char bt_state_path[512];
+static char g_overlay[512];
+static char g_bt_scan[512];
+static char g_attente_cmd[512];
 /* Home appuyé et pas encore relâché (« appui vu »). Déclaré ici parce que
  * `on_chld` doit l'oublier quand un overlay jetable qui tenait le grab sort :
  * son relâchement ne nous parviendra jamais. */
@@ -88,6 +101,8 @@ static void on_sigusr1(int s)
     ask_console = 1;
 }
 
+static long long maintenant_ms(void);
+
 static void on_chld(int s)
 {
     (void)s;
@@ -110,6 +125,233 @@ static void on_chld(int s)
         inhibitor = -1;
         inhibiting = 0;
     }
+    if (bt_child > 0 && waitpid(bt_child, &st, WNOHANG) == bt_child) {
+        fprintf(stderr, "[gpad-trigger] scan Bluetooth auto termine (status %d)\n", st);
+        fflush(stderr);
+        bt_child = -1;
+        /* un helper mort (verrou tenu, bluetoothctl absent) n'est relancé
+         * qu'après une pause : pas de boucle qui martèle le disque/BlueZ */
+        bt_relance_at = maintenant_ms() + 5000;
+    }
+    if (attente_child > 0 && waitpid(attente_child, &st, WNOHANG) == attente_child) {
+        fprintf(stderr, "[gpad-trigger] overlay attente termine (status %d)\n", st);
+        fflush(stderr);
+        attente_child = -1;
+        attente_relance_at = maintenant_ms() + 5000;
+    }
+}
+
+/* --- scan Bluetooth automatique du mode jeu ------------------------------ */
+
+static int mode_jeu(void)
+{
+    const char *m = getenv("GPAD_MODE");
+    if (m && *m) {
+        if (strcmp(m, "console") == 0)
+            return 1;
+        if (strcmp(m, "desktop") == 0)
+            return 0;
+    }
+    /* Le drapeau de session console est posé par gablue-gaming-session et
+     * consommé par session-start.sh au retour Plasma : il ne reste jamais
+     * périmé après un retour au bureau (contrairement à l'environnement du
+     * gestionnaire utilisateur partagé). */
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && *rt) {
+        char p[512];
+        snprintf(p, sizeof p, "%s/gablue/session-console", rt);
+        if (access(p, F_OK) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void init_bt_chemins(void)
+{
+    const char *v = getenv("GPAD_BT_STATE");
+    if (v && *v) {
+        snprintf(bt_state_path, sizeof bt_state_path, "%s", v);
+    } else {
+        const char *rt = getenv("XDG_RUNTIME_DIR");
+        char base[400];
+        if (rt && *rt)
+            snprintf(base, sizeof base, "%s/gablue", rt);
+        else
+            snprintf(base, sizeof base, "/tmp/gablue-%d", (int)getuid());
+        mkdir(base, 0700);
+        snprintf(bt_state_path, sizeof bt_state_path, "%s/gpad-btscan.state", base);
+    }
+    if ((v = getenv("GPAD_BT_SCAN")) && *v)
+        snprintf(g_bt_scan, sizeof g_bt_scan, "%s", v);
+    else
+        snprintf(g_bt_scan, sizeof g_bt_scan, "%s", g_overlay);
+    if ((v = getenv("GPAD_ATTENTE")) && *v)
+        snprintf(g_attente_cmd, sizeof g_attente_cmd, "%s", v);
+    else
+        snprintf(g_attente_cmd, sizeof g_attente_cmd, "%s", g_overlay);
+}
+
+static int pid_vivant(pid_t p)
+{
+    if (p <= 1)
+        return 0;
+    if (kill(p, 0) == 0)
+        return 1;
+    return errno == EPERM;
+}
+
+/* Lit pid/mode/phase du fichier d'état partagé (absent = défauts). */
+static void bt_lire_etat(pid_t *pid, char *mode, size_t msz, char *phase, size_t psz)
+{
+    if (pid)
+        *pid = 0;
+    if (mode && msz)
+        mode[0] = 0;
+    if (phase && psz)
+        phase[0] = 0;
+    FILE *f = fopen(bt_state_path, "r");
+    if (!f)
+        return;
+    char ligne[256];
+    while (fgets(ligne, sizeof ligne, f)) {
+        char *nl = strpbrk(ligne, "\r\n");
+        if (nl)
+            *nl = 0;
+        if (strncmp(ligne, "pid=", 4) == 0) {
+            if (pid)
+                *pid = (pid_t)atoi(ligne + 4);
+        } else if (strncmp(ligne, "mode=", 5) == 0) {
+            if (mode && msz)
+                snprintf(mode, msz, "%s", ligne + 5);
+        } else if (strncmp(ligne, "phase=", 6) == 0) {
+            if (phase && psz)
+                snprintf(phase, psz, "%s", ligne + 6);
+        }
+    }
+    fclose(f);
+}
+
+static int bt_etat_manuel_actif(void)
+{
+    pid_t pid;
+    char mode[32], phase[32];
+    bt_lire_etat(&pid, mode, sizeof mode, phase, sizeof phase);
+    return strcmp(mode, "manual") == 0 && pid_vivant(pid);
+}
+
+static int bt_etat_phase_connecte(void)
+{
+    char phase[32];
+    bt_lire_etat(NULL, NULL, 0, phase, sizeof phase);
+    return strcmp(phase, "connected") == 0;
+}
+
+static void tuer_enfant(pid_t *p)
+{
+    if (!p || *p <= 0)
+        return;
+    pid_t pid = *p;
+    *p = -1;
+    kill(pid, SIGTERM);
+    int st;
+    for (int i = 0; i < 40; i++) {
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD))
+            return;
+        struct timespec ts = {0, 10 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+}
+
+static void bt_lancer_auto(void)
+{
+    pid_t p = fork();
+    if (p < 0) {
+        perror("fork scan bluetooth");
+        return;
+    }
+    if (p == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        char *args[] = {(char *)g_bt_scan, "--bt-scan", "--auto",
+                        "--state", bt_state_path, NULL};
+        execv(args[0], args);
+        perror("execv gpad --bt-scan");
+        _exit(127);
+    }
+    bt_child = p;
+    fprintf(stderr, "[gpad-trigger] scan Bluetooth auto lance (pid %d, mode jeu)\n", p);
+    fflush(stderr);
+}
+
+static void attente_lancer(void)
+{
+    pid_t p = fork();
+    if (p < 0) {
+        perror("fork overlay attente");
+        return;
+    }
+    if (p == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        char *args[] = {(char *)g_attente_cmd, "--attente", bt_state_path, NULL};
+        execv(args[0], args);
+        perror("execv gpad --attente");
+        _exit(127);
+    }
+    attente_child = p;
+    fprintf(stderr, "[gpad-trigger] overlay attente lance (pid %d)\n", p);
+    fflush(stderr);
+}
+
+/* Pilote scan auto + overlay d'attente selon le mode et la présence d'une
+ * manette. Hors session jeu : aucun scan automatique (le scan manuel du menu
+ * système reste le seul déclencheur). */
+static void maj_bt_auto(int nf)
+{
+    long long now = maintenant_ms();
+    if (attente_fin_at && now >= attente_fin_at) {
+        if (attente_child > 0)
+            tuer_enfant(&attente_child);
+        attente_fin_at = 0;
+        if (!bt_etat_manuel_actif())
+            unlink(bt_state_path);
+    }
+    int jeu = mode_jeu();
+    int manuel = bt_etat_manuel_actif();
+    if (!jeu || manuel) {
+        if (bt_child > 0)
+            tuer_enfant(&bt_child);
+        if (attente_child > 0)
+            tuer_enfant(&attente_child);
+        attente_fin_at = 0;
+        if (!jeu && !manuel)
+            unlink(bt_state_path);
+        return;
+    }
+    if (nf > 0) {
+        int connecte = bt_etat_phase_connecte();
+        if (bt_child > 0)
+            tuer_enfant(&bt_child);
+        if (connecte && attente_child > 0) {
+            // Laisse l'overlay afficher « MANETTE CONNECTEE » ~1,5 s avant de
+            // retirer l'état et l'overlay (le scan radio est déjà coupé).
+            if (attente_fin_at == 0)
+                attente_fin_at = now + 1500;
+        } else {
+            if (attente_child > 0)
+                tuer_enfant(&attente_child);
+            attente_fin_at = 0;
+            unlink(bt_state_path);
+        }
+        return;
+    }
+    attente_fin_at = 0;
+    if (bt_child <= 0 && now >= bt_relance_at)
+        bt_lancer_auto();
+    if (attente_child <= 0 && now >= attente_relance_at)
+        attente_lancer();
 }
 
 /* Ouvre l'inhibition (manette connectée). */
@@ -217,7 +459,9 @@ static int is_pad_name(const char *n)
         return 0;
     return strstr(n, "wireless controller") || strstr(n, "dualsense") ||
            strstr(n, "dualshock") || strstr(n, "gamepad") || strstr(n, "xbox") ||
-           strstr(n, "controller");
+           strstr(n, "controller") || strstr(n, "8bitdo") ||
+           strstr(n, "pro controller") || strstr(n, "joy-con") ||
+           strstr(n, "joycon") || strstr(n, "stadia");
 }
 
 /* Liste des nodes evdev des manettes présentes (aucune dépendance à udev). */
@@ -1080,9 +1324,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s [node] <binaire-overlay> [args...]\n", argv[0]);
         return 2;
     }
+    snprintf(g_overlay, sizeof g_overlay, "%s", argv[first_free]);
     init_recorder_path();
     chemins_env();
     lire_options();
+    init_bt_chemins();
+    if (!bt_etat_manuel_actif())
+        unlink(bt_state_path);
     inventaire_nodes();
     /* Home doit être instantané : le panneau démarre une fois, maintenant. */
     if (opt_menu)
@@ -1175,6 +1423,7 @@ int main(int argc, char **argv)
             }
         }
 
+        maj_bt_auto(nf);
         if (nf == 0) {
             struct timespec ts = {0, 200 * 1000 * 1000};
             nanosleep(&ts, NULL);
@@ -1430,15 +1679,24 @@ int main(int argc, char **argv)
                 for (int i = 0; i < nf; i++) {
                     if (pf[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
                         if (strcmp(paths[i], home_node) == 0) {
-                            /* L'overlay gère SIGTERM en fermeture PROPRE
-                             * (animation + `close` au gate). On l'arrête donc
-                             * tout de suite : un panneau sans manette ne sert
-                             * à rien, et le laisser tourner laisserait les
-                             * manettes coupées. */
-                            fprintf(stderr,
-                                    "[gpad-trigger] manette du panneau partie -> on enleve le panneau\n");
-                            fflush(stderr);
-                            kill(child, SIGTERM);
+                            /* Un scan manuel en cours tient le menu ouvert
+                             * même sans la manette qui l'a ouvert : la
+                             * connexion d'une nouvelle manette le libérera. */
+                            if (bt_etat_manuel_actif()) {
+                                fprintf(stderr,
+                                        "[gpad-trigger] manette du panneau partie pendant scan manuel -> menu conserve\n");
+                                fflush(stderr);
+                            } else {
+                                /* L'overlay gère SIGTERM en fermeture PROPRE
+                                 * (animation + `close` au gate). On l'arrête donc
+                                 * tout de suite : un panneau sans manette ne sert
+                                 * à rien, et le laisser tourner laisserait les
+                                 * manettes coupées. */
+                                fprintf(stderr,
+                                        "[gpad-trigger] manette du panneau partie -> on enleve le panneau\n");
+                                fflush(stderr);
+                                kill(child, SIGTERM);
+                            }
                         }
                     }
                 }

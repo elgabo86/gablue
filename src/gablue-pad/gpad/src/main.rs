@@ -33,6 +33,7 @@ use wayland_client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 mod audio;
+mod btscan;
 mod capture;
 mod clavier;
 
@@ -826,6 +827,10 @@ enum Entree {
     /// séparateur de section, non sélectionnable : la page CAPTURE mélangeait
     /// les réglages vidéo et ceux des captures d'écran (demandé le 25/11/2026)
     Titre(&'static str),
+    /// ligne dynamique du scan Bluetooth manuel (état courant)
+    ScanEtat,
+    /// ligne dynamique du scan Bluetooth manuel (nombre de manettes trouvées)
+    ScanTrouves,
 }
 
 /// Nom de session posé par `wayland-sessions/gablue-gaming.desktop`
@@ -1075,11 +1080,29 @@ fn cible_bascule_sans_jeu(sur_app: bool, launcher: bool) -> bool {
 /// console (`MODE JEU`), depuis la console on revient au bureau. Il était écrit
 /// `MODE BUREAU` en dur, donc le menu annonçait « MODE BUREAU » alors qu'on y
 /// était déjà, et ne proposait jamais la console (constaté le 25/11/2026).
-fn menu_systeme(console: bool, manette_bt: bool) -> Vec<Entree> {
+fn menu_systeme(
+    console: bool,
+    manette_bt: bool,
+    scan_actif: bool,
+    scan_succes: bool,
+) -> Vec<Entree> {
+    // Pendant le scan manuel, le menu reste bloqué sur l'état du scan : seule
+    // l'action « ARRETER LE SCAN » (ou la connexion d'une manette) en sort.
+    if scan_actif {
+        return vec![
+            Entree::ScanEtat,
+            Entree::ScanTrouves,
+            Entree::Action("ARRETER LE SCAN"),
+        ];
+    }
+    if scan_succes {
+        return vec![Entree::ScanEtat, Entree::ScanTrouves];
+    }
     let mut v = vec![
         Entree::Action("MISE EN VEILLE"),
         Entree::Action(if console { "MODE BUREAU" } else { "MODE JEU" }),
         Entree::Action("TOUT FERMER"),
+        Entree::Action("RECHERCHER UNE MANETTE"),
     ];
     if manette_bt {
         v.push(Entree::Action("DECONNECTER LA MANETTE"));
@@ -1090,15 +1113,29 @@ fn menu_systeme(console: bool, manette_bt: bool) -> Vec<Entree> {
     v
 }
 
+/// Sortie du menu autorisée ? Pendant un scan manuel, seule la fin du scan
+/// (ouvert par ARRETER LE SCAN / connexion) ou un signal de session (`quitter`)
+/// permet de fermer le menu.
+fn sortie_menu_autorisee(scan_actif: bool, quitter: bool) -> bool {
+    !scan_actif || quitter
+}
+
 /// Quelle liste reconstruire quand un état change : celle de l'accueil du
 /// panneau, ou celle du **menu système** en `--console`. Un seul point de
 /// décision, testé : `accueil_items` posée en console remplaçait les sorties
 /// par les options du panneau dès que le buffer de replay tournait (vécu le
 /// 26/11/2026 en session jeu — invisible au bureau, où rien n'appelle la
 /// reconstruction dans ce mode).
-fn liste_accueil(console: bool, session_console: bool, manette_bt: bool, dispo: Dispo) -> Vec<Entree> {
+fn liste_accueil(
+    console: bool,
+    session_console: bool,
+    manette_bt: bool,
+    scan_actif: bool,
+    scan_succes: bool,
+    dispo: Dispo,
+) -> Vec<Entree> {
     if console {
-        menu_systeme(session_console, manette_bt)
+        menu_systeme(session_console, manette_bt, scan_actif, scan_succes)
     } else {
         accueil_items(dispo)
     }
@@ -1285,6 +1322,8 @@ impl Entree {
             Entree::Curseur => "CURSEUR",
             Entree::AutoReplay => "REPLAY AUTOMATIQUE",
             Entree::Titre(t) => t,
+            Entree::ScanEtat => "ETAT DU SCAN",
+            Entree::ScanTrouves => "APPAREILS TROUVES",
         }
     }
     /// ligne de réglage (curseur) plutôt qu'une action ponctuelle
@@ -1315,6 +1354,8 @@ impl Entree {
         match self {
             Entree::Fenetre => 0,
             Entree::Titre(_) => 34,
+            Entree::ScanEtat => 46,
+            Entree::ScanTrouves => 40,
             Entree::Volume
             | Entree::VolumeJeu
             | Entree::VolumeApp
@@ -1332,7 +1373,10 @@ impl Entree {
     }
     /// le curseur peut s'y poser : tout sauf un séparateur de section
     fn selectionnable(self) -> bool {
-        !matches!(self, Entree::Titre(_))
+        !matches!(
+            self,
+            Entree::Titre(_) | Entree::ScanEtat | Entree::ScanTrouves
+        )
     }
 }
 
@@ -1650,6 +1694,25 @@ struct App {
     /// session console (`GablueGaming`) : lue une fois depuis
     /// `XDG_SESSION_DESKTOP`/`XDG_CURRENT_DESKTOP`, jamais un réglage
     session_console: bool,
+    /// scan Bluetooth manuel lancé depuis le menu système : tant qu'il tourne,
+    /// le menu ne peut pas être quitté (seules l'arrêt manuel ou la connexion
+    /// d'une manette le libèrent).
+    scan_actif: bool,
+    /// scan manuel terminé par la connexion d'une manette : succès affiché
+    /// brièvement, puis fermeture automatique du menu.
+    scan_succes: Option<Instant>,
+    /// pid du helper `gpad --bt-scan --manual` lancé par ce menu.
+    scan_pid: Option<u32>,
+    /// dernier état lu dans le fichier partagé du scan Bluetooth.
+    scan_etat: Option<btscan::EtatScan>,
+    /// horodatage de la dernière lecture du fichier d'état du scan.
+    scan_vu_at: Instant,
+    /// lancement du helper manuel : délai de grâce avant de le dire mort.
+    scan_demarre: Instant,
+    /// mode `--attente <fichier>` : overlay d'état du scan automatique (mode
+    /// jeu sans manette), sans grab ni navigation.
+    attente: bool,
+    attente_chemin: Option<std::path::PathBuf>,
     /// dernière application lancée : un appui répété pendant le démarrage ne
     /// doit pas ouvrir une seconde instance
     derniere_appli: Option<(String, Instant)>,
@@ -2209,6 +2272,14 @@ impl App {
             logo_cle: String::new(),
             console: false,
             session_console,
+            scan_actif: false,
+            scan_succes: None,
+            scan_pid: None,
+            scan_etat: None,
+            scan_vu_at: Instant::now(),
+            scan_demarre: Instant::now(),
+            attente: false,
+            attente_chemin: None,
             derniere_appli: None,
             bus: String::new(),
             inst: String::new(),
@@ -2392,7 +2463,7 @@ impl App {
     /// rendu, sinon `EVIOCGRAB` échoue côté menu système) puis lance l'overlay
     /// en mode console.
     fn surveiller_home(&mut self) {
-        if self.console || !self.home_down || self.home_console {
+        if self.console || self.attente || !self.home_down || self.home_console {
             return;
         }
         if self.home_at.elapsed() < Duration::from_millis(HOME_LONG_MS) {
@@ -2750,6 +2821,8 @@ impl App {
             self.console,
             self.session_console,
             self.pad_bt.is_some(),
+            self.scan_actif,
+            self.scan_succes.is_some(),
             self.dispo(),
         );
         if let Page::Categorie(cat) = self.page {
@@ -2758,6 +2831,276 @@ impl App {
         let n = self.liste().len();
         if self.selected >= n {
             self.selected = n.saturating_sub(1);
+        }
+    }
+
+    /// Libellé principal de l'état du scan (ligne dynamique du menu).
+    fn scan_libelle(&self) -> String {
+        if let Some(e) = &self.scan_etat {
+            btscan::libelle_etat(e)
+        } else if self.scan_actif {
+            "RECHERCHE DE MANETTE...".to_string()
+        } else {
+            "SCAN ARRETE".to_string()
+        }
+    }
+
+    /// Compte des manettes trouvées pendant le scan.
+    fn scan_trouves(&self) -> String {
+        btscan::libelle_trouves(self.scan_etat.as_ref())
+    }
+
+    /// Lance le scan manuel : helper `gpad --bt-scan --manual` sans timeout,
+    /// état partagé dans le fichier de scan. Le menu se bloque jusqu'à
+    /// l'arrêt manuel ou la connexion d'une manette.
+    fn demarrer_scan_manuel(&mut self) {
+        if self.scan_actif {
+            return;
+        }
+        let chemin = btscan::chemin_etat();
+        if let Some(etat) = btscan::EtatScan::lire_depuis(&chemin) {
+            if etat.pid > 1
+                && etat.pid != std::process::id()
+                && etat.mode != "manual"
+                && btscan::process_vivant(etat.pid)
+            {
+                println!("BT SCAN: scan auto {} arrete (priorite manuelle)", etat.pid);
+                btscan::arreter(etat.pid);
+                btscan::attendre_mort(etat.pid, Duration::from_millis(800));
+            }
+        }
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/bin/gpad".into());
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args([
+            "--bt-scan",
+            "--manual",
+            "--state",
+            &chemin.to_string_lossy(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(enfant) => {
+                let pid = enfant.id();
+                drop(enfant);
+                self.scan_pid = Some(pid);
+                self.scan_actif = true;
+                self.scan_succes = None;
+                self.scan_etat = Some(btscan::EtatScan {
+                    pid,
+                    mode: "manual".to_string(),
+                    phase: btscan::Phase::Scan,
+                    ..Default::default()
+                });
+                self.scan_demarre = Instant::now();
+                self.scan_vu_at = Instant::now();
+                self.maj_accueil();
+                if let Some(i) = self
+                    .liste()
+                    .iter()
+                    .position(|e| *e == Entree::Action("ARRETER LE SCAN"))
+                {
+                    self.selected = i;
+                }
+                self.status = "SCAN MANUEL".to_string();
+                self.dirty = true;
+                println!("BT SCAN MANUEL pid={pid} etat={}", chemin.display());
+            }
+            Err(e) => {
+                self.status = format!("SCAN IMPOSSIBLE: {e}");
+                println!("BT SCAN IMPOSSIBLE: {e}");
+            }
+        }
+    }
+
+    /// Arrête le scan manuel (action visible du menu) et rend la sortie.
+    fn arreter_scan_manuel(&mut self) {
+        let pid = self
+            .scan_etat
+            .as_ref()
+            .map(|e| e.pid)
+            .filter(|p| *p > 1)
+            .or(self.scan_pid);
+        if let Some(p) = pid {
+            btscan::arreter(p);
+            btscan::attendre_mort(p, Duration::from_millis(700));
+        }
+        if let Some(p) = self.scan_pid.take() {
+            let mut st = 0;
+            unsafe {
+                libc::waitpid(p as i32, &mut st, libc::WNOHANG);
+            }
+        }
+        let _ = std::fs::remove_file(btscan::chemin_etat());
+        self.scan_actif = false;
+        self.scan_succes = None;
+        self.scan_etat = None;
+        self.maj_accueil();
+        if let Some(i) = self
+            .liste()
+            .iter()
+            .position(|e| *e == Entree::Action("RECHERCHER UNE MANETTE"))
+        {
+            self.selected = i;
+        }
+        self.status = "SCAN ARRETE".to_string();
+        self.dirty = true;
+        println!("BT STOP MANUEL");
+    }
+
+    /// Succès du scan manuel : coupe le helper, affiche la manette connectée
+    /// et libère le menu (fermeture automatique peu après).
+    fn scan_reussite(&mut self, etat: btscan::EtatScan) {
+        let pid = if etat.pid > 1 {
+            Some(etat.pid)
+        } else {
+            self.scan_pid
+        };
+        if let Some(p) = pid {
+            btscan::arreter(p);
+            btscan::attendre_mort(p, Duration::from_millis(600));
+        }
+        if let Some(p) = self.scan_pid.take() {
+            let mut st = 0;
+            unsafe {
+                libc::waitpid(p as i32, &mut st, libc::WNOHANG);
+            }
+        }
+        let _ = std::fs::remove_file(btscan::chemin_etat());
+        let nom = if etat.nom.is_empty() {
+            etat.mac.clone()
+        } else {
+            etat.nom.clone()
+        };
+        self.scan_actif = false;
+        self.scan_etat = Some(etat);
+        self.scan_succes = Some(Instant::now());
+        self.maj_accueil();
+        self.selected = 0;
+        self.status = format!("MANETTE CONNECTEE : {nom}");
+        self.dirty = true;
+        println!("BT CONNECTE {nom} -> menu libere");
+    }
+
+    /// Échec inattendu du helper manuel (bluetoothctl absent, processus tué) :
+    /// on ne laisse pas le menu bloqué à vie.
+    fn scan_interrompu(&mut self, raison: &str) {
+        let pid = self
+            .scan_etat
+            .as_ref()
+            .map(|e| e.pid)
+            .filter(|p| *p > 1)
+            .or(self.scan_pid);
+        if let Some(p) = pid {
+            btscan::arreter(p);
+            btscan::attendre_mort(p, Duration::from_millis(400));
+        }
+        self.scan_pid = None;
+        let _ = std::fs::remove_file(btscan::chemin_etat());
+        self.scan_actif = false;
+        self.scan_succes = None;
+        self.scan_etat = None;
+        self.maj_accueil();
+        self.status = format!("SCAN INTERROMPU: {raison}");
+        self.dirty = true;
+        println!("BT SCAN INTERROMPU: {raison}");
+    }
+
+    /// Relit le fichier d'état du scan manuel et met à jour menu/verrou.
+    fn rafraichir_scan(&mut self) {
+        if self.scan_actif || self.scan_succes.is_some() {
+            if self.scan_succes.is_some() {
+                if self.scan_succes.is_some_and(|t| t.elapsed() >= Duration::from_millis(1200))
+                    && self.visible
+                    && !self.closing
+                {
+                    self.scan_succes = None;
+                    self.request_close();
+                }
+                return;
+            }
+            if self.scan_vu_at.elapsed() < Duration::from_millis(100) {
+                return;
+            }
+            self.scan_vu_at = Instant::now();
+            let chemin = btscan::chemin_etat();
+            let etat = btscan::EtatScan::lire_depuis(&chemin);
+            if let Some(e) = &etat {
+                if e.phase == btscan::Phase::Connecte {
+                    let e = e.clone();
+                    self.scan_reussite(e);
+                    return;
+                }
+                if self.scan_etat.as_ref() != Some(e) {
+                    println!(
+                        "BT ETAT phase={} nom={} trouves={}",
+                        e.phase.cle(),
+                        e.nom,
+                        e.trouves
+                    );
+                    self.scan_etat = Some(e.clone());
+                    self.dirty = true;
+                }
+                if e.pid > 1 && !btscan::process_vivant(e.pid) {
+                    let raison = if e.phase == btscan::Phase::Erreur {
+                        if e.message.is_empty() {
+                            "erreur Bluetooth".to_string()
+                        } else {
+                            e.message.clone()
+                        }
+                    } else {
+                        "helper de scan arrete".to_string()
+                    };
+                    self.scan_interrompu(&raison);
+                }
+                return;
+            }
+            // Pas encore de fichier : le helper vient de démarrer, ou il est
+            // mort avant d'écrire (verrou tenu, bluetoothctl absent).
+            let pid = self.scan_pid;
+            let fini = pid.is_some_and(|p| !btscan::process_vivant(p));
+            if fini && self.scan_demarre.elapsed() > Duration::from_millis(500) {
+                self.scan_interrompu("helper de scan arrete");
+            } else if self.scan_demarre.elapsed() > Duration::from_secs(4) {
+                self.scan_interrompu("scan Bluetooth sans reponse");
+            }
+        }
+    }
+
+    /// Lit l'état du scan automatique pour l'overlay `--attente`.
+    fn rafraichir_attente(&mut self) {
+        if self.scan_vu_at.elapsed() < Duration::from_millis(150) {
+            return;
+        }
+        self.scan_vu_at = Instant::now();
+        let chemin = self
+            .attente_chemin
+            .clone()
+            .unwrap_or_else(btscan::chemin_etat);
+        let etat = btscan::EtatScan::lire_depuis(&chemin);
+        let etat = etat.filter(|e| {
+            btscan::process_vivant(e.pid)
+                || matches!(e.phase, btscan::Phase::Connecte | btscan::Phase::Arrete)
+        });
+        if etat != self.scan_etat {
+            if let Some(e) = &etat {
+                println!(
+                    "BT ATTENTE phase={} nom={} trouves={}",
+                    e.phase.cle(),
+                    e.nom,
+                    e.trouves
+                );
+            }
+            self.scan_etat = etat;
+            self.dirty = true;
         }
     }
 
@@ -3306,8 +3649,8 @@ impl App {
             Entree::VolumeApp => self.regler_flux(Cible::App, 5 * sens),
             // action ponctuelle : rien à régler au curseur
             Entree::Basculer => {}
-            // séparateur : jamais sélectionné, rien à régler
-            Entree::Titre(_) => {}
+            // séparateur / lignes d'état : jamais réglées au curseur
+            Entree::Titre(_) | Entree::ScanEtat | Entree::ScanTrouves => {}
             Entree::Fps => {
                 let max = FPS_OPTS.len() as i32 - 1;
                 // Valeur hors crans : on part de la vraie valeur et on va au
@@ -3996,6 +4339,18 @@ impl App {
     }
 
     fn apply_menu(&mut self, a: Action) {
+        // Scan manuel en cours : le menu reste bloqué ouvert. Aucune sortie
+        // (B/Échap, changement de page, cycle de fenêtres) tant que le scan
+        // tourne ; seule l'action ARRETER LE SCAN ou la connexion libère.
+        if self.scan_actif {
+            match a {
+                Action::Cancel | Action::Page(_) | Action::Cycle(_) => {
+                    println!("SCAN: sortie ignoree ({a:?})");
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Sur une ligne de réglage, gauche/droite règle immédiatement ;
         // haut/bas continuent de naviguer : on se pose, on règle, on repart.
         // page vide (aucune fenêtre listée) : pas d'entrée à régler
@@ -4730,7 +5085,7 @@ impl App {
         self.arme = None;
         match item {
             // les lignes de réglage n'ont rien à valider : gauche/droite agit
-            Entree::Titre(_) => {}
+            Entree::Titre(_) | Entree::ScanEtat | Entree::ScanTrouves => {}
             Entree::Volume => self.toggle_mute(),
             Entree::VolumeJeu => self.muter_flux(Cible::Jeu),
             Entree::VolumeApp => self.muter_flux(Cible::App),
@@ -4971,6 +5326,8 @@ impl App {
                     println!("CONSOLE poweroff");
                     self.request_close();
                 }
+                "RECHERCHER UNE MANETTE" => self.demarrer_scan_manuel(),
+                "ARRETER LE SCAN" => self.arreter_scan_manuel(),
                 "DECONNECTER LA MANETTE" => {
                     // Le menu se retire TOUT DE SUITE : `bluetoothctl` peut
                     // mettre une seconde à rendre la main, et l'ancien appel
@@ -5173,6 +5530,9 @@ impl App {
     /// Ferme le panneau (ou le menu système) si la manette n'a pas bougé depuis
     /// `inactivite`. Appelée à chaque tour de boucle.
     fn surveiller_inactivite(&mut self) {
+        if self.attente || self.scan_actif {
+            return;
+        }
         if self.inactivite.is_zero() || self.closing || !self.visible {
             return;
         }
@@ -5187,6 +5547,13 @@ impl App {
     }
 
     fn request_close(&mut self) {
+        // Scan manuel en cours : le menu reste bloqué ouvert. Seules l'action
+        // ARRETER LE SCAN (qui coupe scan_actif avant d'appeler ceci) ou la
+        // connexion d'une manette libèrent ; un SIGTERM/session (quitter) passe.
+        if !sortie_menu_autorisee(self.scan_actif, self.quitter) {
+            println!("CLOSE ignore (scan manuel en cours)");
+            return;
+        }
         // clavier virtuel : pas d'animation, pas de glissement de panneau —
         // on détruit sa surface et on rend la manette
         if self.kbd_ouvert {
@@ -6360,6 +6727,15 @@ impl App {
                 Entree::Titre(t) => {
                     cv.text_fit(px0 + pad + 36, y + 8, t, 2, cc_dim, inner - 36);
                 }
+                // état dynamique du scan Bluetooth manuel (menu bloqué)
+                Entree::ScanEtat => {
+                    let txt = self.scan_libelle();
+                    cv.text_reduit(px0 + pad + 36, y + 4, &txt, 3, 2, color, inner - 36);
+                }
+                Entree::ScanTrouves => {
+                    let txt = self.scan_trouves();
+                    cv.text_fit(px0 + pad + 36, y + 4, &txt, 2, cc_dim, inner - 36);
+                }
                 Entree::Qualite => self.ligne_gradee(
                     &mut cv, px0, pad, inner, y, "QUALITE", color,
                     capture::libelle(&self.cap, "qualite", &capture::QUALITES),
@@ -6517,6 +6893,43 @@ impl App {
         // être transparente, sinon on voit le contenu de l'autre buffer
         cv.px.fill(0);
         let th = self.th;
+        if self.attente {
+            // Overlay d'attente du mode jeu : carte discrète en bas de l'écran,
+            // aucun voile plein écran, aucune interaction (région d'entrée vide).
+            let pw = 640.min(w - 80).max(280);
+            let ph = 156;
+            let px0 = (w - pw) / 2;
+            let py0 = h - ph - 56;
+            cv.rect_v(px0, py0, pw, ph, th.fond_haut, th.fond_bas);
+            cv.rect(px0, py0, pw, 1, th.edge);
+            cv.rect(px0, py0 + ph - 1, pw, 1, th.edge);
+            cv.rect(px0, py0, 1, ph, th.edge);
+            cv.rect(px0 + pw - 1, py0, 1, ph, th.edge);
+            if th.barre_haut > 0 {
+                cv.rect(px0 + 1, py0 + 1, pw - 2, th.barre_haut, th.accent);
+            }
+            cv.coins_fond(px0, py0, pw, ph, th.rayon, 0);
+            let etat = self.scan_etat.clone().unwrap_or_default();
+            let l1 = btscan::libelle_etat(&etat);
+            let l2 = btscan::libelle_trouves(Some(&etat));
+            let l3 = if etat.phase == btscan::Phase::Connecte {
+                "LA MANETTE EST PRETE"
+            } else {
+                "METTEZ LA MANETTE EN MODE APPAIRAGE"
+            };
+            cv.text_reduit(px0 + 24, py0 + 30, &l1, 3, 2, th.txt, pw - 48);
+            let l2w = cv.largeur(&l2, 2);
+            cv.text(px0 + (pw - l2w) / 2, py0 + 78, &l2, 2, th.dim);
+            let l3w = cv.largeur(l3, 2);
+            cv.text(px0 + (pw - l3w) / 2, py0 + 108, l3, 2, th.dim);
+            if let Some(surface) = &self.wl_surface {
+                surface.attach(Some(&buf.buffer), 0, 0);
+                surface.damage_buffer(0, 0, w, h);
+                surface.commit();
+            }
+            self.dirty = false;
+            return;
+        }
         let (px0, py0, pw, ph) = if self.side {
             // panneau ancré au bord : la surface EST le panneau
             (self.off, 0, w, h)
@@ -8736,6 +9149,17 @@ fn gate_cmd(sock: &str, msg: &str) -> bool {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
+    // Helper de scan Bluetooth (`gpad --bt-scan --manual|--auto --state <f>`) :
+    // aucun Wayland, aucun grab, sort quand une manette est connectée ou
+    // qu'il est arrêté. Lancé par gpad-trigger (auto) ou le menu (manuel).
+    if args.iter().any(|a| a == "--bt-scan") {
+        let manuel = args.iter().any(|a| a == "--manual");
+        let chemin = arg_value(&args, "--state")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(btscan::chemin_etat);
+        std::process::exit(btscan::executer_scan(manuel, &chemin));
+    }
+
     // Banc de rendu du clavier : aucun Wayland, aucune fenêtre, aucun grab —
     // mesure le coût d'une image (c'est lui qui fait saccader le déplacement).
     if args.iter().any(|a| a == "--bench-clavier") {
@@ -8849,12 +9273,20 @@ fn main() {
     nettoyer_scripts_temp();
 
     let fullscreen = args.iter().any(|a| a == "--fullscreen");
+    // Overlay d'attente du mode jeu (`gpad --attente <fichier d'état>`), sans
+    // grab ni menu : carte discrète affichant l'état du scan Bluetooth.
+    let attente = arg_value(&args, "--attente");
+    if let Some(chemin) = &attente {
+        app.attente = true;
+        app.attente_chemin = Some(std::path::PathBuf::from(chemin));
+        app.scan_vu_at = Instant::now() - Duration::from_secs(1);
+    }
     // Home maintenu : menu système, petit cadre au centre de l'écran
-    app.console = args.iter().any(|a| a == "--console");
+    app.console = attente.is_none() && args.iter().any(|a| a == "--console");
     if let Some(v) = std::env::var("PAD_FONDU_MS").ok().and_then(|v| v.parse().ok()) {
         app.fondu_ms = v; // banc : ralentir le fondu pour le mesurer
     }
-    app.side = !fullscreen && !app.console;
+    app.side = !fullscreen && !app.console && attente.is_none();
     app.panel_w = arg_value(&args, "--width")
         .and_then(|v| v.parse::<i32>().ok())
         .unwrap_or(480);
@@ -8900,6 +9332,7 @@ fn main() {
     // `--clavier` non plus : il grabbe SON node, pas la première manette venue
     // (sinon un banc volerait la manette de l'utilisateur).
     let pad = if app.resident
+        || app.attente
         || args.iter().any(|a| a == "--no-grab" || a == "--clavier")
     {
         None
@@ -8909,7 +9342,7 @@ fn main() {
     if let Some(p) = pad {
         app.detecter_manette(&p);
         app.grab_pad(&p);
-    } else if !app.resident && args.iter().all(|a| a != "--clavier") {
+    } else if !app.resident && !app.attente && args.iter().all(|a| a != "--clavier") {
         eprintln!("aucune manette trouvée (aucun grab)");
     }
 
@@ -8941,6 +9374,7 @@ fn main() {
     // Fenêtre active : service D-Bus (le script KWin pousse dedans) + script.
     // Sans KWin joignable, l'overlay reste utilisable (en-tête vide).
     if !app.console
+        && !app.attente
         && !args.iter().any(|a| a == "--no-kwin")
         && std::env::var("PAD_NO_KWIN").is_err()
     {
@@ -9024,99 +9458,102 @@ fn main() {
         libc::signal(libc::SIGINT, h as usize);
     }
 
-    app.applis = vec![
-        // l'en-tête de fenêtre est présent sur cette page aussi
-        Entree::Fenetre,
-        Entree::Appli("GLAUNCHER"),
-        Entree::Appli("EMULATIONSTATION"),
-        Entree::Appli("STEAM"),
-        Entree::Appli("YOUTUBE"),
-        Entree::Appli("GABLUE TV"),
-    ];
-    if jellyfin_installe() {
-        app.applis.push(Entree::Appli("JELLYFIN"));
-    }
-    println!(
-        "APPLIS {}",
-        app.applis.iter().filter(|e| matches!(e, Entree::Appli(_))).count()
-    );
-
-    // icônes des applis : préchargées (rastériser pendant le dessin fait sauter
-    // le panneau), une seule fois par desktop
-    let applis: Vec<Entree> = app.applis.clone();
-    for e in applis {
-        if let Entree::Appli(nom) = e {
-            let d = desktop_appli(nom);
-            let cle = format!("{d}|");
-            if !app.icones.contains_key(&cle) {
-                let ic = charger_icone(d, "", nom);
-                println!(
-                    "ICONE appli {nom} -> {}",
-                    if ic.is_some() { "trouvee" } else { "aucune" }
-                );
-                app.icones.insert(cle, ic);
-            }
-        }
-    }
-
-    app.refresh_mangohud();
-    app.refresh_volume();
-    app.refresh_vrr();
-    app.refresh_booster();
-    // `--focus` (Home+bas) impose sa ligne : ne pas la déplacer ensuite
     let mut focus_force = false;
-    if let Some(f) = arg_value(&args, "--focus") {
-        // combo Home+haut/bas : le panneau s'ouvre dans la bonne CATÉGORIE,
-        // avec la ligne déjà choisie (les réglages ont quitté la page
-        // « RÉGLAGES » à plat pour les sous-menus)
-        let cible = match f.as_str() {
-            // ligne d'une CATÉGORIE (Some) ou de l'ACCUEIL (None) : le volume
-            // et la bascule ont quitté les catégories le 24/11/2026
-            "fps" => Some((Some(Cat::Affichage), Entree::Fps)),
-            "mango" => Some((Some(Cat::Affichage), Entree::Mango)),
-            "volume" => Some((None, Entree::Volume)),
-            // section CAPTURE (enregistreur / replay) : banc visuel
-            "capture" => Some((Some(Cat::Capture), Entree::Qualite)),
-            // sélecteur jeu ⇄ app compagne (banc : GPAD_BASCULE_DEMO=1)
-            "bascule" => Some((None, Entree::Basculer)),
-            // dernière ligne de la catégorie la plus longue : vérifie le bas
-            // de liste (défilement)
-            "fin" => Some((Some(Cat::Capture), Entree::AutoReplay)),
-            _ => None,
-        };
-        if f == "accueil" {
-            // menu des catégories : la page d'ouverture est imposée, sinon la
-            // boucle bascule sur APPLICATIONS faute de fenêtre active
-            app.page = Page::Accueil;
-            app.selected = 0;
-            app.status = "MENU: CATEGORIES".to_string();
-            println!("FOCUS accueil");
-            app.dirty = true;
-            focus_force = true;
-        } else if let Some((cat, c)) = cible {
-            match cat {
-                Some(cat) => app.entrer_categorie(cat),
-                None => {
-                    // ligne de l'accueil : les flux et la bascule sont relus
-                    // avant de construire la liste, sinon la ligne visée
-                    // n'existe pas encore
-                    app.refresh_bascule();
-                    app.refresh_sons();
-                    app.maj_accueil();
+    if attente.is_none() {
+        app.applis = vec![
+            // l'en-tête de fenêtre est présent sur cette page aussi
+            Entree::Fenetre,
+            Entree::Appli("GLAUNCHER"),
+            Entree::Appli("EMULATIONSTATION"),
+            Entree::Appli("STEAM"),
+            Entree::Appli("YOUTUBE"),
+            Entree::Appli("GABLUE TV"),
+        ];
+        if jellyfin_installe() {
+            app.applis.push(Entree::Appli("JELLYFIN"));
+        }
+        println!(
+            "APPLIS {}",
+            app.applis.iter().filter(|e| matches!(e, Entree::Appli(_))).count()
+        );
+
+        // icônes des applis : préchargées (rastériser pendant le dessin fait sauter
+        // le panneau), une seule fois par desktop
+        let applis: Vec<Entree> = app.applis.clone();
+        for e in applis {
+            if let Entree::Appli(nom) = e {
+                let d = desktop_appli(nom);
+                let cle = format!("{d}|");
+                if !app.icones.contains_key(&cle) {
+                    let ic = charger_icone(d, "", nom);
+                    println!(
+                        "ICONE appli {nom} -> {}",
+                        if ic.is_some() { "trouvee" } else { "aucune" }
+                    );
+                    app.icones.insert(cle, ic);
                 }
             }
-            if let Some(i) = app.liste().iter().position(|e| *e == c) {
-                app.selected = i;
-            }
-            app.refresh_mangohud();
-            app.refresh_volume();
-            println!("FOCUS {f}");
-            app.status = format!("{}: GAUCHE/DROITE", c.nom());
-            app.dirty = true;
-            focus_force = true;
         }
-    }
 
+        app.refresh_mangohud();
+        app.refresh_volume();
+        app.refresh_vrr();
+        app.refresh_booster();
+        // `--focus` (Home+bas) impose sa ligne : ne pas la déplacer ensuite
+        // focus_force est déclaré hors du bloc (utilisé après)
+        if let Some(f) = arg_value(&args, "--focus") {
+            // combo Home+haut/bas : le panneau s'ouvre dans la bonne CATÉGORIE,
+            // avec la ligne déjà choisie (les réglages ont quitté la page
+            // « RÉGLAGES » à plat pour les sous-menus)
+            let cible = match f.as_str() {
+                // ligne d'une CATÉGORIE (Some) ou de l'ACCUEIL (None) : le volume
+                // et la bascule ont quitté les catégories le 24/11/2026
+                "fps" => Some((Some(Cat::Affichage), Entree::Fps)),
+                "mango" => Some((Some(Cat::Affichage), Entree::Mango)),
+                "volume" => Some((None, Entree::Volume)),
+                // section CAPTURE (enregistreur / replay) : banc visuel
+                "capture" => Some((Some(Cat::Capture), Entree::Qualite)),
+                // sélecteur jeu ⇄ app compagne (banc : GPAD_BASCULE_DEMO=1)
+                "bascule" => Some((None, Entree::Basculer)),
+                // dernière ligne de la catégorie la plus longue : vérifie le bas
+                // de liste (défilement)
+                "fin" => Some((Some(Cat::Capture), Entree::AutoReplay)),
+                _ => None,
+            };
+            if f == "accueil" {
+                // menu des catégories : la page d'ouverture est imposée, sinon la
+                // boucle bascule sur APPLICATIONS faute de fenêtre active
+                app.page = Page::Accueil;
+                app.selected = 0;
+                app.status = "MENU: CATEGORIES".to_string();
+                println!("FOCUS accueil");
+                app.dirty = true;
+                focus_force = true;
+            } else if let Some((cat, c)) = cible {
+                match cat {
+                    Some(cat) => app.entrer_categorie(cat),
+                    None => {
+                        // ligne de l'accueil : les flux et la bascule sont relus
+                        // avant de construire la liste, sinon la ligne visée
+                        // n'existe pas encore
+                        app.refresh_bascule();
+                        app.refresh_sons();
+                        app.maj_accueil();
+                    }
+                }
+                if let Some(i) = app.liste().iter().position(|e| *e == c) {
+                    app.selected = i;
+                }
+                app.refresh_mangohud();
+                app.refresh_volume();
+                println!("FOCUS {f}");
+                app.status = format!("{}: GAUCHE/DROITE", c.nom());
+                app.dirty = true;
+                focus_force = true;
+            }
+        }
+
+    }
     app.off = if app.side { app.panel_w } else { 0 };
     // La page d'ouverture se décide dans la boucle : l'info de fenêtre arrive
     // par D-Bus APRÈS le démarrage (constaté : `WIN` 100 ms après le lancement),
@@ -9131,7 +9568,7 @@ fn main() {
         // menu système (`--console`, touche Home) : la veille d'abord — c'est
         // la seule action réversible — puis les sorties. Les jeux sont fermés
         // avec « tout fermer » avant toute action système.
-        app.accueil = menu_systeme(app.session_console, app.pad_bt.is_some());
+        app.accueil = menu_systeme(app.session_console, app.pad_bt.is_some(), false, false);
         app.selected = 0;
         app.dirty = true;
         println!("CONSOLE items={}", app.accueil.len());
@@ -9160,7 +9597,15 @@ fn main() {
             // attendrait son TimeoutStopSec puis SIGKILL). Caché : sortie
             // immédiate ; visible : glissement de sortie puis sortie.
             app.quitter = true;
-            if app.visible {
+            if app.scan_actif {
+                // Sortie de session/overlay : couper le scan manuel et son
+                // helper sans attendre un geste utilisateur.
+                app.arreter_scan_manuel();
+            }
+            if app.attente {
+                app.reprendre_vrr();
+                app.running = false;
+            } else if app.visible {
                 app.request_close();
             } else {
                 app.reprendre_vrr();
@@ -9252,6 +9697,12 @@ fn main() {
                 break;
             }
         }
+        // scan Bluetooth : état relu (menu manuel ou overlay d'attente)
+        if app.attente {
+            app.rafraichir_attente();
+        } else {
+            app.rafraichir_scan();
+        }
         // maintien de Home : vérifié à chaque tour (poll 100 ms au repos)
         app.surveiller_home();
         app.surveiller_inactivite();
@@ -9276,7 +9727,13 @@ fn main() {
         // bien plus que 160 ms : constaté, « ça ne fait pas la fondue »)
         if app.configured && !app.slid_in {
             app.slid_in = true;
-            if app.resident || app.kbd_ouvert {
+            if app.attente {
+                // Carte d'attente : visible tout de suite, sans fondu ni
+                // glissement (elle ne prend pas le focus et n'est pas un menu).
+                app.opacite = 1.0;
+                app.off = 0;
+                app.dirty = true;
+            } else if app.resident || app.kbd_ouvert {
                 // Première (et unique) mise à l'écran : transparente et hors
                 // écran. KWin anime cette ouverture une fois, invisible ; les
                 // `open` suivants ne remappent rien et n'attendent donc plus
@@ -9347,7 +9804,7 @@ fn main() {
         // reste juste même si le panneau est ouvert longtemps — inutile tant
         // que le panneau résident est caché
         let mut fenetre_changee = false;
-        if app.visible {
+        if app.visible && !app.attente {
             if let Some(st) = &app.win_etat {
                 if let Ok(p) = st.lock() {
                     if p.info != app.win {
@@ -9371,7 +9828,7 @@ fn main() {
             app.rafraichir_jeu();
         }
         // la page APPLIS suit l'état : GLAUNCHER disparaît pendant une partie
-        if app.visible {
+        if app.visible && !app.attente {
             app.maj_applis();
         }
         // Résident caché sans le moindre `Info` reçu : on retente le script,
@@ -9392,7 +9849,7 @@ fn main() {
         // En résident, pas de grâce : le script pousse depuis le démarrage de
         // la session, attendre ne servirait qu'à montrer la page ACTIONS par
         // défaut (le panneau est déjà visible) avant de basculer.
-        if !app.page_initiale && app.configured {
+        if !app.page_initiale && app.configured && !app.attente {
             let decide = app.recu_info()
                 || app.resident
                 || app.depart.elapsed() >= Duration::from_millis(600);
@@ -9415,7 +9872,7 @@ fn main() {
             }
         }
 
-        if app.visible && app.last_scan.elapsed() > Duration::from_millis(1000) {
+        if app.visible && !app.attente && app.last_scan.elapsed() > Duration::from_millis(1000) {
             app.refresh_recorder();
             // ces états changent hors du panneau : sans `dirty`, l'affichage
             // garde l'ancienne valeur (le mode replay restait « ARRET »
@@ -9465,7 +9922,7 @@ fn main() {
         // prennent quelques dizaines de ms, qu'on ne veut pas payer avant que
         // le panneau paraisse. Le redessin qui suit est invisible (même
         // contenu, valeurs à jour).
-        if app.a_rafraichir && app.visible {
+        if app.a_rafraichir && app.visible && !app.attente {
             app.a_rafraichir = false;
             app.refresh_mangohud();
             app.refresh_volume();
@@ -9516,6 +9973,12 @@ fn main() {
     // surface détruite — sinon le menu se filmerait dans l'enregistrement.
     // (En résident, c'est `cacher()` qui s'en charge, à la fermeture.)
     app.executer_apres();
+
+    // Filet de sécurité : ne jamais laisser un helper de scan manuel tourner
+    // après la sortie de l'overlay (le PDEATHSIG couvre déjà le cas brutal).
+    if app.scan_actif {
+        app.arreter_scan_manuel();
+    }
 
     println!("GPAD_DOWN");
 }
@@ -10716,15 +11179,41 @@ mod tests {
 
         // menu système (Home maintenu) : même règle de sens, et la ligne
         // « déconnecter la manette » seulement si une manette BT est connue
-        let menu_bureau = menu_systeme(false, false);
+        let menu_bureau = menu_systeme(false, false, false, false);
         assert_eq!(menu_bureau.get(1), Some(&Entree::Action("MODE JEU")));
         assert!(!menu_bureau.contains(&Entree::Action("DECONNECTER LA MANETTE")));
         assert_eq!(menu_bureau.last(), Some(&Entree::Action("ETEINDRE")));
-        let menu_console = menu_systeme(true, true);
+        let menu_console = menu_systeme(true, true, false, false);
         assert_eq!(menu_console.get(1), Some(&Entree::Action("MODE BUREAU")));
         assert!(!menu_console.contains(&Entree::Action("MODE JEU")));
         assert!(menu_console.contains(&Entree::Action("DECONNECTER LA MANETTE")));
         assert!(menu_console.contains(&Entree::Action("TOUT FERMER")));
+        assert!(menu_console.contains(&Entree::Action("RECHERCHER UNE MANETTE")));
+        assert!(menu_bureau.contains(&Entree::Action("RECHERCHER UNE MANETTE")));
+    }
+
+    /// Scan manuel : le menu système montre l'état, le nombre d'appareils
+    /// trouvés et seule l'action ARRETER LE SCAN ; une fois la manette
+    /// connectée, l'état reste affiché et plus aucune action ne bloque.
+    #[test]
+    fn menu_scan_manuel_et_sortie_bloquee() {
+        let scan = menu_systeme(true, true, true, false);
+        assert_eq!(
+            scan,
+            vec![
+                Entree::ScanEtat,
+                Entree::ScanTrouves,
+                Entree::Action("ARRETER LE SCAN"),
+            ]
+        );
+        assert!(!Entree::ScanEtat.selectionnable());
+        assert!(!Entree::ScanTrouves.selectionnable());
+        assert!(Entree::Action("ARRETER LE SCAN").selectionnable());
+        let succes = menu_systeme(true, true, false, true);
+        assert_eq!(succes, vec![Entree::ScanEtat, Entree::ScanTrouves]);
+        assert!(!sortie_menu_autorisee(true, false));
+        assert!(sortie_menu_autorisee(false, false));
+        assert!(sortie_menu_autorisee(true, true));
     }
 
     /// Le menu système (`--console`) garde SA liste quand un état est
@@ -10744,12 +11233,12 @@ mod tests {
             fenetre_lanceur: false,
             console: true,
         };
-        let menu = liste_accueil(true, true, false, dispo_console);
+        let menu = liste_accueil(true, true, false, false, false, dispo_console);
         assert_eq!(menu.first(), Some(&Entree::Action("MISE EN VEILLE")));
         assert_eq!(menu.last(), Some(&Entree::Action("ETEINDRE")));
         assert!(!menu.contains(&Entree::Volume));
         // le panneau, lui, garde la sienne
-        let panneau = liste_accueil(false, true, false, dispo_console);
+        let panneau = liste_accueil(false, true, false, false, false, dispo_console);
         assert_eq!(
             panneau.first(),
             Some(&Entree::Action("FERMER L'APPLICATION"))

@@ -1332,6 +1332,8 @@ nettoyer à la main.
 | `--no-kwin` | n'installe pas le script d'info de fenêtre |
 | `--clavier [node]` | ouvre **directement le clavier virtuel**, puis sort à la fermeture (repli du déclencheur, banc). Sans node : la manette détectée ; sans aucune manette : sortie code 1 |
 | `--bench-clavier` | mesure le coût d'une image du clavier (aucun Wayland, aucune fenêtre, aucun grab) : `BENCH panneau … ms` |
+| `--bt-scan --manual\|--auto [--state F]` | helper de scan/appairage Bluetooth (aucun Wayland) : mode auto borné 20 s + pause 5 s, mode manuel sans timeout ; état dans `GPAD_BT_STATE` ou `--state` |
+| `--attente <fichier>` | overlay d'attente du mode jeu (carte discrète en bas, sans grab ni menu) relisant l'état du scan Bluetooth |
 
 | Variable | Rôle |
 |---|---|
@@ -1339,6 +1341,7 @@ nettoyer à la main.
 | `KILLTHEMALL`, `FERMERAPPLIS`, `SCRIPTS`, `MOUSE` | idem pour les actions et combos |
 | `GPAD_CLAVIER_LAYOUT`, `GPAD_CLAVIER_VARIANT` | forcent la disposition du clavier (banc, sans toucher `kxkbrc`) |
 | `REBOOT`, `POWEROFF`, `LOGOUT`, `BLUETOOTHCTL` | commandes système remplacées (le banc n'éteint ni ne déconnecte jamais la session, et ne coupe jamais la vraie manette) |
+| `GPAD_BT_STATE`, `GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS`, `GPAD_BT_GRACE_MS` | état du scan et délais du helper (banc) |
 | `PAD_NODE` | manette qui a déclenché (transmise au replay et à `rumble`) |
 | `PAD_SONY`, `PAD_BT_MAC` | forcent famille / transport (banc, manette virtuelle) |
 | `GPAD_TRIGGER_PID` | pid de `gpad-trigger` à prévenir sur Home maintenu |
@@ -1361,3 +1364,35 @@ nettoyer à la main.
 | vrr | `A` sur `VRR` → `VRR desactive` puis `kscreen-doctor -o` montre `Vrr: Never` sur chaque sortie ; second `A` → `Vrr: Automatic` (mesuré, `vrr=auto`) |
 | glyphes | `GLYPHES 11 (xbox)` au premier dessin MODERNE ; manette Sony → `(ps)` |
 | booster | catégorie `AFFICHAGE`, 3 « bas » depuis `FPS` (FPS → MANGOHUD → VRR → PRIORITE ACTIVE) → `SELECT PRIORITE ACTIVE` ; `A` → `BOOSTER actif` puis `BOOSTER inactif`, avec `kwriteconfig6 … autostart true\|false` + `systemctl --user restart\|stop plasma-foreground-booster.service` (HOME et `systemctl` factices) |
+
+
+## Scan Bluetooth : menu système et overlay d'attente
+
+- Le menu système (Home maintenu) porte `RECHERCHER UNE MANETTE` en plus des
+  sorties et de `DECONNECTER LA MANETTE` ; l'action lance le helper
+  `gpad --bt-scan --manual --state <état>` (même binaire, aucun Wayland) et
+  passe le menu sur une liste dédiée : ligne d'état dynamique
+  (`Entree::ScanEtat` : recherche, manette trouvée, appairage, connexion,
+  manette connectée, erreur), compteur `Entree::ScanTrouves` et seule action
+  `ARRETER LE SCAN`. Pendant le scan, `apply_menu` ignore B/Échap, L1/R1 et
+  L2/R2, `request_close` est refusé (sauf `quitter`/SIGTERM), l'inactivité est
+  suspendue et le Home court ne ferme pas. `ARRETER LE SCAN` tue le helper,
+  retire le fichier d'état et rend la liste normale ; la connexion (phase
+  `connected`) coupe le helper, affiche « MANETTE CONNECTEE » ~1,2 s puis ferme
+  le menu automatiquement. Un helper mort (bluetoothctl absent, tué) libère le
+  menu avec `SCAN INTERROMPU` plutôt que de le bloquer à vie.
+- Le helper (`src/btscan.rs`) est partagé par le mode jeu (`gpad-trigger`
+  lance `--auto`) et le menu (`--manual`). Filtrage strict, priorité aux
+  manettes déjà appairées, journal des refus une fois par MAC et machine
+  d'état détaillés → `trigger/AGENTS.md` (« Scan Bluetooth et appairage
+  automatique »).
+- `--attente <fichier>` est l'overlay du mode jeu sans manette : surface
+  layer-shell plein écran transparente, région d'entrée vide, carte 640×156 en
+  bas (aucun voile, aucun grab, aucun KWin) qui relit l'état toutes les 150 ms.
+  `gpad-trigger` la lance et l'arrête ; sans état lisible elle affiche
+  « RECHERCHE DE MANETTE… ».
+- Tests unitaires : `btscan::tests` (filtre téléphone/casque/souris/clavier
+  vs DualSense/Xbox/8BitDo, classe/apparence, état lu/écrit, libellés) et
+  `tests::menu_scan_manuel_et_sortie_bloquee` (liste de scan, sortie bloquée
+  hors `quitter`). Banc headless gamescope + `vpad` + stub `BLUETOOTHCTL` :
+  voir le rapport TK-15.

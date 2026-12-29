@@ -224,6 +224,7 @@ centré** (520×360) qui ne contient que des actions définitives.
 | Ligne | Effet (après confirmation) |
 |---|---|
 | `TOUT FERMER` | `scripts/killthemall` (jeux Windows/Wine, émulateurs, LGP/AppImage montés) **puis** `scripts/fermer-applis` (les applis du menu Applications : ES-DE **avec l'émulateur qu'il a lancé**, VacuumTube, Gablue TV, Jellyfin) — contrairement à Home+SELECT qui ne fait que `killthemall` |
+| `RECHERCHER UNE MANETTE` | lance le **scan Bluetooth manuel** + appairage automatique (même parcours que le mode jeu, sans timeout ni backoff) ; le menu se bloque sur son état jusqu'à `ARRETER LE SCAN` ou la connexion d'une manette |
 | `DECONNECTER LA MANETTE` | seulement si la manette qui pilote est en **Bluetooth** |
 | `FERMER LA SESSION` | `qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logout` (fermeture propre des applications) ; repli `loginctl terminate-session $XDG_SESSION_ID` |
 | `REDEMARRER` | `systemctl reboot` |
@@ -345,3 +346,62 @@ Deux pièges payés, tous les deux dans `gpad-trigger` :
 | Home maintenu | `HOME maintenu -> menu systeme` + `SIGNAL -> fermeture` + `CONSOLE items=4` |
 | `FERMER LA SESSION` | menu retiré en 503 ms puis `SYSTEME logout (<stub LOGOUT>)` ; jamais testé en réel au banc |
 | `DECONNECTER LA MANETTE` | menu retiré en 504 ms, `bluetoothctl` détaché (stub 3 s terminé après la sortie) |
+
+
+## Scan Bluetooth et appairage automatique (mode jeu + scan manuel)
+
+- **Déclenchement auto** : `gpad-trigger` lit le drapeau de session console
+  `$XDG_RUNTIME_DIR/gablue/session-console` (posé par `gablue-gaming-session`,
+  consommé par `session-start.sh` au retour Plasma ; `GPAD_MODE=console|desktop`
+  force au banc). En session jeu **sans manette evdev** (`nf == 0`), il lance
+  `gpad --bt-scan --auto --state <fichier>` (même binaire que l'overlay, aucun
+  démon séparé) et `gpad --attente <fichier>` pour afficher l'état à l'écran
+  (carte discrète en bas : « Recherche de manette… », nom trouvé, appairage,
+  connexion, « Manette connectée »). Hors session jeu (bureau Plasma) : **aucun
+  scan automatique**. Dès qu'une manette revient (`nf > 0`), le scan auto et
+  l'overlay d'attente sont coupés (l'état `connected` reste affiché ~1,5 s) ;
+  le helper laisse aussi une manette evdev apparaître avant de retenter.
+- **Délais** : le helper auto boucle sur des scans bornés de **20 s** puis une
+  pause de **5 s** (`GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS` au banc), jusqu'à
+  une connexion ; un helper mort/verrouillé est retenté après 5 s. Le scan
+  manuel, lui, tourne **sans timeout ni pause** jusqu'à `ARRETER LE SCAN` ou la
+  connexion d'une manette.
+- **Filtrage strict** (dans `gpad/src/btscan.rs`) : jamais un téléphone, casque,
+  souris ou clavier. Une manette est retenue par l'icône BlueZ `input-gaming`,
+  la classe Bluetooth joystick/gamepad (`0x0504`/`0x0508`), l'apparence GATT
+  joystick/gamepad, un vendor de manette connu + HID, ou un nom de famille
+  connue (DualSense/DualShock/Xbox/Switch Pro/Joy-Con/8BitDo/Stadia…). Une
+  icône non-gaming, une classe audio/téléphone/ordinateur ou un clavier/souris
+  est refusée ; chaque appareil ignoré est journalisé **une seule fois**
+  (`IGNORE <mac> (<nom>) : <raison>`).
+- **Appairage** : une manette **déjà appairée** est reconnectée immédiatement
+  (`trust` + `connect`, jamais de re-pairing) et passe **avant** les inconnues :
+  ces dernières attendent une grâce de 1 s (`GPAD_BT_GRACE_MS`) pendant que le
+  scan continue. Ensuite `pair --agent NoInputNoOutput` → `trust` → `connect`.
+  Échec : journalisé, même MAC mis en cooldown 30 s, le scan continue.
+- **Arrêt et propreté** : `gpad --bt-scan` coupe `bluetoothctl` (scan radio) dès
+  la connexion, publie `phase=connected`, puis se fait arrêter par
+  `gpad-trigger` (auto) ou par le menu au succès ; le verrou `flock`
+  (`<état>.lock`) empêche deux helpers de scanner ensemble. Les enfants portent
+  `PR_SET_PDEATHSIG` : la sortie de session/fermeture du service ne laisse ni
+  helper ni `bluetoothctl` derrière. État partagé :
+  `$XDG_RUNTIME_DIR/gablue/gpad-btscan.state` (`pid=`, `mode=`, `phase=`,
+  `mac=`, `nom=`, `trouves=`, `message=`), surcharge `GPAD_BT_STATE`.
+- **Menu de scan manuel** : `RECHERCHER UNE MANETTE` lance le même helper en
+  `--manual` ; le menu système se réduit alors à l'état du scan, au compteur
+  d'appareils trouvés et à `ARRETER LE SCAN`, et **bloque toute sortie**
+  (Échap/B, clic hors menu, changement de page, inactivité, Home court) tant
+  que le scan tourne. Seuls `ARRETER LE SCAN` (coupe le helper proprement et
+  rend la sortie) ou la connexion d'une manette (succès affiché puis fermeture
+  auto ~1,2 s) libèrent. Un SIGTERM de session/sortie de service coupe le scan.
+- **Hooks de banc** : `BLUETOOTHCTL=/chemin/stub` remplace BlueZ (jamais la
+  vraie radio en test), `GPAD_BT_STATE` isole l'état, `GPAD_BT_SCAN` et
+  `GPAD_ATTENTE` remplacent les deux enfants (défaut : le binaire overlay),
+  `GPAD_MODE=console|desktop` force le mode. Script rejouable :
+  `run-bt-scan-test.sh` (stub `bluetoothctl`, `GPAD_BIN`). Vérifié au banc headless
+  (gamescope, `vpad` + stub `bluetoothctl`) : téléphone/casque/souris ignorés
+  une fois, seule la DualSense est appairée/connectée, état `connected` puis
+  arrêt ; scan manuel bloquant B/R1, `ARRETER LE SCAN` puis B rend la sortie ;
+  succès fermant le menu ; desktop sans scan auto ; session jeu sans manette
+  lançant scan + overlay, coupés à la réapparition d'une manette et sans
+  processus restant à la fermeture du déclencheur.
