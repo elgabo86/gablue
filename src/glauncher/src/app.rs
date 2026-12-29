@@ -130,6 +130,15 @@ const PICKER_COLUMNS: usize = 5;
 /// manette change la sélection sans que le `scrollable` suive, donc les
 /// dernières lignes restaient sous le panneau (signalé le 23/11).
 const PICKER_SCROLL: &str = "glauncher-picker";
+/// Défilement du menu Options d'un jeu : les entrées groupées dépassent un
+/// écran 720p, la sélection reste toujours à l'écran (`art_menu_scroll_task`).
+const ART_MENU_SCROLL: &str = "glauncher-art-menu";
+/// Géométrie fixe des menus (lignes, en-têtes de groupe, filets) : elle sert
+/// aussi à calculer le défilement du menu Options sans mesure par image.
+const MENU_ROW_HEIGHT: f32 = 36.0;
+const MENU_SECTION_HEIGHT: f32 = 24.0;
+const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
+const MENU_ROWS_SPACING: f32 = 4.0;
 /// Identifiant du défilement de la liste d'identification : la navigation
 /// change la sélection sans que le `scrollable` suive, donc les derniers jeux
 /// restaient sous le panneau (signalé le 27/12/2026).
@@ -682,6 +691,9 @@ pub enum Message {
     ArtMenuChoose(usize),
     ArtMenuPick,
     ArtMenuClose,
+    /// Ouvre le menu « Options » du jeu affiché, ou du jeu sélectionné dans
+    /// la liste (la page s'ouvre alors d'abord, raccourci « O »).
+    ArtMenuOpen,
     /// Prompt « date de sortie » : saisie manuelle de l'année.
     DateOpen,
     DateInput(String),
@@ -1049,6 +1061,29 @@ struct Page {
     action: usize,
 }
 
+/// Raccourcis clavier communs à la bibliothèque et à la page d'un jeu :
+/// `O` ouvre le menu Options du jeu (page + menu depuis la liste), `F2` la
+/// page Réglages. Fonction pure pour tester la table sans interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RaccourciCommun {
+    Options,
+    Reglages,
+}
+
+fn raccourci_commun(touche: &str) -> Option<RaccourciCommun> {
+    match touche {
+        "o" | "O" => Some(RaccourciCommun::Options),
+        _ => None,
+    }
+}
+
+fn message_raccourci(raccourci: RaccourciCommun) -> Message {
+    match raccourci {
+        RaccourciCommun::Options => Message::ArtMenuOpen,
+        RaccourciCommun::Reglages => Message::SettingsOpen,
+    }
+}
+
 /// Basculement de page à faire au sommet du fondu (le fond est alors opaque,
 /// donc le changement d'écran ne se voit pas).
 #[derive(Clone, Copy)]
@@ -1144,6 +1179,57 @@ fn art_menu_entries(
     entries
 }
 
+/// Thème d'une entrée du menu « Options » d'un jeu : les en-têtes de section
+/// sont posés au changement de thème, sans jamais rendre une entrée
+/// non sélectionnable (les raccourcis et tests continuent d'indexer les
+/// seules entrées réelles).
+fn art_menu_section(entry: ArtMenuEntry) -> &'static str {
+    match entry {
+        ArtMenuEntry::Kind(_) => "Visuels",
+        ArtMenuEntry::Identify | ArtMenuEntry::ResetAuto => "Identification",
+        ArtMenuEntry::Date
+        | ArtMenuEntry::RefreshArt
+        | ArtMenuEntry::RefreshDescription => "Fiche et données",
+        ArtMenuEntry::Copier => "Copie",
+        ArtMenuEntry::Gamescope | ArtMenuEntry::Resolution | ArtMenuEntry::Xbox => "Lancement",
+    }
+}
+
+/// Hauteur totale du contenu du menu Options et ordonnée (Y du haut) de chaque
+/// entrée réelle, en comptant les en-têtes de groupe, les filets et
+/// l'espacement de la colonne. Sert à faire défiler la sélection à l'écran.
+fn art_menu_layout(entries: &[ArtMenuEntry]) -> (f32, Vec<f32>) {
+    let mut y = 0.0;
+    let mut offsets = Vec::with_capacity(entries.len());
+    let mut section: Option<&'static str> = None;
+    let mut child = false;
+    for entry in entries {
+        let courante = art_menu_section(*entry);
+        if section != Some(courante) {
+            if section.is_some() {
+                if child {
+                    y += MENU_ROWS_SPACING;
+                }
+                y += MENU_SEPARATOR_HEIGHT;
+                child = true;
+            }
+            if child {
+                y += MENU_ROWS_SPACING;
+            }
+            y += MENU_SECTION_HEIGHT;
+            child = true;
+            section = Some(courante);
+        }
+        if child {
+            y += MENU_ROWS_SPACING;
+        }
+        offsets.push(y);
+        y += MENU_ROW_HEIGHT;
+        child = true;
+    }
+    (y, offsets)
+}
+
 /// Une ligne du menu « Tri » : les ordres, le filtre d'année, la portée de la
 /// bibliothèque, et l'effacement de l'historique quand il n'est pas vide.
 /// Construire la liste des lignes (au lieu de calculer les indices) évite les
@@ -1167,6 +1253,15 @@ fn sort_menu_entries(historique_vide: bool) -> Vec<SortMenuEntry> {
         entries.push(SortMenuEntry::Clear);
     }
     entries
+}
+
+/// Thème d'une ligne du menu « Tri » : ordre, filtres, historique.
+fn sort_menu_section(entry: SortMenuEntry) -> &'static str {
+    match entry {
+        SortMenuEntry::Sort(_) => "Ordre",
+        SortMenuEntry::Year | SortMenuEntry::Scope => "Filtres",
+        SortMenuEntry::Clear => "Historique",
+    }
 }
 
 /// Les vues, dans l'ordre du menu « type de liste ». Les favoris ne sont pas
@@ -4577,51 +4672,7 @@ impl App {
                     ),
                 ])
             }
-            Message::OpenPage(index) => {
-                let Some(_) = self.games.get(index) else {
-                    return Task::none();
-                };
-                // le bouton « Galerie » dépend de ce que contiennent les
-                // dossiers de sortie : recompter au besoin (une capture prise
-                // depuis le dernier comptage doit apparaître)
-                self.rafraichir_comptes_galerie(false);
-                self.selected = index;
-                // La bascule se fait au sommet du fondu (voir `tick`) : la page
-                // n'entre pas dans l'arbre tout de suite, sinon le changement
-                // d'écran se verrait à travers un fond à peine opaque.
-                self.pending_page = Some(PageStep::Open(index));
-                self.page_fade_target = 1.0;
-                self.art_menu = None;
-                self.update_scroll_target();
-                // le héros de la page est prioritaire sur les visuels de fond
-                // et la file de fond s'arrête : ce qu'on regarde est la page,
-                // pas la liste qu'elle recouvre (`resume_covers` à la fermeture).
-                // La pause libère d'abord les demandes abandonnées, puis la
-                // page réclame ce qui lui manque (y compris ce que la file de
-                // fond venait de lâcher).
-                self.pause_covers();
-                self.request_page_assets(index);
-                self.request_description(index, false);
-                // année de sortie : une simple requête d'autocomplete, et
-                // seulement si on ne la connaît pas — des visuels déjà en cache
-                // ne l'apprennent pas. Un jeu identifié demande SA date.
-                if let Some(game) = self.games.get(index) {
-                    let (slug, name) = (game.slug.clone(), game.name.clone());
-                    let (name, id) = self.who(&slug, &name);
-                    let key = id.map(|_| self.key_of(&slug));
-                    if self.year_of(&slug).is_none()
-                        && !self.years.contains_key(&self.key_of(&slug))
-                    {
-                        self.send_cover_query(covers::Query::Year {
-                            slug,
-                            name,
-                            id,
-                            key,
-                        });
-                    }
-                }
-                Task::none()
-            }
+            Message::OpenPage(index) => self.open_page(index),
             Message::ClosePage => {
                 // même chose dans l'autre sens : la page sort au sommet du
                 // fondu, on ne la retire pas à l'aveugle
@@ -4679,7 +4730,7 @@ impl App {
                 if let Some(choice) = self.art_menu.as_mut() {
                     *choice = (*choice as i32 + delta).clamp(0, last as i32) as usize;
                 }
-                Task::none()
+                self.art_menu_scroll_task()
             }
             Message::ArtMenuChoose(index) => {
                 self.art_menu = Some(index.min(self.art_entries().len().saturating_sub(1)));
@@ -4819,6 +4870,25 @@ impl App {
             Message::ArtMenuClose => {
                 self.art_menu = None;
                 Task::none()
+            }
+            Message::ArtMenuOpen => {
+                if self.running.is_some() {
+                    return Task::none();
+                }
+                // page déjà ouverte : le menu par-dessus, tout de suite
+                if self.page.is_some() {
+                    self.art_menu = Some(0);
+                    return self.art_menu_scroll_task();
+                }
+                // depuis la liste : on ouvre la page du jeu sélectionné puis
+                // son menu Options (posé après `open_page`, qui le remet à zéro)
+                let index = self.selected;
+                if self.games.get(index).is_none() {
+                    return Task::none();
+                }
+                let task = self.open_page(index);
+                self.art_menu = Some(0);
+                task
             }
             Message::Scrolled { offset, max } => {
                 // le maximum du contenu que iced vient de dessiner, pour
@@ -4991,25 +5061,29 @@ impl App {
             }
             Message::ViewMenuNav(delta) => {
                 if let Some(choice) = self.view_menu.as_mut() {
-                    // les vues, puis « Réglages… », « Galerie… » et
-                    // « Partages réseau… »
-                    let last = VIEWS.len() + 2;
+                    // les vues, puis « Options du jeu… », « Réglages… »,
+                    // « Galerie… » et « Partages réseau… »
+                    let last = VIEWS.len() + 3;
                     *choice = (*choice as i32 + delta).clamp(0, last as i32) as usize;
                 }
                 Task::none()
             }
             Message::ViewMenuChoose(index) => {
                 self.view_menu = None;
-                // avant-dernière ligne : les réglages (dossiers de jeux, à la manette)
+                // les options du jeu sélectionné (même raccourci O)
                 if index == VIEWS.len() {
+                    return Task::done(Message::ArtMenuOpen);
+                }
+                // les réglages (dossiers de jeux, à la manette ou F2)
+                if index == VIEWS.len() + 1 {
                     return Task::done(Message::SettingsOpen);
                 }
-                // dernière ligne : la galerie des captures et vidéos
-                if index == VIEWS.len() + 1 {
+                // la galerie des captures et vidéos
+                if index == VIEWS.len() + 2 {
                     return Task::done(Message::GalleryOpen(None));
                 }
                 // puis les partages réseau (jeux d'un autre poste)
-                if index == VIEWS.len() + 2 {
+                if index == VIEWS.len() + 3 {
                     return Task::done(Message::SharesMenu);
                 }
                 let Some(&view) = VIEWS.get(index) else {
@@ -8040,6 +8114,54 @@ impl App {
         covers::save_years(&covers::years_path(&self.config.assets_dir()), &self.years);
     }
 
+    /// Ouvre la page d'un jeu (bascule différée au sommet du fondu) :
+    /// sélection, comptes galerie, visuels, description et année.
+    fn open_page(&mut self, index: usize) -> Task<Message> {
+        let Some(_) = self.games.get(index) else {
+            return Task::none();
+        };
+        // le bouton « Galerie » dépend de ce que contiennent les
+        // dossiers de sortie : recompter au besoin (une capture prise
+        // depuis le dernier comptage doit apparaître)
+        self.rafraichir_comptes_galerie(false);
+        self.selected = index;
+        // La bascule se fait au sommet du fondu (voir `tick`) : la page
+        // n'entre pas dans l'arbre tout de suite, sinon le changement
+        // d'écran se verrait à travers un fond à peine opaque.
+        self.pending_page = Some(PageStep::Open(index));
+        self.page_fade_target = 1.0;
+        self.art_menu = None;
+        self.update_scroll_target();
+        // le héros de la page est prioritaire sur les visuels de fond
+        // et la file de fond s'arrête : ce qu'on regarde est la page,
+        // pas la liste qu'elle recouvre (`resume_covers` à la fermeture).
+        // La pause libère d'abord les demandes abandonnées, puis la
+        // page réclame ce qui lui manque (y compris ce que la file de
+        // fond venait de lâcher).
+        self.pause_covers();
+        self.request_page_assets(index);
+        self.request_description(index, false);
+        // année de sortie : une simple requête d'autocomplete, et
+        // seulement si on ne la connaît pas — des visuels déjà en cache
+        // ne l'apprennent pas. Un jeu identifié demande SA date.
+        if let Some(game) = self.games.get(index) {
+            let (slug, name) = (game.slug.clone(), game.name.clone());
+            let (name, id) = self.who(&slug, &name);
+            let key = id.map(|_| self.key_of(&slug));
+            if self.year_of(&slug).is_none()
+                && !self.years.contains_key(&self.key_of(&slug))
+            {
+                self.send_cover_query(covers::Query::Year {
+                    slug,
+                    name,
+                    id,
+                    key,
+                });
+            }
+        }
+        Task::none()
+    }
+
     /// Exécute l'action choisie sur la page (jouer, étoile, menu des visuels).
     fn page_act(&mut self) -> Task<Message> {
         let Some(page) = self.page.as_ref() else {
@@ -8739,8 +8861,9 @@ impl App {
         }
 
         // page d'un jeu : gauche/droite choisissent l'action, Entrée valide.
-        // Aucun raccourci pour les visuels, l'identification ou la date : tout
-        // passe par le bouton « Options ▸ » de la page (demandé le 20/11).
+        // O ouvre le menu « Options » (même raccourci que la liste) et F2 les
+        // Réglages ; visuels, identification et date restent dans ce menu,
+        // atteignable aussi par la pastille « Options ▸ ».
         if self.page.is_some() {
             return match &key {
                 keyboard::Key::Named(Named::Escape) => Task::done(Message::ClosePage),
@@ -8749,22 +8872,30 @@ impl App {
                 }
                 keyboard::Key::Named(Named::ArrowRight) => Task::done(Message::PageNav(1)),
                 keyboard::Key::Named(Named::ArrowLeft) => Task::done(Message::PageNav(-1)),
-                keyboard::Key::Character(ch) => match ch.as_ref() {
-                    "j" => Task::done(Message::PageChoose(0)),
-                    "f" => Task::done(Message::PageChoose(1)),
-                    // « c » : copier le paquet (téléchargements ou dossier de jeux)
-                    "c" => Task::done(Message::CopyOpen),
-                    // « g » : les captures et vidéos de CE jeu (bouton Galerie)
-                    "g" if self.page_actions().contains(&PageAction::Gallery) => {
-                        let nom = self
-                            .page
-                            .as_ref()
-                            .and_then(|page| self.games.get(page.index))
-                            .map(|game| game.name.clone());
-                        Task::done(Message::GalleryOpen(nom))
+                keyboard::Key::Named(Named::F2) => {
+                    Task::done(message_raccourci(RaccourciCommun::Reglages))
+                }
+                keyboard::Key::Character(ch) => {
+                    if let Some(raccourci) = raccourci_commun(ch.as_ref()) {
+                        return Task::done(message_raccourci(raccourci));
                     }
-                    _ => Task::none(),
-                },
+                    match ch.as_ref() {
+                        "j" => Task::done(Message::PageChoose(0)),
+                        "f" => Task::done(Message::PageChoose(1)),
+                        // « c » : copier le paquet (téléchargements ou dossier de jeux)
+                        "c" => Task::done(Message::CopyOpen),
+                        // « g » : les captures et vidéos de CE jeu (bouton Galerie)
+                        "g" if self.page_actions().contains(&PageAction::Gallery) => {
+                            let nom = self
+                                .page
+                                .as_ref()
+                                .and_then(|page| self.games.get(page.index))
+                                .map(|game| game.name.clone());
+                            Task::done(Message::GalleryOpen(nom))
+                        }
+                        _ => Task::none(),
+                    }
+                }
                 _ => Task::none(),
             };
         }
@@ -8792,33 +8923,40 @@ impl App {
                     };
                 }
                 Named::F11 => return Task::done(Message::ToggleFullscreen),
-                Named::F2 => return Task::done(Message::SettingsOpen),
+                Named::F2 => {
+                    return Task::done(message_raccourci(RaccourciCommun::Reglages));
+                }
                 Named::Tab => return Task::done(Message::ToggleView),
                 _ => {}
             },
-            keyboard::Key::Character(ch) => match ch.as_ref() {
-                "d" | "l" => return self.navigate(Nav::Next),
-                "a" | "h" => return self.navigate(Nav::Prev),
-                "s" | "j" => return self.navigate(Nav::Down),
-                "w" | "k" => return self.navigate(Nav::Up),
-                "v" => return Task::done(Message::ToggleView),
-                // recherche : « / » ouvre le champ (le clavier physique est
-                // branché en session console — K400 —, la manette ne tape pas)
-                "/" => {
-                    self.search.clear();
-                    self.search_open = true;
-                    self.apply_filter();
-                    return Task::none();
+            keyboard::Key::Character(ch) => {
+                if let Some(raccourci) = raccourci_commun(ch.as_ref()) {
+                    return Task::done(message_raccourci(raccourci));
                 }
-                "t" => return Task::done(Message::SortMenu),
-                "+" | "=" | "＋" => return Task::done(Message::Zoom(1)),
-                "-" | "_" | "−" | "–" | "‐" => return Task::done(Message::Zoom(-1)),
-                "f" => return Task::done(Message::ToggleFullscreen),
-                "m" => return Task::done(Message::UpdateApply),
-                "q" if self.mode.is_console() => return Task::none(),
-                "q" => return Task::done(Message::Quit),
-                _ => {}
-            },
+                match ch.as_ref() {
+                    "d" | "l" => return self.navigate(Nav::Next),
+                    "a" | "h" => return self.navigate(Nav::Prev),
+                    "s" | "j" => return self.navigate(Nav::Down),
+                    "w" | "k" => return self.navigate(Nav::Up),
+                    "v" => return Task::done(Message::ToggleView),
+                    // recherche : « / » ouvre le champ (le clavier physique est
+                    // branché en session console — K400 —, la manette ne tape pas)
+                    "/" => {
+                        self.search.clear();
+                        self.search_open = true;
+                        self.apply_filter();
+                        return Task::none();
+                    }
+                    "t" => return Task::done(Message::SortMenu),
+                    "+" | "=" | "＋" => return Task::done(Message::Zoom(1)),
+                    "-" | "_" | "−" | "–" | "‐" => return Task::done(Message::Zoom(-1)),
+                    "f" => return Task::done(Message::ToggleFullscreen),
+                    "m" => return Task::done(Message::UpdateApply),
+                    "q" if self.mode.is_console() => return Task::none(),
+                    "q" => return Task::done(Message::Quit),
+                    _ => {}
+                }
+            }
             _ => {}
         }
 
@@ -9480,7 +9618,7 @@ impl App {
             .jeu_courant()
             .map(|game| game.name.clone())
             .unwrap_or_default();
-        let mut rows = Column::new().spacing(6);
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
         for (index, dest) in menu.dests.iter().enumerate() {
             let selected = index == menu.index;
             let assez = dest.libre.map(|libre| libre >= menu.size).unwrap_or(true);
@@ -9489,23 +9627,20 @@ impl App {
                 Some(libre) => format!("{} libres · insuffisant", copy::poids(libre)),
                 None => "place inconnue".to_string(),
             };
-            let couleur = if selected { Color::BLACK } else { TEXT };
-            let ligne = container(
-                row![
-                    text(dest.label.clone()).size(17).width(Fill).color(couleur),
-                    text(detail).size(13).color(if selected {
+            let ligne = menu_row(
+                dest.label.clone(),
+                text(detail)
+                    .size(13)
+                    .color(if selected {
                         Color::BLACK
                     } else if assez {
                         MUTED
                     } else {
                         DANGER
-                    }),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Fill)
-            .padding([9.0, 14.0])
-            .style(move |_| action_style(selected));
+                    })
+                    .into(),
+                selected,
+            );
             rows = rows.push(mouse_area(ligne).on_press(Message::CopyChoose(index)));
         }
 
@@ -9513,40 +9648,29 @@ impl App {
             (&self.glyphs.confirm, "Copier"),
             (&self.glyphs.back, "Annuler"),
         ];
-        let panel = container(
-            column![
-                text(format!("Copier « {} » vers…", short(&nom, 34)))
-                    .size(18)
-                    .color(TEXT),
-                text(format!(
+        let aide: Element<'_, Message> = if self.pad_hints() {
+            self.aide_menu(&glyphes, "", false)
+        } else {
+            row![
+                key_hint(&["Entrée"], "copier"),
+                key_hint(&["Échap"], "annuler"),
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let content = column![
+            menu_title(
+                format!("Copier « {} » vers…", short(&nom, 34)),
+                Some(format!(
                     "{} · l'original reste en place",
                     copy::poids(menu.size)
-                ))
-                .size(12)
-                .color(MUTED),
-                rows,
-                self.aide_menu(&glyphes, "Croix = copier · Rond = annuler", false),
-            ]
-            .spacing(12),
-        )
-        .padding(18)
-        .width(Length::Fixed(560.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+                )),
+            ),
+            rows,
+            aide,
+        ];
+        menu_overlay(menu_panel(560.0, content))
     }
 
     /// Confirmation de mise à jour d'une copie existante mais plus ancienne.
@@ -10028,6 +10152,8 @@ impl App {
                 key_hint(&["Échap"], "retour"),
                 key_hint(&["J"], "jouer"),
                 key_hint(&["F"], "favori"),
+                key_hint(&["O"], "options"),
+                key_hint(&["F2"], "réglages"),
             ];
             if self.page_actions().contains(&PageAction::Gallery) {
                 aide = aide.push(key_hint(&["G"], "galerie"));
@@ -10157,6 +10283,30 @@ impl App {
     /// Lignes du menu « Tri », dans l'ordre affiché.
     fn sort_menu_entries(&self) -> Vec<SortMenuEntry> {
         sort_menu_entries(self.recent.is_empty())
+    }
+
+    /// Fait défiler le menu Options pour garder la sélection visible : la
+    /// hauteur de chaque ligne/entête est fixe (`art_menu_layout`), donc aucun
+    /// calcul de mise en page n'est nécessaire.
+    fn art_menu_scroll_task(&self) -> Task<Message> {
+        let entries = self.art_entries();
+        let (total, offsets) = art_menu_layout(&entries);
+        let Some(choice) = self.art_menu else {
+            return Task::none();
+        };
+        let Some(&y) = offsets.get(choice) else {
+            return Task::none();
+        };
+        let visible = total.min((self.viewport.1 - 260.0).max(240.0));
+        if total <= visible {
+            return Task::none();
+        }
+        let target = (y - (visible - MENU_ROW_HEIGHT) / 2.0)
+            .clamp(0.0, (total - visible).max(0.0));
+        operation::scroll_to(
+            Id::new(ART_MENU_SCROLL),
+            AbsoluteOffset { x: 0.0, y: target },
+        )
     }
 
     fn art_entries(&self) -> Vec<ArtMenuEntry> {
@@ -10617,23 +10767,7 @@ impl App {
                     Some(year) => format!("{}  ·  {year}", game.name),
                     None => game.name.clone(),
                 };
-                let line = container(
-                    row![
-                        text(label).size(17).width(Fill).color(if selected {
-                            Color::BLACK
-                        } else {
-                            TEXT
-                        }),
-                        text(if current { "✓" } else { "" })
-                            .size(14)
-                            .color(if selected { Color::BLACK } else { MUTED }),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .width(Fill)
-                .padding([9.0, 14.0])
-                .style(move |_| action_style(selected));
-
+                let line = menu_row(label, menu_check(current, selected), selected);
                 rows = rows.push(mouse_area(line).on_press(Message::IdentifyChoose(index)));
             }
             scrollable(rows)
@@ -10666,34 +10800,15 @@ impl App {
             .into()
         };
 
-        let panel = container(
-            column![
-                text(format!("Quel jeu est « {} » ?", menu.query))
-                    .size(18)
-                    .color(TEXT),
-                body,
-                help,
-            ]
-            .spacing(14),
-        )
-        .padding(20)
-        .width(Length::Fixed(700.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.78,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                format!("Quel jeu est « {} » ?", menu.query),
+                Some("Choisis le jeu correspondant sur SteamGridDB.".to_string()),
+            ),
+            body,
+            help,
+        ];
+        menu_overlay(menu_panel(700.0, content))
     }
 
     /// Prompt « date de sortie » : l'année tapée à la main (jeu absent de
@@ -12717,386 +12832,249 @@ impl App {
         let Some(choice) = self.shares_menu else {
             return Row::new().into();
         };
-        let mut rows = Column::new().spacing(6);
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
 
         // ligne 0 : revenir à toute la bibliothèque (et démonter)
         let selectionnee = choice == 0;
-        let ligne = container(
-            row![
-                text("Toute la bibliothèque")
-                    .size(18)
-                    .width(Fill)
-                    .color(if selectionnee { Color::BLACK } else { TEXT }),
-                text(if self.share_point.is_none() { "✓" } else { "" })
-                    .size(14)
-                    .color(if selectionnee { Color::BLACK } else { MUTED }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([9.0, 14.0])
-        .style(move |_| action_style(selectionnee));
+        let ligne = menu_row(
+            "Toute la bibliothèque",
+            menu_check(self.share_point.is_none(), selectionnee),
+            selectionnee,
+        );
         rows = rows.push(mouse_area(ligne).on_press(Message::SharesChoose(0)));
+        rows = rows.push(menu_separator());
+        rows = rows.push(menu_section("Postes qui partagent"));
 
         if self.shares_loading && self.shares.is_empty() {
-            rows = rows.push(container(text("Recherche des partages…").size(15).color(MUTED))
-                .padding([9.0, 14.0]));
+            rows = rows.push(
+                container(text("Recherche des partages…").size(14).color(MUTED))
+                    .padding([8.0, 12.0]),
+            );
         } else if self.shares.is_empty() {
             rows = rows.push(
                 container(
                     text("Aucun partage joignable (SSH indisponible ou rien de partagé)")
-                        .size(15)
+                        .size(14)
                         .color(MUTED),
                 )
-                .padding([9.0, 14.0]),
+                .padding([8.0, 12.0]),
             );
         }
 
         for (index, partage) in self.shares.iter().enumerate() {
             let selectionnee = choice == index + 1;
             let actif = self.share_nom.as_deref() == Some(partage.libelle().as_str());
-            let ligne = container(
-                row![
-                    text(partage.libelle())
-                        .size(18)
-                        .width(Fill)
-                        .color(if selectionnee { Color::BLACK } else { TEXT }),
-                    text(if actif { "●" } else { "" })
-                        .size(14)
-                        .color(if selectionnee { Color::BLACK } else { MUTED }),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Fill)
-            .padding([9.0, 14.0])
-            .style(move |_| action_style(selectionnee));
+            let ligne = menu_row(
+                partage.libelle(),
+                menu_check(actif, selectionnee),
+                selectionnee,
+            );
             rows = rows.push(
                 mouse_area(ligne).on_press(Message::SharesChoose(index + 1)),
             );
         }
 
-        let panel = container(
-            column![
-                text("Partages réseau").size(18).color(TEXT),
-                text("Les jeux du partage se lancent et se copient comme ceux d'un disque externe.")
-                    .size(13)
-                    .color(MUTED),
-                rows,
-            ]
-            .spacing(12),
-        )
-        .padding(18)
-        .width(Length::Fixed(430.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.55,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                "Partages réseau",
+                Some(
+                    "Les jeux du partage se lancent et se copient comme ceux d'un disque externe."
+                        .to_string(),
+                ),
+            ),
+            rows,
+        ];
+        menu_overlay(menu_panel(440.0, content))
     }
 
     fn view_menu_view(&self) -> Element<'_, Message> {
         let Some(choice) = self.view_menu else {
             return Row::new().into();
         };
-
-        let mut rows = Column::new().spacing(6);
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
+        rows = rows.push(menu_section("Affichage"));
         for (index, view) in VIEWS.iter().enumerate() {
             let selected = index == choice;
             let current = *view == self.config.view;
-            let line = container(
-                row![
-                    text(view_label(*view))
-                        .size(18)
-                        .width(Fill)
-                        .color(if selected { Color::BLACK } else { TEXT }),
-                    text(if current { "✓" } else { "" })
-                        .size(14)
-                        .color(if selected { Color::BLACK } else { MUTED }),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Fill)
-            .padding([9.0, 14.0])
-            .style(move |_| action_style(selected));
-
+            let line = menu_row(
+                view_label(*view),
+                menu_check(current, selected),
+                selected,
+            );
             rows = rows.push(mouse_area(line).on_press(Message::ViewMenuChoose(index)));
         }
 
-        // dernière ligne : la page RÉGLAGES (dossiers de jeux). Le launcher
-        // n'a pas de bouton libre sur la manette : elle vit donc dans ce menu,
-        // ouvert au triangle — et `F2` au clavier.
-        let reglages_selected = choice == VIEWS.len();
-        let ligne = container(
-            row![
-                text("Réglages…")
-                    .size(18)
-                    .width(Fill)
-                    .color(if reglages_selected { Color::BLACK } else { TEXT }),
-                text("▸")
-                    .size(14)
-                    .color(if reglages_selected { Color::BLACK } else { MUTED }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([9.0, 14.0])
-        .style(move |_| action_style(reglages_selected));
+        // Bibliothèque : options du jeu sélectionné, réglages, galerie et
+        // partages réseau. Chaque raccourci est rappelé sur sa ligne (O, F2) ;
+        // ces mêmes entrées restent atteignables à la manette.
+        rows = rows.push(menu_separator());
+        rows = rows.push(menu_section("Bibliothèque"));
+        let options_selected = choice == VIEWS.len();
+        let ligne = menu_row("Options du jeu…", menu_key("O"), options_selected);
         rows = rows.push(
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len())),
         );
-
-        // puis la galerie : captures d'écran, enregistrements, replays
-        let galerie_selected = choice == VIEWS.len() + 1;
-        let ligne = container(
-            row![
-                text("Galerie…")
-                    .size(18)
-                    .width(Fill)
-                    .color(if galerie_selected { Color::BLACK } else { TEXT }),
-                text("▸")
-                    .size(14)
-                    .color(if galerie_selected { Color::BLACK } else { MUTED }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([9.0, 14.0])
-        .style(move |_| action_style(galerie_selected));
+        let reglages_selected = choice == VIEWS.len() + 1;
+        let ligne = menu_row("Réglages…", menu_key("F2"), reglages_selected);
         rows = rows.push(
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 1)),
         );
-
-        // puis les partages réseau : les jeux d'un autre poste, montés à la
-        // volée par sshfs. La pastille dit qu'un partage est actif.
-        let partages_selected = choice == VIEWS.len() + 2;
-        let ligne = container(
-            row![
-                text("Partages réseau…")
-                    .size(18)
-                    .width(Fill)
-                    .color(if partages_selected { Color::BLACK } else { TEXT }),
-                text(if self.share_point.is_some() { "●" } else { "▸" })
-                    .size(14)
-                    .color(if partages_selected { Color::BLACK } else { MUTED }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([9.0, 14.0])
-        .style(move |_| action_style(partages_selected));
+        let galerie_selected = choice == VIEWS.len() + 2;
+        let ligne = menu_row(
+            "Galerie…",
+            menu_glyph("▸", galerie_selected, MUTED),
+            galerie_selected,
+        );
         rows = rows.push(
             mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 2)),
         );
+        let partages_selected = choice == VIEWS.len() + 3;
+        let actif = self.share_point.is_some();
+        let ligne = menu_row(
+            "Partages réseau…",
+            if actif {
+                menu_glyph("●", partages_selected, ACCENT)
+            } else {
+                menu_glyph("▸", partages_selected, MUTED)
+            },
+            partages_selected,
+        );
+        rows = rows.push(
+            mouse_area(ligne).on_press(Message::ViewMenuChoose(VIEWS.len() + 3)),
+        );
 
-        // titre : ce menu porte les trois vues, MAIS aussi les réglages, la
-        // galerie et les partages réseau — « Type de liste » ne décrivait
-        // qu'un tiers de son contenu (signalé le 01/12/2026)
-        let panel = container(column![text("Menu").size(18).color(TEXT), rows].spacing(12))
-            .padding(18)
-            .width(Length::Fixed(300.0))
-            .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                "Menu",
+                Some("Affichage, réglages et bibliothèque".to_string()),
+            ),
+            rows,
+        ];
+        menu_overlay(menu_panel(340.0, content))
     }
 
-    /// Menu « tri » (carré / X, `T`) : A→Z, récents, favoris — la même
-    /// présentation que le menu des vues, le tri courant coché.
+    /// Menu « tri » (carré / X, `T`) : A→Z, récents, favoris — même langage
+    /// visuel que le menu des vues, sections Ordre / Filtres / Historique.
     fn sort_menu_view(&self) -> Element<'_, Message> {
         let Some(choice) = self.sort_menu else {
             return Row::new().into();
         };
         let entries = self.sort_menu_entries();
 
-        let mut rows = Column::new().spacing(6);
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
+        let mut section = "";
         for (index, entry) in entries.iter().enumerate() {
+            let courante = sort_menu_section(*entry);
+            if courante != section {
+                if !section.is_empty() {
+                    rows = rows.push(menu_separator());
+                }
+                section = courante;
+                rows = rows.push(menu_section(section));
+            }
             let selected = index == choice;
-            let couleur = if selected { Color::BLACK } else { TEXT };
             let ligne = match entry {
-                SortMenuEntry::Sort(sort) => {
-                    let current = *sort == self.sort;
-                    container(
-                        row![
-                            text(sort.label()).size(18).width(Fill).color(couleur),
-                            text(if current { "✓" } else { "" })
-                                .size(14)
-                                .color(if selected { Color::BLACK } else { MUTED }),
-                        ]
-                        .align_y(Alignment::Center),
+                SortMenuEntry::Sort(sort) => menu_row(
+                    sort.label(),
+                    menu_check(*sort == self.sort, selected),
+                    selected,
+                ),
+                SortMenuEntry::Year => {
+                    let valeur = match self.year_filter {
+                        Some(year) => format!("{year}  ▸"),
+                        None => "toutes  ▸".to_string(),
+                    };
+                    let couleur = if selected {
+                        Color::BLACK
+                    } else if self.year_filter.is_some() {
+                        ACCENT
+                    } else {
+                        MUTED
+                    };
+                    menu_row(
+                        "Année",
+                        text(valeur).size(13).color(couleur).into(),
+                        selected,
                     )
                 }
-                // filtre d'année : ouvre son propre menu
-                SortMenuEntry::Year => container(
-                    row![
-                        text("Année").size(18).width(Fill).color(couleur),
-                        text(match self.year_filter {
-                            Some(year) => format!("{year}  ▸"),
-                            None => "toutes  ▸".to_string(),
-                        })
-                        .size(14)
-                        .color(if selected { Color::BLACK } else { MUTED }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
-                // portée : cycle sur place (tous → dossiers → disques)
-                SortMenuEntry::Scope => container(
-                    row![
-                        text("Bibliothèque").size(18).width(Fill).color(couleur),
-                        text(self.scope.label()).size(14).color(if selected {
-                            Color::BLACK
-                        } else if self.scope == Scope::Tous {
-                            MUTED
-                        } else {
-                            ACCENT
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
-                // effacement de l'historique : jamais proposé sur du vide
-                SortMenuEntry::Clear => container(
-                    text("Effacer les derniers lancés")
-                        .size(18)
-                        .color(if selected { Color::BLACK } else { MUTED }),
+                SortMenuEntry::Scope => {
+                    let couleur = if selected {
+                        Color::BLACK
+                    } else if self.scope == Scope::Tous {
+                        MUTED
+                    } else {
+                        ACCENT
+                    };
+                    menu_row(
+                        "Bibliothèque",
+                        text(self.scope.label()).size(13).color(couleur).into(),
+                        selected,
+                    )
+                }
+                SortMenuEntry::Clear => menu_row(
+                    "Effacer les derniers lancés",
+                    text("").size(13).into(),
+                    selected,
                 ),
             };
-            let ligne = ligne
-                .width(Fill)
-                .padding([9.0, 14.0])
-                .style(move |_| action_style(selected));
             rows = rows.push(mouse_area(ligne).on_press(Message::SortMenuChoose(index)));
         }
 
-        let panel = container(column![text("Tri").size(18).color(TEXT), rows].spacing(12))
-            .padding(18)
-            .width(Length::Fixed(300.0))
-            .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                "Tri",
+                Some("Ordre, filtres et historique".to_string()),
+            ),
+            rows,
+        ];
+        menu_overlay(menu_panel(340.0, content))
     }
 
-    /// Menu « Année » : filtre la bibliothèque sur la date de sortie. Les
-    /// années proposées sont celles **connues** (elles s'apprennent à
-    /// l'ouverture de la page d'un jeu), avec le nombre de jeux concernés.
+    /// Menu « Année » : filtre la bibliothèque sur la date de sortie, avec le
+    /// nombre de jeux concernés et une coche sans ambiguïté.
     fn year_menu_view(&self) -> Element<'_, Message> {
         let Some(choice) = self.year_menu else {
             return Row::new().into();
         };
         let years = self.known_years();
 
-        let mut rows = Column::new().spacing(6);
-        // « toutes » d'abord
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
         let all_selected = choice == 0;
-        let line = container(
-            row![
-                text("Toutes les années")
-                    .size(18)
-                    .width(Fill)
-                    .color(if all_selected { Color::BLACK } else { TEXT }),
-                text(if self.year_filter.is_none() {
-                    "✓"
-                } else {
-                    ""
-                })
-                .size(14)
-                .color(if all_selected { Color::BLACK } else { MUTED }),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([9.0, 14.0])
-        .style(move |_| action_style(all_selected));
+        let line = menu_row(
+            "Toutes les années",
+            menu_check(self.year_filter.is_none(), all_selected),
+            all_selected,
+        );
         rows = rows.push(mouse_area(line).on_press(Message::YearMenuChoose(0)));
+        if !years.is_empty() {
+            rows = rows.push(menu_separator());
+            rows = rows.push(menu_section("Années connues"));
+        }
 
         for (position, year) in years.iter().enumerate() {
             let selected = choice == position + 1;
             let current = self.year_filter == Some(*year);
-            let line = container(
-                row![
-                    text(format!("{year}"))
-                        .size(18)
-                        .width(Fill)
-                        .color(if selected { Color::BLACK } else { TEXT }),
-                    text(format!(
-                        "{}{}",
-                        self.year_count(*year),
-                        if current { " ✓" } else { "" }
-                    ))
-                    .size(14)
+            let trailing = row![
+                text(format!("{}", self.year_count(*year)))
+                    .size(13)
                     .color(if selected { Color::BLACK } else { MUTED }),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Fill)
-            .padding([9.0, 14.0])
-            .style(move |_| action_style(selected));
-
+                menu_check(current, selected),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into();
+            let line = menu_row(format!("{year}"), trailing, selected);
             rows = rows.push(mouse_area(line).on_press(Message::YearMenuChoose(position + 1)));
         }
 
-        let panel = container(
-            column![
-                text("Année de sortie").size(18).color(TEXT),
-                rows,
-                text("Les années s'apprennent en ouvrant la page d'un jeu.")
-                    .size(12)
-                    .color(MUTED),
-            ]
-            .spacing(12),
-        )
-        .padding(18)
-        .width(Length::Fixed(320.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                "Année de sortie",
+                Some("Les années s'apprennent en ouvrant la page d'un jeu.".to_string()),
+            ),
+            rows,
+        ];
+        menu_overlay(menu_panel(340.0, content))
     }
 
     fn art_menu_view(&self) -> Element<'_, Message> {
@@ -13127,10 +13105,18 @@ impl App {
             identity.is_some(),
         );
 
-        let mut rows = Column::new().spacing(6);
+        let mut rows = Column::new().spacing(MENU_ROWS_SPACING);
+        let mut section: Option<&'static str> = None;
         for (index, entry) in entries.iter().enumerate() {
+            let courante = art_menu_section(*entry);
+            if section != Some(courante) {
+                if section.is_some() {
+                    rows = rows.push(menu_separator());
+                }
+                section = Some(courante);
+                rows = rows.push(menu_section(courante));
+            }
             let selected = index == choice;
-            let couleur = if selected { Color::BLACK } else { TEXT };
             // les trois options de lancement se dessinent comme dans
             // l'overlay : interrupteur pour un état, valeur pour un cycle
             let ligne = match entry {
@@ -13140,149 +13126,97 @@ impl App {
                     } else {
                         ("Manettes en mode Xbox", options.xbox)
                     };
-                    container(
+                    menu_row(label, interrupteur(actif, selected), selected)
+                }
+                ArtMenuEntry::Resolution => {
+                    let arrow = if selected { Color::BLACK } else { MUTED };
+                    let valeur = if selected {
+                        Color::BLACK
+                    } else if options.resolution.is_some() {
+                        ACCENT
+                    } else {
+                        MUTED
+                    };
+                    menu_row(
+                        "Résolution forcée",
                         row![
-                            text(label).size(18).width(Fill).color(couleur),
-                            interrupteur(actif, selected),
+                            text("◀").size(13).color(arrow),
+                            text(options.resolution_label()).size(14).color(valeur),
+                            text("▶").size(13).color(arrow),
                         ]
-                        .align_y(Alignment::Center),
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .into(),
+                        selected,
                     )
                 }
-                ArtMenuEntry::Resolution => container(
-                    row![
-                        text("Résolution forcée").size(18).width(Fill).color(couleur),
-                        text("◀ ").size(14).color(if selected {
-                            Color::BLACK
-                        } else {
-                            MUTED
-                        }),
-                        text(options.resolution_label())
-                            .size(15)
-                            .color(if selected {
-                                Color::BLACK
-                            } else if options.resolution.is_some() {
-                                ACCENT
-                            } else {
-                                MUTED
-                            }),
-                        text(" ▶").size(14).color(if selected {
-                            Color::BLACK
-                        } else {
-                            MUTED
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
                 ArtMenuEntry::Kind(kind) => {
                     let slot = covers::ArtKind::ALL
                         .iter()
                         .position(|known| known == kind)
                         .unwrap_or(0);
-                    let mark = if marks[slot] { "✓" } else { "…" };
-                    container(
-                        row![
-                            text(kind.label()).size(18).width(Fill).color(couleur),
-                            text(mark).size(14).color(if selected {
-                                Color::BLACK
-                            } else {
-                                MUTED
-                            }),
-                        ]
-                        .align_y(Alignment::Center),
+                    let present = marks[slot];
+                    menu_row(
+                        kind.label(),
+                        menu_glyph(
+                            if present { "✓" } else { "…" },
+                            selected,
+                            if present { ACCENT } else { MUTED },
+                        ),
+                        selected,
                     )
                 }
-                ArtMenuEntry::Identify => container(
-                    row![
-                        // la marque est datée : le libellé dit l'état réel, et
-                        // Croix refait l'essai immédiatement
-                        text(if identity.is_none() && absent.is_some() {
-                            "Revérifier sur SteamGridDB"
-                        } else {
-                            "Identifier le jeu…"
-                        })
-                        .size(18)
-                        .width(Fill)
-                        .color(couleur),
-                        text(match (identity.is_some(), absent.is_some()) {
-                            (true, _) => "✓",
-                            (false, true) => "introuvable",
-                            _ => "",
-                        })
-                        .size(14)
-                        .color(if selected {
-                            Color::BLACK
-                        } else if absent.is_some() {
-                            DANGER
-                        } else {
-                            MUTED
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
+                ArtMenuEntry::Identify => {
+                    let label = if identity.is_none() && absent.is_some() {
+                        "Revérifier sur SteamGridDB"
+                    } else {
+                        "Identifier le jeu…"
+                    };
+                    let trailing: Element<'static, Message> =
+                        match (identity.is_some(), absent.is_some()) {
+                            (true, _) => menu_check(true, selected),
+                            (false, true) => container(
+                                text("introuvable")
+                                    .size(12.5)
+                                    .font(HELP_FONT)
+                                    .color(if selected { Color::BLACK } else { DANGER }),
+                            )
+                            .align_x(Alignment::End)
+                            .into(),
+                            _ => menu_check(false, selected),
+                        };
+                    menu_row(label, trailing, selected)
+                }
+                ArtMenuEntry::ResetAuto => menu_row(
+                    "Revenir à l'identification auto",
+                    menu_glyph("↺", selected, MUTED),
+                    selected,
                 ),
-                ArtMenuEntry::ResetAuto => container(
-                    row![
-                        text("Revenir à l'identification auto")
-                            .size(18)
-                            .width(Fill)
-                            .color(couleur),
-                        text("↺").size(14).color(if selected {
-                            Color::BLACK
-                        } else {
-                            MUTED
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
+                ArtMenuEntry::Copier => menu_row(
+                    "Copier le jeu…",
+                    menu_glyph("▸", selected, MUTED),
+                    selected,
                 ),
-                ArtMenuEntry::Copier => container(
-                    row![
-                        text("Copier le jeu…").size(18).width(Fill).color(couleur),
-                        text("▸").size(14).color(if selected { Color::BLACK } else { MUTED }),
-                    ]
-                    .align_y(Alignment::Center),
+                ArtMenuEntry::Date => {
+                    let valeur = year.map(|year| year.to_string()).unwrap_or_default();
+                    let couleur_date = if selected { Color::BLACK } else { MUTED };
+                    menu_row(
+                        "Date de sortie…",
+                        text(valeur).size(13).color(couleur_date).into(),
+                        selected,
+                    )
+                }
+                ArtMenuEntry::RefreshArt => menu_row(
+                    "Mettre à jour les visuels",
+                    menu_glyph("↺", selected, MUTED),
+                    selected,
                 ),
-                ArtMenuEntry::Date => container(
-                    row![
-                        text("Date de sortie…").size(18).width(Fill).color(couleur),
-                        text(year.map(|year| year.to_string()).unwrap_or_default())
-                            .size(14)
-                            .color(if selected { Color::BLACK } else { MUTED }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
-                ArtMenuEntry::RefreshArt => container(
-                    row![
-                        text("Mettre à jour les visuels")
-                            .size(18)
-                            .width(Fill)
-                            .color(couleur),
-                        text("↺").size(14).color(if selected {
-                            Color::BLACK
-                        } else {
-                            MUTED
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
-                ),
-                ArtMenuEntry::RefreshDescription => container(
-                    row![
-                        text("Rafraîchir la description")
-                            .size(18)
-                            .width(Fill)
-                            .color(couleur),
-                        text("↺").size(14).color(if selected {
-                            Color::BLACK
-                        } else {
-                            MUTED
-                        }),
-                    ]
-                    .align_y(Alignment::Center),
+                ArtMenuEntry::RefreshDescription => menu_row(
+                    "Rafraîchir la description",
+                    menu_glyph("↺", selected, MUTED),
+                    selected,
                 ),
             };
-            let ligne = ligne
-                .width(Fill)
-                .padding([9.0, 14.0])
-                .style(move |_| action_style(selected));
-
             rows = rows.push(mouse_area(ligne).on_press(Message::ArtMenuChoose(index)));
         }
 
@@ -13302,45 +13236,57 @@ impl App {
             },
         };
 
-        let glyphes: Vec<(&image::Handle, &'static str)> = vec![
-            (&self.glyphs.confirm, "Valider"),
-            (&self.glyphs.back, "Fermer"),
-        ];
-        let aide = if identity.is_none() && absent.is_some() {
-            "Croix = revérifier maintenant · Rond = fermer · les réglages de lancement sont propres à ce poste"
+        let verifier = identity.is_none() && absent.is_some();
+        let note = if verifier {
+            "Revérifier relance l'identification ; réglages propres à ce poste."
         } else {
-            "Croix = choisir ou basculer · Rond = fermer · les réglages de lancement sont propres à ce poste"
+            "Réglages de lancement propres à ce poste."
+        };
+        let aide: Element<'_, Message> = if self.pad_hints() {
+            column![
+                row![
+                    hint(
+                        self.glyphs.confirm.clone(),
+                        if verifier { "Revérifier" } else { "Valider" }
+                    ),
+                    hint(self.glyphs.back.clone(), "Fermer"),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center),
+                text(note).size(12).color(MUTED),
+            ]
+            .spacing(8)
+            .into()
+        } else {
+            column![
+                row![
+                    key_hint(&["↑↓"], "naviguer"),
+                    key_hint(&["Entrée"], if verifier { "revérifier" } else { "choisir" }),
+                    key_hint(&["Échap"], "fermer"),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center),
+                text(note).size(12).color(MUTED),
+            ]
+            .spacing(8)
+            .into()
         };
 
-        let panel = container(
-            column![
-                text(format!("Options de « {} »", short(&game.name, 38)))
-                    .size(18)
-                    .color(TEXT),
-                text(believed).size(12).color(MUTED),
-                rows,
-                self.aide_menu(&glyphes, aide, false),
-            ]
-            .spacing(12),
-        )
-        .padding(18)
-        .width(Length::Fixed(380.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.6,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let (total_h, _) = art_menu_layout(&entries);
+        let visible_h = total_h.min((self.viewport.1 - 260.0).max(240.0));
+        let rows_scroll = scrollable(rows)
+            .id(Id::new(ART_MENU_SCROLL))
+            .style(barre_style(self.barre))
+            .height(Length::Fixed(visible_h));
+        let content = column![
+            menu_title(
+                format!("Options de « {} »", short(&game.name, 38)),
+                Some(believed),
+            ),
+            rows_scroll,
+            aide,
+        ];
+        menu_overlay(menu_panel(420.0, content))
     }
 
     /// Menu « choisir une image » : vignettes SteamGridDB du jeu sélectionné.
@@ -13450,8 +13396,8 @@ impl App {
             .push(
                 mouse_area(
                     container(text("Identifier le jeu").size(14).color(TEXT))
-                        .padding([5.0, 12.0])
-                        .style(|_| action_style(false)),
+                        .padding([6.0, 12.0])
+                        .style(|_| menu_row_style(false)),
                 )
                 .on_press(Message::IdentifyOpen),
             )
@@ -13462,41 +13408,22 @@ impl App {
         barre = barre.push(
             mouse_area(
                 container(text("Choisir un fichier…").size(14).color(TEXT))
-                    .padding([5.0, 12.0])
-                    .style(|_| action_style(false)),
+                    .padding([6.0, 12.0])
+                    .style(|_| menu_row_style(false)),
             )
             .on_press(Message::PickerFile),
         );
 
-        let panel = container(
-            column![
-                text(format!("{} de « {} »", picker.kind.label(), picker.name))
-                    .size(18)
-                    .color(TEXT),
-                body,
-                barre,
-                help,
-            ]
-            .spacing(14),
-        )
-        .padding(20)
-        .width(Length::Fixed(860.0))
-        .style(|_| picker_panel_style());
-
-        container(panel)
-            .width(Fill)
-            .height(Fill)
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.78,
-                    ..Color::BLACK
-                })),
-                ..container::Style::default()
-            })
-            .into()
+        let content = column![
+            menu_title(
+                format!("{} de « {} »", picker.kind.label(), picker.name),
+                Some("Choisis une image ou un fichier local.".to_string()),
+            ),
+            body,
+            barre,
+            help,
+        ];
+        menu_overlay(menu_panel(860.0, content))
     }
 
     fn grid(&self) -> Column<'_, Message> {
@@ -14170,6 +14097,8 @@ impl App {
                 key_hint(&["V"], "vue"),
                 key_hint(&["−", "+"], "taille"),
                 key_hint(&["T"], "tri"),
+                key_hint(&["O"], "options"),
+                key_hint(&["F2"], "réglages"),
                 key_hint(&["F"], "plein écran"),
                 key_hint(&["Échap"], if self.share_point.is_some() { "bibliothèque" } else { "quitter" }),
             ]
@@ -14183,6 +14112,8 @@ impl App {
                 key_hint(&["V"], "vue"),
                 key_hint(&["−", "+"], "taille"),
                 key_hint(&["T"], "tri"),
+                key_hint(&["O"], "options"),
+                key_hint(&["F2"], "réglages"),
                 key_hint(&["F"], "plein écran"),
             ]
             .spacing(16)
@@ -14651,6 +14582,28 @@ const GALERIE_CHROME: f32 = 178.0;
 /// Durée du fondu d'apparition des menus et de la galerie (secondes).
 const FONDU_MENUS: f32 = 0.18;
 
+/// Capuchon de touche (clavier) : même dessin dans les aides et dans les
+/// menus, pour que le raccourci se reconnaisse partout.
+fn key_cap(key: &'static str) -> Element<'static, Message> {
+    container(text(key).size(12).font(HELP_FONT).color(TEXT))
+        .padding(Padding {
+            top: 2.0,
+            right: 7.0,
+            bottom: 3.0,
+            left: 7.0,
+        })
+        .style(|_| container::Style {
+            background: Some(Background::Color(CELL_BG)),
+            border: Border {
+                color: CELL_BORDER,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
 /// Pastille de touche, l'équivalent clavier de [`hint`] : un capuchon arrondi
 /// portant le nom de la touche, puis l'action. Les aides au clavier étaient de
 /// longues phrases en texte nu, à côté des glyphes de manette — même langage
@@ -14658,24 +14611,7 @@ const FONDU_MENUS: f32 = 0.18;
 fn key_hint(keys: &'static [&'static str], label: &'static str) -> Element<'static, Message> {
     let mut caps = Row::new().spacing(4).align_y(Alignment::Center);
     for key in keys {
-        caps = caps.push(
-            container(text(*key).size(12).font(HELP_FONT).color(TEXT))
-                .padding(Padding {
-                    top: 2.0,
-                    right: 7.0,
-                    bottom: 3.0,
-                    left: 7.0,
-                })
-                .style(|_| container::Style {
-                    background: Some(Background::Color(CELL_BG)),
-                    border: Border {
-                        color: CELL_BORDER,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-        );
+        caps = caps.push(key_cap(key));
     }
 
     row![
@@ -14684,6 +14620,191 @@ fn key_hint(keys: &'static [&'static str], label: &'static str) -> Element<'stat
     ]
     .spacing(6)
     .align_y(Alignment::Center)
+    .into()
+}
+
+// --- menus (langage visuel commun) -----------------------------------------
+
+/// Voile et centrage communs à tous les menus : panneau centré sur fond
+/// assombri, aucun changement de forme d'un rendu à l'autre.
+fn menu_overlay<'a>(panel: Element<'a, Message>) -> Element<'a, Message> {
+    container(panel)
+        .width(Fill)
+        .height(Fill)
+        .padding(24)
+        .center_x(Fill)
+        .center_y(Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.64,
+                ..Color::BLACK
+            })),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Cadre de panneau de menu : largeur fixe, marges régulières, même habillage
+/// que les prompts (`picker_panel_style`).
+fn menu_panel<'a>(width: f32, content: Column<'a, Message>) -> Element<'a, Message> {
+    container(content.spacing(8))
+        .padding(Padding {
+            top: 16.0,
+            right: 16.0,
+            bottom: 14.0,
+            left: 16.0,
+        })
+        .width(Length::Fixed(width))
+        .style(|_| picker_panel_style())
+        .into()
+}
+
+/// En-tête de menu : barre d'accent, titre lisible, sous-titre gris optionnel.
+fn menu_title(title: impl Into<String>, subtitle: Option<String>) -> Element<'static, Message> {
+    let bar = container(Row::new())
+        .width(Length::Fixed(4.0))
+        .height(Length::Fixed(20.0))
+        .style(|_| container::Style {
+            background: Some(Background::Color(ACCENT)),
+            border: Border {
+                radius: 2.0.into(),
+                ..Border::default()
+            },
+            ..container::Style::default()
+        });
+    let mut head = Column::new().spacing(4);
+    head = head.push(
+        row![bar, text(title.into()).size(19).color(TEXT)]
+            .spacing(10)
+            .align_y(Alignment::Center),
+    );
+    if let Some(subtitle) = subtitle {
+        head = head.push(
+            container(text(subtitle).size(12.5).color(MUTED)).padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 14.0,
+            }),
+        );
+    }
+    head.into()
+}
+
+/// En-tête de groupe non sélectionnable (les lignes réelles gardent leurs
+/// indices : seul l'affichage est découpé).
+fn menu_section(label: &'static str) -> Element<'static, Message> {
+    container(text(label).size(10.5).font(HELP_FONT).color(ACCENT))
+        .width(Fill)
+        .height(Length::Fixed(MENU_SECTION_HEIGHT))
+        .padding(Padding {
+            top: 0.0,
+            right: 12.0,
+            bottom: 3.0,
+            left: 12.0,
+        })
+        .align_y(Alignment::End)
+        .into()
+}
+
+/// Filet discret entre deux groupes logiques.
+fn menu_separator() -> Element<'static, Message> {
+    container(
+        container(Row::new())
+            .width(Fill)
+            .height(Length::Fixed(1.0))
+            .style(|_| container::Style {
+                background: Some(Background::Color(CELL_BORDER)),
+                ..container::Style::default()
+            }),
+    )
+    .width(Fill)
+    .height(Length::Fixed(MENU_SEPARATOR_HEIGHT))
+    .padding(Padding {
+        top: 0.0,
+        right: 2.0,
+        bottom: 0.0,
+        left: 2.0,
+    })
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Ligne de menu : surface constante, accent sur la sélection, coins de carte
+/// (et non pilule) pour se distinguer des pastilles d'action de la page.
+fn menu_row_style(selected: bool) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(if selected { ACCENT } else { CELL_BG })),
+        border: Border {
+            color: if selected {
+                ACCENT
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.06)
+            },
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+/// Ligne de menu prête à cliquer : libellé à gauche, état/valeur/raccourci à
+/// droite, sélection en accent.
+fn menu_row(
+    label: impl Into<String>,
+    trailing: Element<'static, Message>,
+    selected: bool,
+) -> Element<'static, Message> {
+    container(
+        row![
+            text(label.into())
+                .size(16.5)
+                .width(Fill)
+                .color(if selected { Color::BLACK } else { TEXT }),
+            trailing,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .width(Fill)
+    .height(Length::Fixed(MENU_ROW_HEIGHT))
+    .padding([0.0, 12.0])
+    .align_y(Alignment::Center)
+    .style(move |_| menu_row_style(selected))
+    .into()
+}
+
+/// État coché d'une ligne (`✓` accentué, case réservée même vide pour aligner
+/// les lignes). Sur la sélection, le symbole passe en noir pour rester lisible.
+fn menu_check(current: bool, selected: bool) -> Element<'static, Message> {
+    container(
+        text(if current { "✓" } else { "" })
+            .size(14)
+            .font(HELP_FONT)
+            .color(if selected { Color::BLACK } else { ACCENT }),
+    )
+    .width(Length::Fixed(22.0))
+    .align_x(Alignment::End)
+    .into()
+}
+
+/// Rappel de raccourci clavier posé sur une ligne de menu (capuchon identique
+/// à l'aide du pied de page).
+fn menu_key(key: &'static str) -> Element<'static, Message> {
+    key_cap(key)
+}
+
+/// Glyphe d'état ou d'action à droite d'une ligne de menu, dans la même case
+/// réservée que `menu_check` (alignement régulier d'une ligne à l'autre).
+fn menu_glyph(symbol: &'static str, selected: bool, unselected: Color) -> Element<'static, Message> {
+    container(
+        text(symbol)
+            .size(14)
+            .font(HELP_FONT)
+            .color(if selected { Color::BLACK } else { unselected }),
+    )
+    .width(Length::Fixed(22.0))
+    .align_x(Alignment::End)
     .into()
 }
 
@@ -15088,11 +15209,16 @@ fn action_style(selected: bool) -> container::Style {
 
 fn picker_panel_style() -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgb(0.06, 0.07, 0.10))),
+        background: Some(Background::Color(Color::from_rgb(0.055, 0.064, 0.09))),
         border: Border {
-            color: ACCENT,
+            color: Color::from_rgba(0.31, 0.60, 1.0, 0.38),
             width: 1.0,
-            radius: 18.0.into(),
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
         },
         ..container::Style::default()
     }
@@ -15389,6 +15515,94 @@ mod tests {
             .unwrap();
         assert_eq!(manuel.get(rang - 1), Some(&ArtMenuEntry::Identify));
         assert_eq!(manuel.get(rang + 1), Some(&ArtMenuEntry::Date));
+    }
+
+    #[test]
+    fn options_groupees_par_theme() {
+        let entries = art_menu_entries(Kind::Wgp, true, true, true, true);
+        let mut themes: Vec<&str> = Vec::new();
+        for entry in &entries {
+            let theme = art_menu_section(*entry);
+            if themes.last().copied() != Some(theme) {
+                assert!(!themes.contains(&theme), "thème {theme} coupé");
+                themes.push(theme);
+            }
+        }
+        assert_eq!(
+            themes,
+            vec![
+                "Visuels",
+                "Identification",
+                "Fiche et données",
+                "Copie",
+                "Lancement"
+            ]
+        );
+        // sans copie ni gamescope : les thèmes restants restent contigus
+        let sans = art_menu_entries(Kind::Lgp, false, false, false, false);
+        let mut themes: Vec<&str> = Vec::new();
+        for entry in &sans {
+            let theme = art_menu_section(*entry);
+            if themes.last().copied() != Some(theme) {
+                assert!(!themes.contains(&theme), "thème {theme} coupé");
+                themes.push(theme);
+            }
+        }
+        assert_eq!(
+            themes,
+            vec!["Visuels", "Identification", "Fiche et données", "Lancement"]
+        );
+        // géométrie du défilement : une ordonnée par entrée, croissante, et
+        // une hauteur totale qui contient la dernière ligne
+        let (hauteur, offsets) = art_menu_layout(&entries);
+        assert_eq!(offsets.len(), entries.len());
+        for fenetre in offsets.windows(2) {
+            assert!(fenetre[1] > fenetre[0], "ordonnées croissantes");
+        }
+        assert!(hauteur >= offsets.last().copied().unwrap_or(0.0) + MENU_ROW_HEIGHT);
+    }
+
+    #[test]
+    fn tri_groupe_en_sections_contigues() {
+        let entries = sort_menu_entries(false);
+        let sections: Vec<&str> = entries
+            .iter()
+            .map(|entry| sort_menu_section(*entry))
+            .collect();
+        assert_eq!(sections.first(), Some(&"Ordre"));
+        assert!(sections.contains(&"Filtres"));
+        assert_eq!(sections.last(), Some(&"Historique"));
+        let mut vues: Vec<&str> = Vec::new();
+        for section in &sections {
+            if vues.last().copied() != Some(*section) {
+                assert!(!vues.contains(section), "section {section} coupée");
+                vues.push(section);
+            }
+        }
+        assert_eq!(vues, vec!["Ordre", "Filtres", "Historique"]);
+        let vide = sort_menu_entries(true);
+        assert!(
+            !vide
+                .iter()
+                .any(|entry| sort_menu_section(*entry) == "Historique")
+        );
+    }
+
+    #[test]
+    fn raccourcis_communs_liste_et_page() {
+        assert_eq!(raccourci_commun("o"), Some(RaccourciCommun::Options));
+        assert_eq!(raccourci_commun("O"), Some(RaccourciCommun::Options));
+        assert!(raccourci_commun("f").is_none());
+        assert!(raccourci_commun("t").is_none());
+        assert!(raccourci_commun("/").is_none());
+        assert!(matches!(
+            message_raccourci(RaccourciCommun::Options),
+            Message::ArtMenuOpen
+        ));
+        assert!(matches!(
+            message_raccourci(RaccourciCommun::Reglages),
+            Message::SettingsOpen
+        ));
     }
 
     #[test]

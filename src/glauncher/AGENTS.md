@@ -193,8 +193,11 @@ l'**écran du jeu**, l'accès aux **manettes** et l'**entretien** (scan des disq
 externes, oubli des jeux disparus). Sept sections titrées (Dossiers de jeux /
 Sortie / Son / Réseau / Manettes / Affichage / Entretien), les en-têtes n'étant pas
 sélectionnables ; le compteur « position / total » et l'aide contextuelle
-suivent la ligne. Ouverture : `F2` au clavier, ou le menu des vues (triangle) →
-« Réglages… » — aucun bouton manette n'était libre.
+suivent la ligne. Ouverture : `F2` au clavier depuis la bibliothèque **et**
+depuis la page d'un jeu, ou le menu des vues (triangle) → « Réglages… »
+(raccourci `F2` rappelé sur la ligne) — aucun bouton manette n'était libre.
+Le pied de page et l'aide de la page d'un jeu affichent aussi `F2 réglages`
+et `O options`.
 
 - **Liste** : « Ajouter un dossier… » puis les dossiers de `config.game_dirs`.
   `Croix`/Entrée choisit, `Carré` **arme** le retrait, `Rond`/Échap ferme.
@@ -1606,10 +1609,16 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   SteamGridDB le **premier** de chaque liste (`Query::Auto` → `client.top` :
   cover, héros, logo, icône) ; l'icône SteamGridDB remplace celle du paquet
   (`picked`). Une ligne mène au menu d'images du
-  type choisi. **Aucun raccourci** n'ouvre ce menu depuis la liste, ni depuis la
-  page (retiré le 20/11 : `C` sur la liste, puis `I`/`G`/`H`/`L`/`C`/`R`/`D` et
-  les boutons manette Y/X sur la page) : le bouton de la page est le seul
-  chemin. Le menu d'image
+  type choisi. **Raccourci `O`** (29/12/2026) : depuis la bibliothèque il ouvre la page du
+  jeu sélectionné puis ce menu directement ; depuis la page d'un jeu il ouvre
+  le menu par-dessus, sans perdre la page. Le menu des vues propose aussi une
+  ligne « Options du jeu… » avec le rappel `O` (et « Réglages… » avec `F2`).
+  À la manette, le chemin reste le bouton `Options ▸` de la page (les mêmes
+  entrées, y compris « Options du jeu… » dans le menu des vues). Le menu est
+  **groupé par thème** avec en-têtes non sélectionnables (`art_menu_section` :
+  Visuels, Identification, Fiche et données, Copie, Lancement) et séparateurs ;
+  les indices de navigation restent ceux des seules entrées réelles. Le menu
+  d'image
   propose **tous** les candidats SGDB **dans l'ordre du site** (`score_desc`,
   toutes pages confondues, sans plafond — la 1re proposition est la 1re image
   de la page steamgriddb.com du jeu), vignettes aux proportions
@@ -1971,10 +1980,13 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (Start est le geste fréquent, et son glyphe est explicite). `BTN_WEST`
   (X/Carré) ouvre aussi le tri. **Le bouton qui a ouvert un menu le referme**
   (Start sur les vues, Triangle/Carré sur le tri, `T` au clavier) : appuyer
-  deux fois ne laisse pas un menu ouvert. **Aucun raccourci n'ouvre les visuels depuis la
-  liste** : ils se changent uniquement depuis la page d'un jeu, et sur la page
-  seuls la croix gauche/droite, A et B agissent (« Options ▸ » est une
-  pastille comme les autres). Dans les menus qui suivent (images, identification,
+  deux fois ne laisse pas un menu ouvert. Le menu des vues porte désormais
+  aussi « Options du jeu… » (rappel `O`) ; au clavier, `O` ouvre le menu
+  Options depuis la liste comme depuis la page, `F2` les Réglages depuis les
+  deux (`raccourci_commun`/`message_raccourci`, testés). À la manette, sur la
+  page seuls la croix gauche/droite, A et B agissent (« Options ▸ » est une
+  pastille comme les autres) et le menu des vues reste le chemin par boutons.
+  Dans les menus qui suivent (images, identification,
   « remplacer les visuels ? »), A valide le choix courant et B l'annule —
   « Choisir un fichier… » s'ouvre au clavier (`F`) ou avec Carré/X et mène au
   sélecteur maison, pilotable à la manette. Glyphes Xbox ou PlayStation selon
@@ -2043,7 +2055,30 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   **Lato embarquée** (`app::HELP_FONT`, `assets/fonts/Lato-Regular.ttf`, OFL) :
   la sans-serif système change d'un poste à l'autre. Le titre « glauncher » a
   disparu de son côté (l'en-tête n'existe plus). Le libellé de tri est
-  « **Récents** » (majuscule, demandé le 20/11).
+  « **Récents** » (majuscule, demandé le 20/11). L'aide au clavier rappelle
+  `O options` et `F2 réglages` (absent des variantes manette, où le chemin
+  reste les boutons/menus).
+- **Menus — langage visuel commun** (29/12/2026) : tous les menus (vues, Tri,
+  Année, Partages réseau, Options d'un jeu, menu d'image `picker`, Copie,
+  Identification) passent par les mêmes helpers : `menu_overlay` (voile +
+  centrage), `menu_panel` (largeur fixe, marges régulières, `picker_panel_style`
+  à bord d'accent discret, coins 16 px et ombre portée), `menu_title` (barre
+  d'accent + titre + sous-titre), `menu_section` (en-têtes de groupe non
+  sélectionnables), `menu_separator`, `menu_row`/`menu_row_style` (ligne en
+  carte arrondie 10 px, accent sur la sélection, noir sur accent), `menu_check`
+  (`✓` accentué, case réservée pour aligner les lignes), `menu_glyph` et
+  `menu_key` (capuchon clavier identique à `key_hint`). Le Tri est découpé en
+  Ordre / Filtres / Historique (`sort_menu_section`), l'Année en « Toutes les
+  années » / années connues, les Partages en bibliothèque / postes. Aucune
+  mise en page par image : seuls les fondus existants (`overlay_fade`,
+  `FONDU_MENUS` 0,18 s) animent l'ouverture, et la navigation clavier/manette
+  (`Nav`/`Choose`/`Pick`) reste complète. Le menu Options dépasse un écran
+  720p une fois groupé : il est **défilant** (hauteurs fixes `MENU_ROW_HEIGHT`/
+  `MENU_SECTION_HEIGHT`/`MENU_SEPARATOR_HEIGHT`, `art_menu_layout`,
+  `art_menu_scroll_task` recentre la sélection à chaque déplacement ; hauteur
+  bornée par `viewport.1 - 260`, `ART_MENU_SCROLL`). Preuve : tests purs
+  `options_groupees_par_theme`, `tri_groupe_en_sections_contigues` et
+  `raccourcis_communs_liste_et_page`.
 - **Touches MAINTENUES ignorées au clavier** : le noyau répète `KeyPressed`
   (auto-repeat X11/Wayland) ; sans garde, un `T` un peu long basculait le tri
   deux fois (constaté 20/11). La navigation clavier n'a jamais été répétée, donc
