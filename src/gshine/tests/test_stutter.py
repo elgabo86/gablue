@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MEDIA = (ROOT / "src" / "media.rs").read_text(encoding="utf-8")
+MEDIA = (ROOT / "core" / "src" / "media.rs").read_text(encoding="utf-8")
 APP = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
 
 
@@ -27,9 +27,9 @@ class TestEncodeurEtTransport(unittest.TestCase):
         # Débit piloté par Gshine (pas de REMB/WebRTC), ajusté à chaud par
         # commande au helper sans recréer/relancer pipewiresrc.
         self.assertIn("bitrate=", MEDIA)
-        helper = (ROOT / "src" / "gst_helper.py").read_text(encoding="utf-8")
+        helper = (ROOT / "core" / "src" / "gst_helper.py").read_text(encoding="utf-8")
         self.assertIn('enc.set_property("bitrate"', helper)
-        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        srv = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         self.assertIn("spawn_video_encoder", srv)
         self.assertIn("force_key", srv)
         self.assertIn('format!("bitrate {}\\n"', srv)
@@ -77,7 +77,7 @@ class TestEncodeurEtTransport(unittest.TestCase):
             self.assertIn(needle, adaptive)
 
     def test_stats_serveur_desactivees_sans_overlay(self) -> None:
-        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        srv = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         for needle in (
             "stream_stats: AtomicBool",
             "set_stream_stats",
@@ -118,7 +118,7 @@ class TestEncodeurEtTransport(unittest.TestCase):
             "wsAudioDropped",
         ):
             self.assertIn(needle, APP)
-        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        srv = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         self.assertIn("WS_AUDIO_MAX_AGE_MS", srv)
         self.assertIn("stale_audio_packet", srv)
 

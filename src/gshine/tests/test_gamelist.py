@@ -116,7 +116,7 @@ class TestScanApi(unittest.TestCase):
     def test_serveur_et_page_exposent_la_liste(self) -> None:
         js = (ROOT / "web/app.js").read_text(encoding="utf-8")
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
-        server = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        server = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         self.assertIn("/api/games", server)
         self.assertIn("gamelist::list_games_value", server)
         self.assertIn("/api/games", js)

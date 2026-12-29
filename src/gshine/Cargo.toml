@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "core", "remote"]
+resolver = "2"
+
 [package]
 name = "gshine"
 version = "0.1.0"
@@ -22,3 +26,4 @@ percent-encoding = "2"
 toml = "0.8"
 serde_urlencoded = "0.7"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
+gshine-core = { path = "core" }

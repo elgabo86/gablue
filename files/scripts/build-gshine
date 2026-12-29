@@ -1,8 +1,10 @@
 #!/usr/bin/bash
 
-# Compilation de Gshine (serveur Rust de streaming de jeux) dans l'étape
-# "gshine-build". Le binaire est déposé dans /out : l'étape finale le copie
-# par COPY --from, donc la toolchain Rust (~300 Mo) n'entre jamais dans l'image.
+# Compilation de Gshine et gremote (workspace Rust de streaming) dans l'étape
+# "gshine-build". Les binaires sont déposés dans /out : l'étape finale les
+# copie par COPY --from, donc la toolchain Rust (~300 Mo) n'entre jamais dans
+# l'image. Le workspace partage le cœur de streaming (`core/`) entre Gshine
+# (jeux) et gremote (bureau distant : serveur KWin + client natif).
 
 set -eoux pipefail
 
@@ -12,11 +14,17 @@ set -eoux pipefail
 dnf5 -y install cargo rust gcc cmake perl
 
 # --locked : Cargo.lock est dans le dépôt, la résolution ne bouge pas.
+# --workspace : construit le paquet racine (gshine), le cœur (`gshine-core`)
+# et le paquet `gremote-stream` (binaires gremote-streamd et gremote-client).
 # `assets/` est copié avec les sources : l'icône du tray est embarquée par
 # include_bytes!, absente = échec de compilation. `web/` et `tunnel.sh` sont
 # installés séparément par le Containerfile dans /usr/share/gshine/.
-cargo build --release --locked --manifest-path /build/Cargo.toml
+cargo build --release --locked --workspace --manifest-path /build/Cargo.toml
 
 install -Dm755 /build/target/release/gshine /out/gshine
+install -Dm755 /build/target/release/gremote-streamd /out/gremote-streamd
+install -Dm755 /build/target/release/gremote-client /out/gremote-client
 
 echo "gshine compilé : $(stat -c %s /out/gshine) octets"
+echo "gremote-streamd compilé : $(stat -c %s /out/gremote-streamd) octets"
+echo "gremote-client compilé : $(stat -c %s /out/gremote-client) octets"

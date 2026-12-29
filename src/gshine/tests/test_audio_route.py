@@ -54,14 +54,14 @@ class TestRouteGameAudio(unittest.TestCase):
         body = MGR[start:end]
         self.assertIn("let Some(sink_serial) = sink_serial else", body)
         self.assertIn("return Vec::new()", body)
-        start = MGR.index("pub fn route_game_audio(root_pid")
+        start = MGR.index("pub fn route_game_audio(")
         end = MGR.index("\n}\n", start)
         body = MGR[start:end]
         self.assertIn('if sink_name.is_empty()', body)
         self.assertIn("return Vec::new()", body)
 
     def test_pw_dump_en_erreur(self) -> None:
-        start = MGR.index("pub fn route_game_audio(root_pid")
+        start = MGR.index("pub fn route_game_audio(")
         end = MGR.index("\n}\n", start)
         body = MGR[start:end]
         self.assertIn("pw-dump", body)

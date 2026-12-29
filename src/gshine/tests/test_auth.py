@@ -22,8 +22,8 @@ import websockets
 
 from rust_common import GshineServer, ensure_built
 
-AUTH_RS = (ROOT / "src" / "auth.rs").read_text(encoding="utf-8")
-SERVER_RS = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+AUTH_RS = ((ROOT / "src" / "auth.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "auth.rs").read_text(encoding="utf-8"))
+SERVER_RS = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 MAIN_RS = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
 
 

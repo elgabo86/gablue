@@ -13,10 +13,10 @@ for _p in (ROOT, TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-MEDIA = (ROOT / "src" / "media.rs").read_text(encoding="utf-8")
+MEDIA = (ROOT / "core" / "src" / "media.rs").read_text(encoding="utf-8")
 MGR = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
 PAD = (ROOT / "src" / "gamepad.rs").read_text(encoding="utf-8")
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 MAIN = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
 APP = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
 
@@ -70,7 +70,7 @@ class TestLatenceVideo(unittest.TestCase):
         self.assertIn("if ctl.closed.load", SERVER)
 
     def test_helper_force_key_sans_restart_encodeur(self) -> None:
-        helper = (ROOT / "src" / "gst_helper.py").read_text(encoding="utf-8")
+        helper = (ROOT / "core" / "src" / "gst_helper.py").read_text(encoding="utf-8")
         self.assertIn("video_event_new_upstream_force_key_unit", helper)
         self.assertIn("parse.send_event", helper)
         self.assertIn('include_str!("gst_helper.py")', MEDIA)

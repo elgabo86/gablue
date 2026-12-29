@@ -6,6 +6,7 @@ use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::util::token_urlsafe;
+use gshine_core::auth::constant_eq;
 
 pub const COOKIE_NAME: &str = "gshine_session";
 
@@ -67,16 +68,6 @@ fn now_epoch() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
-}
 
 impl AuthManager {
     pub fn new(

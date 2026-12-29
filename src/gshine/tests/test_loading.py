@@ -19,7 +19,7 @@ import server  # noqa: E402
 class TestFinNaturelle(unittest.TestCase):
     def test_fin_naturelle_rust(self) -> None:
         mgr = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
-        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        srv = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         for needle in (
             "poll_exit",
             "last_exit_code",
@@ -121,7 +121,7 @@ class TestOverlayStatic(unittest.TestCase):
             self.assertIn(needle, js)
 
     def test_serveur_notifie_les_spectateurs(self) -> None:
-        srv = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        srv = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         self.assertIn("handle_natural_stop", srv)
         self.assertIn('"reason": "process_exit"', srv)
         self.assertIn("mgr.stop().await", srv)

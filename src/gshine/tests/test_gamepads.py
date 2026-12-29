@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PAD = (ROOT / "src" / "gamepad.rs").read_text(encoding="utf-8")
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 
 
 class TestGamepadSet(unittest.TestCase):
@@ -69,8 +69,8 @@ class TestFrontEtServeurMultiManettes(unittest.TestCase):
             "apply_station_pad(",
             'pub const VIRTUAL_PAD_NAME: &str = "Xbox 360 Controller (Gshine)";',
             "VIRTUAL_PAD_NAME.as_bytes()",
-            "vendor: 0x045e",
-            "product: 0x028e",
+            "vendor: if steam_identity { 0x28de } else { 0x045e }",
+            "product: if steam_identity { 0x11ff } else { 0x028e }",
         ):
             self.assertTrue(needle in PAD or needle in SERVER or needle in PAD, needle)
 

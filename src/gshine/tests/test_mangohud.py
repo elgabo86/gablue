@@ -19,7 +19,7 @@ from rust_common import GshineServer
 class TestCommandeEtEnvMangoHud(unittest.TestCase):
     def test_commande_gamescope_sans_mangoapp(self) -> None:
         mgr = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
-        sinh = (ROOT / "src" / "settings.rs").read_text(encoding="utf-8")
+        sinh = (ROOT / "core" / "src" / "settings.rs").read_text(encoding="utf-8")
         # un seul overlay : MANGOHUD=1 côté jeu, jamais --mangoapp sur gamescope
         self.assertNotIn('full.push("--mangoapp"', mgr)
         self.assertIn('full.push("--".to_string())', mgr)
@@ -57,7 +57,7 @@ class TestFrontMangoHud(unittest.TestCase):
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")
         js = (ROOT / "web/app.js").read_text(encoding="utf-8")
         mgr = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
-        sinh = (ROOT / "src" / "settings.rs").read_text(encoding="utf-8")
+        sinh = (ROOT / "core" / "src" / "settings.rs").read_text(encoding="utf-8")
         main = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
         self.assertIn('id="mangoHudToggle"', html)
         self.assertIn('<input id="mangoHudToggle" type="checkbox">', html)

@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def rust_sources() -> str:
     return "\n".join(
-        p.read_text(encoding="utf-8") for p in sorted((ROOT / "src").glob("*.rs"))
+        p.read_text(encoding="utf-8")
+        for p in sorted((ROOT / "src").glob("*.rs"))
+        + sorted((ROOT / "core" / "src").glob("*.rs"))
     )
 
 
@@ -29,6 +31,7 @@ class TestStatic(unittest.TestCase):
             self.assertIn(needle, srv)
         self.assertTrue((ROOT / "Cargo.toml").is_file())
         self.assertTrue((ROOT / "src" / "main.rs").is_file())
+        self.assertTrue((ROOT / "core" / "Cargo.toml").is_file())
 
     def test_web_assets(self) -> None:
         html = (ROOT / "web/index.html").read_text(encoding="utf-8")

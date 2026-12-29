@@ -19,8 +19,8 @@ import websockets
 
 from rust_common import GshineServer, ws_collect, ws_wait
 
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
-MEDIA = (ROOT / "src" / "media.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
+MEDIA = (ROOT / "core" / "src" / "media.rs").read_text(encoding="utf-8")
 
 
 class TestChatWs(unittest.TestCase):

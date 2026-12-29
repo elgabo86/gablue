@@ -220,7 +220,7 @@ les tests.
 - **Deux comptes sur un même poste** : un seul partage à la fois, par
   construction — port fixe, `peer_id` = machine-id. Le second compte est averti
   et empêché (voir `gablue_share/AGENTS.md`), pas laissé dans le faux. Le
-  rendre simultané demanderait un port dérivé du compte (comme KRdp), un
+  rendre simultané demanderait un port dérivé du compte (comme gremote), un
   `peer_id` par utilisateur, une **plage** de ports ouverte dans firewalld
   (donc une image reconstruite) et une sonde de ports sur le tailnet,
   `tailscale status` ne donnant que des adresses : écarté le 15/11/2026, le cas

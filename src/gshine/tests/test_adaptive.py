@@ -20,8 +20,8 @@ import websockets
 
 from rust_common import GshineServer, ws_collect, ws_wait
 
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
-SETTINGS = (ROOT / "src" / "settings.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
+SETTINGS = (ROOT / "core" / "src" / "settings.rs").read_text(encoding="utf-8")
 
 
 class TestControleurJs(unittest.TestCase):

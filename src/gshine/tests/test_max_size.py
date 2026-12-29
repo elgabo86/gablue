@@ -17,7 +17,7 @@ from rust_common import GshineServer
 
 MGR = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
 UTIL = (ROOT / "src" / "util.rs").read_text(encoding="utf-8")
-SETTINGS = (ROOT / "src" / "settings.rs").read_text(encoding="utf-8")
+SETTINGS = (ROOT / "core" / "src" / "settings.rs").read_text(encoding="utf-8")
 MAIN = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
 
 

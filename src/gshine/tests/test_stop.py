@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MGR = (ROOT / "src" / "manager.rs").read_text(encoding="utf-8")
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 
 
 class TestArretType(unittest.TestCase):

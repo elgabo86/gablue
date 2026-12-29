@@ -10,31 +10,95 @@ l'afficher/écouter dans un navigateur en **WebSocket binaire + WebCodecs**
 (WebRTC retiré du serveur et du client) et renvoyer la manette du navigateur
 vers une manette virtuelle `uinput` Xbox 360.
 
-Statut : **serveur Rust** (`Cargo.toml`, `src/*.rs`) — transport unique
-WS+WebCodecs (H.264 VAAPI + Opus), capture PipeWire/PulseAudio, manettes
-uinput/FF, XTest, tunnel Cloudflare sur demande, icône de notification
-(`ksni`) avec menu de copie des adresses. `server.py` n'est plus qu'un lanceur
-mince qui exécute le binaire Rust (`GSHINE_BIN`, sinon release/debug dans
+Statut : **workspace Rust** — Gshine (`Cargo.toml`, `src/*.rs`) : transport
+unique WS+WebCodecs (H.264 VAAPI + Opus), capture PipeWire/PulseAudio,
+manettes uinput/FF, XTest, tunnel Cloudflare sur demande, icône de
+notification (`ksni`) avec menu de copie des adresses ; **cœur partagé**
+`core/` (`gshine-core`) : capture/encodage/qualité/transport utilisés aussi
+par **gremote** (bureau distant, `remote/` : `gremote-streamd` et
+`gremote-client`). `server.py` n'est plus qu'un lanceur mince qui exécute le
+binaire Rust (`GSHINE_BIN`, sinon release/debug dans
 `~/.cache/opencode/cargo-target`, sinon `cargo build --release`).
 
 ## Layout
 
 ```
-Cargo.toml             dépendances Rust (axum, tokio, ksni, gst-launch-1.0, libopus FFI)
+Cargo.toml             workspace (membres ".", "core", "remote") + dépendances Gshine
 src/main.rs            CLI, auth, TLS, serveur HTTP/WS, tunnel sur demande, tray, boucle de surveillance
 src/server.rs          routes /auth /api/* /ws, sessions WS binaires, qualité adaptative, chat, launch/settings/stop
 src/manager.rs         lancement gamescope headless, capture, arrêt arbre, XTest, routage audio, réglages
-src/media.rs           capture PipeWire/Pulse, encodeur H.264 VAAPI (helper GStreamer), H264Splitter, Opus, LiveSource
-src/gst_helper.py      helper GStreamer persistant (key/bitrate/scale/fps à chaud sans recréer pipewiresrc)
+src/media.rs           réexport de gshine-core::media (cœur partagé)
+src/settings.rs        réexport de gshine-core::settings
 src/gamepad.rs         manettes virtuelles uinput Xbox 360, force feedback, GamepadSet multi-postes
 src/input.rs,keycodes.rs  XTest clavier/souris + mapping touches physiques
-src/auth.rs,settings.rs,gamelist.rs,tunnel.rs,tray.rs,util.rs
+src/auth.rs,gamelist.rs,tunnel.rs,tray.rs,util.rs
+core/src/media.rs      capture PipeWire/Pulse, encodeur H.264 VAAPI direct (helper GStreamer), splitter, Opus, LiveSource
+core/src/gst_helper.py helper GStreamer persistant (key/bitrate/scale/fps à chaud + plafond max-fps PTS)
+core/src/stream.rs     file vidéo bornée, fenêtre en vol acquittée, SessionQuality, session encodeur par spectateur, audio Opus
+core/src/settings.rs   réglages et courbes de qualité ; core/src/auth.rs constant_eq/token_from_query ; core/src/util.rs
+remote/src/bin/streamd.rs  gremote-streamd : screencast KWin + fake_input + WS /ws?token= + audio/bureau + presse-papiers
+remote/src/bin/client/     gremote-client : main.rs, proto.rs (WS), decoder.rs (GStreamer), audio.rs (Opus→pacat), render.rs
+remote/src/{kwin,output,keymap,clipboard}.rs  pont KWin Wayland, kscreen-doctor, mapping DOM→evdev, wl-clipboard
 server.py              lanceur mince -> binaire Rust (mêmes arguments, alias d'env)
 web/index.html,app.js,adaptive.js  client WS+WebCodecs + Gamepad API -> WebSocket
 tests/fake_game.py     cible X11 de test : image animée + état de la manette virtuelle
 tests/rust_common.py   harnais Python d'intégration (démarre le binaire Rust sur port libre)
 tests/                 harnais Python/Node headless (python3 système : websockets, evdev, PIL/Xlib, Playwright)
 ```
+
+## Cœur partagé et gremote (bureau distant)
+
+- **Un seul cœur** (`core/`) : `media.rs` (capture/encodage VAAPI, Opus,
+  `annexb_to_avcc`), `stream.rs` (file bornée, fenêtre d'octets en vol
+  acquittée, `SessionQuality`, session d'encodage par spectateur, audio Opus),
+  `settings.rs`, `auth.rs` (jeton/`constant_eq`), `util.rs`. Gshine ne
+  duplique rien : `src/media.rs`/`src/settings.rs` sont de simples réexports.
+- **`gremote-streamd`** (serveur, lancé par `gremote --serve` derrière SSH) :
+  capture KWin par `zkde_screencast_unstable_v1.stream_output` (repli
+  `stream_virtual_output` si aucune sortie), entrée par
+  `org_kde_kwin_fake_input`, WS axum `/ws?token=` lié à `127.0.0.1` seulement
+  (auth jeton éphémère en temps constant), audio Opus capturé sur le moniteur
+  du puits par défaut, presse-papiers texte bidirectionnel `wl-paste`/`wl-copy`
+  (plafonné 256 Ko, actif seulement pendant la session), resize virtuel par
+  `kscreen-doctor`. `--quality 0-100` → débit cible `qualité × 16000/100`
+  kbit/s borné 1,5–16 Mbit/s (75 par défaut → 12 Mbit/s). Défaut **60 i/s
+  max** (`fps_cap`, sonde temporelle PTS de `gst_helper.py` : plafonne aussi
+  un écran 120/144 Hz). Handshake `GREMOTE-STREAM-READY <port> <kind> <L>x<H>`
+  sur stdout (journal inclus), `hello`/`kind`/`resize_ack` en JSON, paquets
+  binaires de `ws_packet`.
+- **`gremote-client`** (client natif, fenêtre winit 0.30 + softbuffer) :
+  rendu BGRx bilinéaire/letterbox, décodeur GStreamer `avdec_h264
+  max-threads=1 thread-type=slice` par défaut (1 image de retard, contre 3
+  pour `vah264dec` ; surcharge `GREMOTE_H264_DECODER`), préfixe AUD obligatoire
+  dans chaque AU et redemande d'image clé toutes les 500 ms jusqu'à la première
+  image décodée (bureau statique = une seule clé). Entrée DOM code/abs/wheel/
+  boutons, `ws_ack`/`ws_ping`, resize virtuel débouncé 250 ms, audio Opus →
+  `pacat` (repli `pw-cat`), presse-papiers local, `--token-stdin` (jeton hors
+  argv), `--stats`, `--exit-after` (banc). Sortie 0 = fenêtre fermée ; incident
+  réseau/serveur = code non nul. La fenêtre initiale vient de `gremote`
+  (`window_size_for` : ratio distant réduit à 80 % de l'écran local).
+- **Bascule physique → virtuelle** : si l'écran physique disparaît, KWin
+  ferme le flux (`SourceClosed`) ; `gremote-streamd` crée une sortie virtuelle
+  à la taille courante et diffuse `{t:"kind",kind:"virtual",…}` au client, qui
+  reprend le resize de la sortie virtuelle. Le serveur `gremote` nettoie
+  ensuite les entrées `Virtual-*` de `kwinoutputconfig.json`
+  (`forget_virtual_outputs`).
+- **Redimensionnement KWin** : changer les caps de `scalecaps` à chaud fige
+  `pipewiresrc` de KWin après quelques images (mesuré 29/12/2026 : 0 i/s
+  après `scale`) ; `SessionQuality.restart_on_scale` fait donc recréer le
+  pipeline d'encodage par `stream.rs` (même nœud PipeWire du screencast, qui
+  survit). Gshine garde le changement à chaud (`restart_on_scale=false`,
+  `scale` au helper) car gamescope 3.17.2 crashe sur une reconnexion PipeWire
+  pendant la peinture. `gst_helper.py` accepte aussi un `max-fps` optionnel
+  (argv[6], 0 = aucun) qui plafonne par sonde temporelle sur les PTS
+  (algorithme à échéance, ~60 i/s moyen de 60 à 240 Hz source).
+- **Intégration gremote** : `files/system/all/usr/bin/gremote` garde la
+  machinerie de session (`gremote-session@`, drop-in KWin `--virtual`,
+  polkit) et lance `gremote-streamd` avec `GREMOTE_STREAMD_BIN` /
+  `GREMOTE_REMOTE_BIN` surchargeables pour les bancs ; `gremote-client` est
+  surchargeable par `GREMOTE_CLIENT_BIN`. `build-gshine` compile tout le
+  workspace et installe `/usr/bin/gremote-streamd` et `/usr/bin/gremote-client`.
+  Contrat détaillé côté poste → `files/system/AGENTS.md` (§ gremote).
 
 ## Lancer
 
@@ -83,7 +147,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
 - **Transport unique WS+WebCodecs (plus de WebRTC)** : le serveur n'ouvre
   aucune `RTCPeerConnection` (dépendance aiortc absente de Cargo.toml) et
   `web/app.js` n'en crée plus. Chaque session WS encode sa vidéo via
-  `spawn_video_encoder_direct` (`src/gst_helper.py` : `pipewiresrc
+  `spawn_video_encoder_direct` (`core/src/gst_helper.py` : `pipewiresrc
   target-object=… → videoconvert/videoscale → capsfilter NV12 → vah264enc
   rate-control=cbr key-int-max=300 b-frames=0 ref-frames=1 target-usage=1
   constrained-baseline → h264parse config-interval=-1 → multipartmux → fdsink`,
@@ -1858,7 +1922,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   négociation avec `pipewiresrc`), `vah264enc` suppose 30 i/s et répartit
   `bitrate/30` par image ; à 60 i/s un ciblage 10 Mbit/s émettait en
   réalité ~20 Mbit/s (frames 41 667 o), saturant le tunnel et causant des
-  micro-saccades. `src/gst_helper.py` compense désormais la propriété bitrate
+  micro-saccades. `core/src/gst_helper.py` compense désormais la propriété bitrate
   par `×30/cadence réelle` (`fps_state["target"]`, 30 i/s après décimation) :
   Haute 12 Mbit/s à 60 i/s = frames ~25 000 o (Très haute 16 Mbit/s =
   ~33 333 o), bascule `stream_fps` 60→30→auto vérifiée 60,0→30,0→60,0
@@ -2019,7 +2083,7 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   se déconnecte/reconnecte (redémarrage encodeur sur changement d'échelle ou
   de débit >50 %) ; la mort de Xwayland tuait ensuite le serveur Gshine via
   Xlib (`X connection to :2 broken`). Correctifs :
-  - le flux direct est piloté toute la session par `src/gst_helper.py`
+  - le flux direct est piloté toute la session par `core/src/gst_helper.py`
     (Python GI + `Gst.parse_launch`, même pipeline, `h264parse ... name=parse`)
     qui lit sur stdin : `key` (événement upstream `force-key-unit` → IDR sans
     redémarrer), `bitrate <kbps>` (propriété `vah264enc`), `scale <w> <h>`
@@ -2665,10 +2729,11 @@ l'image :
 
 - **Build jetable** : étape `gshine-build` du `Containerfile-gablue` +
   `files/scripts/build-gshine` (installe `cargo rust gcc cmake perl` dans
-  l'étape, `cargo build --release --locked`, copie `Cargo.toml`, `Cargo.lock`,
-  `src/` et `assets/` — l'icône du tray est embarquée par `include_bytes!`).
-  Le binaire part en `/out/gshine` puis `COPY --from=gshine-build /out/gshine
-  /usr/bin/gshine`.
+  l'étape, `cargo build --release --locked --workspace`, copie `Cargo.toml`,
+  `Cargo.lock`, `src/`, `core/`, `remote/` et `assets/` — l'icône du tray est
+  embarquée par `include_bytes!`). Trois binaires partent en `/out/` :
+  `/out/gshine`, `/out/gremote-streamd`, `/out/gremote-client` puis
+  `COPY --from=gshine-build /out/<binaire> /usr/bin/<binaire>`.
 - **Assets installés** : `web/` → `/usr/share/gshine/web`, `tunnel.sh` →
   `/usr/share/gshine/tunnel.sh` (755). `find_web_dir()` essaie
   `GSHINE_WEB_DIR`, autour de l'exécutable, puis `CARGO_MANIFEST_DIR/web`
@@ -2710,10 +2775,14 @@ l'image :
   tray `gshine-ruby-64.rgba` reste embarquée dans `src/tray.rs`.
 - **Runtime** : `files/scripts/rpm` installe explicitement `gstreamer1`,
   `gstreamer1-plugins-base`, `gstreamer1-plugins-good`,
-  `gstreamer1-plugins-bad-free`, `pipewire-gstreamer`, `opus`, `openssl` et
-  `python3-gobject` (helper GStreamer embarqué `src/gst_helper.py` exécuté par
-  `/usr/bin/python3`). `gamescope`, `lgplaunch`, `gwine`, `wl-clipboard` et
-  `python3-evdev` sont déjà dans l'image Gablue.
+  `gstreamer1-plugins-bad-free`, `gstreamer1-plugin-libav` (décodage client
+  `avdec_h264`), `pipewire-gstreamer`, `pipewire-utils` (`pw-dump`),
+  `pulseaudio-utils` (`pactl`/`pacat`), `wayland-utils` (`wayland-info`),
+  `opus`, `openssl` et `python3-gobject` (helper GStreamer embarqué
+  `core/src/gst_helper.py` exécuté par `/usr/bin/python3`). `gamescope`,
+  `lgplaunch`, `gwine`, `wl-clipboard` et `python3-evdev` sont déjà dans
+  l'image Gablue. `krdp`/`krdp-libs` et `freerdp`/`freerdp-libs` sont retirés
+  de l'image (gremote n'utilise plus RDP).
 - **Intégration Gablue** : Gshine lit la même configuration que Glauncher
   (`~/.config/glauncher/config.toml`) et réutilise ses icônes de packs ;
   cache propre `~/.cache/opencode/gshine` (certs TLS, auth, sessions,
@@ -2739,8 +2808,8 @@ l'image :
 # porte complète (tests Python + tests unitaires Rust via test_rust_unit + node --check)
 ./check.sh
 
-# tests unitaires Rust seuls
-cargo test --quiet
+# tests unitaires Rust seuls (workspace : Gshine + cœur + gremote)
+cargo test --quiet --workspace
 
 # intégration Python serveur Rust (tests/test_*.py utilisent tests/rust_common.py)
 python3 -m unittest discover -s tests -p 'test_*.py'

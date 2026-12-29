@@ -430,15 +430,22 @@ dnf5 -y install \
     libnsl2 \
     uv
 
-# Gshine (serveur de streaming de jeux) : capture/encodage GStreamer (pipewiresrc
-# + vah264enc VAAPI + pulsesrc/multipartmux), audio Opus, certificat TLS openssl.
-# Explicite : ces plugins ne doivent pas dépendre d'une dépendance transitive.
+# Gshine (serveur de streaming de jeux) et gremote (bureau distant) : capture/
+# encodage GStreamer (pipewiresrc + vah264enc VAAPI + pulsesrc/multipartmux),
+# décodage client H.264 (avdec_h264, plugin libav), audio Opus, certificat TLS
+# openssl. Outils runtime explicites : pactl/pacat (pulseaudio-utils), pw-dump
+# (pipewire-utils), wayland-info (wayland-utils). Explicite : ces binaires et
+# plugins ne doivent pas dépendre d'une dépendance transitive.
 dnf5 -y install \
     gstreamer1 \
     gstreamer1-plugins-base \
     gstreamer1-plugins-good \
     gstreamer1-plugins-bad-free \
+    gstreamer1-plugin-libav \
     pipewire-gstreamer \
+    pipewire-utils \
+    pulseaudio-utils \
+    wayland-utils \
     opus \
     openssl
 
@@ -493,6 +500,9 @@ dnf5 -y install tesseract-langpack-fra
 # rapport avec Plasma, mais le retirer casse le partage d'écran de ces apps.
 # plasma-setup est CONSERVÉ : c'est le wizard de premier démarrage (clavier,
 # langue, fuseau). Le compte est créé par Anaconda. Ne pas le retirer.
+# krdp/freerdp : gremote ne fait plus de RDP (serveur gremote-streamd + client
+# natif gremote-client, protocole WebSocket du cœur Gshine) — dépendances de la
+# base Kinoite devenues mortes, aucun paquet de l'image ne les exige.
 dnf5 -y remove \
     firefox \
     firefox-langpacks \
@@ -501,7 +511,11 @@ dnf5 -y remove \
     fedora-third-party \
     fedora-workstation-repositories \
     plasma-welcome-fedora \
-    plasma-welcome
+    plasma-welcome \
+    krdp \
+    krdp-libs \
+    freerdp \
+    freerdp-libs
 
 # Ajout de Flathub manuellement (comme ublue-os/main)
 mkdir -p /etc/flatpak/remotes.d/

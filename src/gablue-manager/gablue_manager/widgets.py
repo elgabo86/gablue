@@ -1396,8 +1396,8 @@ class HostCard(QFrame):
         """État de la session suivie : active l'entrée « Fermer » de Configuration.
 
         Le bouton, lui, relance toujours une connexion (nouvelle fenêtre) :
-        c'est le comportement attendu, un second client RDP coupant le
-        précédent côté KRdp.
+        c'est le comportement attendu, un second gremote remplaçant le serveur
+        de streaming précédent côté hôte.
         """
         self._remote_active = active
         self.remote_stop_action.setEnabled(active)

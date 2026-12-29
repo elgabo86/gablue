@@ -1953,9 +1953,9 @@ class MainWindow(QMainWindow):
     def _remote_audio_choice(self, host: dict) -> "bool | None":
         """« Bureau distant » : avec son (défaut), sans son, ou None si annulé.
 
-        KRdp ne transporte pas l'audio : gremote le tunnellise en SSH. Sans son
-        (`--no-audio`), aucun puits tunnel n'est créé et le son du poste distant
-        reste sur ses propres haut-parleurs.
+        Le son du poste distant voyage dans le flux (Opus sur le WebSocket du
+        tunnel SSH). Sans son (`--no-audio`), il n'est ni capturé ni envoyé et
+        le poste distant continue de jouer sur ses propres haut-parleurs.
         """
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Question)
@@ -2001,18 +2001,18 @@ class MainWindow(QMainWindow):
             command.append("--no-audio")
         command.append(ssh_target(host))
         # Chaque clic ouvre une nouvelle fenêtre, même si une session tourne
-        # déjà : KRdp ne garde qu'une session par utilisateur, le nouveau
-        # client coupe le précédent et sort en 2 (STATE_RUN_QUIT) — ce n'est
-        # pas un échec à annoncer. 131 = sdl-freerdp à la fermeture normale.
+        # déjà : le serveur distant remplace la précédente (même port par
+        # compte). La fermeture normale de la fenêtre sort en 0 ; un code non
+        # nul signale un incident réseau ou serveur (journal affiché).
         launched = self._launch(
             command, f"Bureau distant — {display_name(host)}",
-            ignore_codes={2, 131}, host_id=host_id, kind="remote",
+            host_id=host_id, kind="remote",
         )
         if launched is not None and card is not None:
             card.set_remote_active(True)
 
     def stop_remote(self, host_id: str) -> None:
-        """Ferme les sessions RDP lancées par l'app (menu Configuration)."""
+        """Ferme les sessions de bureau distant lancées par l'app (menu Configuration)."""
         host = self._host(host_id)
         jobs = [
             job for job in self._jobs
@@ -2024,7 +2024,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self, "Fermer la session",
             f"Fermer la session de bureau distant ouverte vers "
-            f"« {display_name(host)} » ?\n\nLa fenêtre RDP va se fermer.",
+            f"« {display_name(host)} » ?\n\nLa fenêtre de bureau distant va se fermer.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
@@ -3082,8 +3082,8 @@ class MainWindow(QMainWindow):
                 host_id: str = "", kind: str = "") -> dict | None:
         """Lance un outil externe et signale un échec sans bloquer la session.
 
-        `ignore_codes` : codes de sortie qui ne sont pas des échecs (ex. la
-        fermeture d'une fenêtre RDP), pour ne pas afficher de faux dialogue.
+        `ignore_codes` : codes de sortie qui ne sont pas des échecs (ex. une
+        sortie particulière d'un outil), pour ne pas afficher de faux dialogue.
         `host_id`/`kind` : permettent de retrouver une session déjà ouverte
         vers ce poste (bureau distant) et de l'arrêter depuis la carte.
         """
@@ -3135,8 +3135,9 @@ class MainWindow(QMainWindow):
     def _stop_job(self, job: dict) -> None:
         """Ferme une session lancée par l'app (groupe de processus complet).
 
-        SIGTERM d'abord : `gremote` nettoie son tunnel SSH, son puits audio et
-        son serveur RDP. SIGKILL seulement s'il traîne encore après 3 s.
+        SIGTERM d'abord : `gremote` nettoie son tunnel SSH, son client natif, son
+        serveur de streaming (gremote-streamd) et la sortie virtuelle KWin.
+        SIGKILL seulement s'il traîne encore après 3 s.
         """
         job["stopped"] = True
         process = job["process"]

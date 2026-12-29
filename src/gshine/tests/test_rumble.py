@@ -23,7 +23,7 @@ import websockets
 from rust_common import GshineServer, ws_collect, ws_wait
 
 PAD = (ROOT / "src" / "gamepad.rs").read_text(encoding="utf-8")
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 
 
 class TestFFVersRumble(unittest.TestCase):

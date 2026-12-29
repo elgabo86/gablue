@@ -24,7 +24,7 @@ class WifiPowersaveDialog(QDialog):
 
     La veille radio endort l'antenne entre deux trames : la latence moyenne
     reste correcte mais les pics dépassent la centaine de millisecondes, ce qui
-    fait saccader le son de gremote (tampon du tunnel ~25 ms) et rend le bureau
+    fait saccader le son et l'image de gremote (gigue réseau) et rend le bureau
     distant nerveux. Le choix est écrit dans un drop-in NetworkManager, donc il
     survit aux reconnexions — contrairement à un `iw ... set power_save off`.
     """

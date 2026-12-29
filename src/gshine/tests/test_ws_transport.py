@@ -58,8 +58,8 @@ class TestWsTransportHelpers(unittest.TestCase):
             self.assertNotIn(needle, js)
 
     def test_server_ws_branche_rust(self) -> None:
-        src = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
-        media = (ROOT / "src" / "media.rs").read_text(encoding="utf-8")
+        src = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
+        media = (ROOT / "core" / "src" / "media.rs").read_text(encoding="utf-8")
         main = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
         for needle in (
             "ws_packet(1,",

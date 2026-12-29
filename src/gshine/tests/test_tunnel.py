@@ -460,7 +460,7 @@ class TestTunnel(unittest.TestCase):
     def test_ui_tunnel_options_et_api_locale_tailscale(self) -> None:
         html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
         app = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
-        server = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+        server = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
         for needle in (
             'id="tunnelOptions"',
             'id="tunnelAutostart"',

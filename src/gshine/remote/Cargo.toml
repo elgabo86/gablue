@@ -1,0 +1,29 @@
+[package]
+name = "gremote-stream"
+version = "0.1.0"
+edition = "2021"
+description = "Bureau distant Gablue : serveur de streaming KWin (VAAPI/Opus/WS) et client natif"
+
+[[bin]]
+name = "gremote-streamd"
+path = "src/bin/streamd.rs"
+
+[[bin]]
+name = "gremote-client"
+path = "src/bin/client/main.rs"
+
+[dependencies]
+gshine-core = { path = "../core" }
+axum = { version = "0.8.9", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+libloading = "0.8"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+tungstenite = "0.29"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }

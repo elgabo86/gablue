@@ -13,6 +13,10 @@ les access units H.264 multipart sur stdout et lit des commandes sur stdin :
   fps <n>             -> cadence cible par sonde de pad (décime les images
                          avant l'encodeur, sans renégocier les caps) ;
   quit                -> arrêt propre.
+Argument optionnel argv[6] : plafond de cadence (`max-fps`) pour les sources
+dont la cadence réelle est inconnue ou supérieure (screencast KWin de gremote,
+écran 120/144 Hz) : sonde temporelle sur les PTS, garde ~60 i/s au lieu d'une
+décimation par ratio (argv[2]/argv[3]) réservée à Gshine/gamescope.
 Les erreurs du bus GStreamer sont écrites sur stderr et le processus sort.
 
 Aucune de ces commandes ne recrée pipewiresrc : sur gamescope 3.17, une
@@ -22,6 +26,7 @@ dans paint_pipewire (vulkan_screenshot/destroy_buffer).
 
 import os
 import sys
+import time
 
 import gi
 
@@ -39,10 +44,12 @@ def main() -> int:
         target_fps = max(1, int(sys.argv[3])) if len(sys.argv) > 3 else source_fps
         out_w = max(2, int(sys.argv[4])) if len(sys.argv) > 4 else 0
         out_h = max(2, int(sys.argv[5])) if len(sys.argv) > 5 else 0
+        max_fps = max(0, int(sys.argv[6])) if len(sys.argv) > 6 else 0
     except ValueError:
         source_fps = 60
         target_fps = 60
         out_w = out_h = 0
+        max_fps = 0
     Gst.init(None)
     try:
         pipe = Gst.parse_launch(sys.argv[1])
@@ -58,6 +65,7 @@ def main() -> int:
     # posée que si target < source : sinon elle ferait un aller-retour
     # C → Python (GIL) sur chaque image pour rien.
     fps_state = {"source": source_fps, "target": target_fps, "acc": 0}
+    cap_state = {"fps": max_fps, "due": None}
     caps_state = {"w": out_w, "h": out_h}
     probe_state = {"id": None}
     fps_pad = scalecaps.get_static_pad("src") if scalecaps is not None else None
@@ -92,17 +100,35 @@ def main() -> int:
         )
         scalecaps.set_property("caps", caps)
 
-    def on_buffer(_pad, _info):
+    def on_buffer(_pad, info):
         src = fps_state["source"]
         dst = fps_state["target"]
-        if dst >= src:
-            fps_state["acc"] = 0
-            return Gst.PadProbeReturn.OK
-        fps_state["acc"] += dst
-        if fps_state["acc"] >= src:
+        if dst < src:
+            fps_state["acc"] += dst
+            if fps_state["acc"] < src:
+                return Gst.PadProbeReturn.DROP
             fps_state["acc"] -= src
-            return Gst.PadProbeReturn.OK
-        return Gst.PadProbeReturn.DROP
+        cap = cap_state["fps"]
+        if cap > 0:
+            buf = info.get_buffer()
+            pts = buf.pts if buf is not None else Gst.CLOCK_TIME_NONE
+            if pts is None or pts == Gst.CLOCK_TIME_NONE or pts < 0:
+                now_ns = time.monotonic_ns()
+            else:
+                now_ns = pts
+            period = 1_000_000_000.0 / cap
+            due = cap_state["due"]
+            if due is None:
+                cap_state["due"] = now_ns + period
+            elif now_ns + period * 0.45 < due:
+                return Gst.PadProbeReturn.DROP
+            else:
+                cap_state["due"] += period
+                # Source plus lente/pause : repartir de l'instant courant pour
+                # ne pas rattraper en rafale.
+                if cap_state["due"] <= now_ns:
+                    cap_state["due"] = now_ns + period
+        return Gst.PadProbeReturn.OK
 
     def set_fps_probe(active: bool) -> None:
         if fps_pad is None:
@@ -113,7 +139,7 @@ def main() -> int:
             fps_pad.remove_probe(probe_state["id"])
             probe_state["id"] = None
 
-    set_fps_probe(target_fps < source_fps)
+    set_fps_probe(target_fps < source_fps or cap_state["fps"] > 0)
     apply_bitrate()
     loop = GLib.MainLoop()
     bus = pipe.get_bus()
@@ -163,7 +189,9 @@ def main() -> int:
                 fps = max(1, int(parts[1]))
                 fps_state["target"] = fps
                 fps_state["acc"] = 0
-                set_fps_probe(fps < fps_state["source"])
+                set_fps_probe(
+                    fps < fps_state["source"] or cap_state["fps"] > 0
+                )
                 apply_bitrate()
             else:
                 sys.stderr.write("commande inconnue ou incomplète: %s\n" % (line.strip(),))

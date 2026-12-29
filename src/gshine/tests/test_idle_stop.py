@@ -17,7 +17,7 @@ for _p in (ROOT, TESTS):
 from rust_common import ensure_built
 
 MAIN = (ROOT / "src" / "main.rs").read_text(encoding="utf-8")
-SERVER = (ROOT / "src" / "server.rs").read_text(encoding="utf-8")
+SERVER = ((ROOT / "src" / "server.rs").read_text(encoding="utf-8") + (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8"))
 
 
 class TestIdleStop(unittest.TestCase):
