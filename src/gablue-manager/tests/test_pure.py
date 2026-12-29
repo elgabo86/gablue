@@ -541,9 +541,9 @@ class SystemTest(unittest.TestCase):
             "::gablue:choices\n"
             "low_latency=1\nbroadcom_wl=0\natuin=1\n"
             "gshine=1\nopencode=1\n"
-            "pad_menu=1\npad_shortcuts=0\npad_inhibit=1\n"
+            "pad_menu=1\npad_shortcuts=0\npad_inhibit=1\npad_usb=1\n"
             "::gablue:caps\n"
-            "helpers=1\npad=1\ngshine=1\nopencode=1\n"
+            "helpers=1\npad=1\npad_usb=1\ngshine=1\nopencode=1\n"
             "opencode_installed=1\nshare_installed=1\n"
             "avahi_published=0\n"
             "::gablue:variant_status\n"
@@ -568,6 +568,8 @@ class SystemTest(unittest.TestCase):
         self.assertTrue(state["choices"]["pad_menu"])
         self.assertFalse(state["choices"]["pad_shortcuts"])
         self.assertTrue(state["choices"]["pad_inhibit"])
+        self.assertTrue(state["caps"]["pad_usb"])
+        self.assertTrue(state["choices"]["pad_usb"])
 
     def test_ssh_avahi_script(self):
         script = local.system_apply_script({"sshd": True, "avahi": False})
@@ -601,6 +603,18 @@ class SystemTest(unittest.TestCase):
         self.assertNotIn("gablue-pad menu", single)
         self.assertNotIn("gablue-pad shortcuts", single)
         self.assertIn("'::gablue:step 1 1 Blocage de la veille'", single)
+
+        # Option système/root : sudo -n dédié (règle sudoers exacte), hors
+        # des options utilisateur du pad.
+        usb_on = local.system_apply_script({"pad_usb": True})
+        self.assertIn(
+            "sudo -n /usr/libexec/gablue-pad/gablue-pad-usb on", usb_on
+        )
+        self.assertIn("'::gablue:step 1 1 Appairer les manettes", usb_on)
+        usb_off = local.system_apply_script({"pad_usb": False})
+        self.assertIn(
+            "sudo -n /usr/libexec/gablue-pad/gablue-pad-usb off", usb_off
+        )
 
     def test_gshine_script_et_etat(self):
         script = local.system_apply_script({"gshine": True})
@@ -663,6 +677,36 @@ class SystemTest(unittest.TestCase):
         self.assertTrue(choices["pad_shortcuts"])
         self.assertFalse(choices["pad_menu"])
         self.assertFalse(choices["pad_inhibit"])
+        self.assertFalse(choices["pad_usb"])
+        # Option USB : helper système séparé (root) et état par son status.
+        with mock.patch.object(
+            local, "pad_available", lambda: False
+        ), mock.patch.object(
+            local, "pad_usb_available", lambda: True
+        ), mock.patch.object(
+            local, "pad_usb_option_active", lambda: True
+        ), mock.patch.object(
+            local, "gshine_available", lambda: False
+        ), mock.patch.object(
+            local, "service_enabled", lambda _unit: False
+        ), mock.patch.object(
+            local, "atuin_active", lambda: False
+        ):
+            usb = local.services_choices()
+        self.assertTrue(usb["pad_usb"])
+        with mock.patch.object(
+            local, "pad_usb_available", lambda: False
+        ), mock.patch.object(
+            local, "pad_usb_option_active",
+            lambda: self.fail("helper absent : rien à interroger"),
+        ):
+            self.assertFalse(local.services_choices()["pad_usb"])
+        ok = subprocess.CompletedProcess(["gablue-pad-usb"], 0, "on\n", "")
+        ko = subprocess.CompletedProcess(["gablue-pad-usb"], 1, "off\n", "")
+        with mock.patch.object(local.subprocess, "run", lambda *a, **k: ok):
+            self.assertTrue(local.pad_usb_option_active())
+        with mock.patch.object(local.subprocess, "run", lambda *a, **k: ko):
+            self.assertFalse(local.pad_usb_option_active())
         # Helper absent : les trois options tombent à False, sans commande.
         with mock.patch.object(
             local, "pad_available", lambda: False
@@ -3128,6 +3172,165 @@ class PinnedHostKeyTest(unittest.TestCase):
         )
 
 
+class HostKeyStateTest(unittest.TestCase):
+    """Comparaison par type de clé (TK-23).
+
+    Un known_hosts qui ne contient que l'ECDSA (ou RSA) d'un poste ne doit pas
+    devenir « empreinte changée » parce qu'OpenSSH a négocié l'ED25519 dans le
+    known_hosts jetable du pré-scan ; une clé du même type réellement
+    différente reste refusée (MITM).
+    """
+
+    host = {"user": "gab", "host": "gen1", "port": 22, "addresses": []}
+
+    def _state(self, stored, scanned):
+        saved = (ssh._stored_fingerprints, ssh._fingerprints)
+        ssh._stored_fingerprints = lambda _address, _port: list(stored)
+        ssh._fingerprints = lambda _raw: list(scanned)
+        try:
+            return ssh.host_key_state(self.host, "raw")
+        finally:
+            ssh._stored_fingerprints, ssh._fingerprints = saved
+
+    def _pubkey(self, folder: str, kind: str = "ed25519", name: str = "hk"):
+        path = Path(folder) / name
+        command = [ssh.SSH_KEYGEN, "-q", "-t", kind, "-N", "", "-f", str(path)]
+        if kind == "rsa":
+            command.extend(["-b", "2048"])
+        subprocess.run(command, check=True, capture_output=True)
+        return Path(str(path) + ".pub").read_text().strip().split()
+
+    def test_ecdsa_only_and_scanned_ed25519_is_not_changed(self):
+        ecdsa = "ECDSA      SHA256:LKQOGSsY7XSBpS0IJTXYX1V/Jta6+ll9PPopaQqww3I"
+        ed25519 = "ED25519    SHA256:xzdIP4HVCCAkUMYPm8Xp/iIleJCMbipptfrRNIR62Ig"
+        state, scanned, stored = self._state([ecdsa], [ed25519])
+        self.assertEqual(state, "unknown")
+        self.assertEqual(scanned, [ed25519])
+        self.assertEqual(stored, [ecdsa])
+
+    def test_rsa_only_and_scanned_ed25519_is_not_changed(self):
+        rsa = "RSA        SHA256:rsaOldFingerprint"
+        ed25519 = "ED25519    SHA256:ed25519Fingerprint"
+        state, _scanned, _stored = self._state([rsa], [ed25519])
+        self.assertNotEqual(state, "changed")
+
+    def test_matching_key_of_same_type_is_known(self):
+        ecdsa = "ECDSA      SHA256:LKQOGSsY7XSBpS0IJTXYX1V/Jta6+ll9PPopaQqww3I"
+        rsa = "RSA        SHA256:rsaFingerprint"
+        self.assertEqual(self._state([ecdsa], [ecdsa])[0], "known")
+        self.assertEqual(self._state([rsa], [rsa])[0], "known")
+
+    def test_three_types_with_one_match_is_known(self):
+        ecdsa = "ECDSA      SHA256:ecdsaOld"
+        rsa = "RSA        SHA256:rsaOld"
+        ed25519 = "ED25519    SHA256:ed25519New"
+        state, _scanned, _stored = self._state([ecdsa, rsa, ed25519], [ed25519])
+        self.assertEqual(state, "known")
+
+    def test_same_type_different_fingerprint_is_changed(self):
+        for kind in ("ECDSA", "RSA", "ED25519"):
+            old = f"{kind:<10} SHA256:ancienne"
+            new = f"{kind:<10} SHA256:nouvelle"
+            state, scanned, stored = self._state([old], [new])
+            self.assertEqual(state, "changed", kind)
+            self.assertEqual(scanned, [new])
+            self.assertEqual(stored, [old])
+
+    def test_hashed_known_hosts_ecdsa_stays_known(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            ecdsa = self._pubkey(str(folder), "ecdsa", "ecdsa")
+            other = self._pubkey(str(folder), "ed25519", "other")
+            known = folder / "known_hosts"
+            known.write_text(
+                f"gen1 {ecdsa[0]} {ecdsa[1]}\n"
+                f"autre {other[0]} {other[1]}\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [ssh.SSH_KEYGEN, "-H", "-f", str(known)],
+                check=True, capture_output=True,
+            )
+            saved = (ssh.KNOWN_HOSTS, ssh.SSH_DIR)
+            ssh.KNOWN_HOSTS, ssh.SSH_DIR = known, folder
+            try:
+                raw = f"gen1 {ecdsa[0]} {ecdsa[1]}\n"
+                state, scanned, stored = ssh.host_key_state(self.host, raw)
+                self.assertEqual(state, "known")
+                self.assertEqual(scanned, stored)
+                self.assertEqual(ssh._stored_kinds(self.host), ["ECDSA"])
+                self.assertIn("ecdsa-sha2", ssh._hostkey_algorithms(self.host))
+            finally:
+                ssh.KNOWN_HOSTS, ssh.SSH_DIR = saved
+
+    def test_real_changed_same_type_is_detected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            old = self._pubkey(str(folder), "ecdsa", "old")
+            new = self._pubkey(str(folder), "ecdsa", "new")
+            known = folder / "known_hosts"
+            known.write_text(
+                f"gen1 {old[0]} {old[1]}\n", encoding="utf-8",
+            )
+            saved = (ssh.KNOWN_HOSTS, ssh.SSH_DIR)
+            ssh.KNOWN_HOSTS, ssh.SSH_DIR = known, folder
+            try:
+                raw = f"gen1 {new[0]} {new[1]}\n"
+                state, scanned, stored = ssh.host_key_state(self.host, raw)
+                self.assertEqual(state, "changed")
+                self.assertTrue(scanned)
+                self.assertTrue(stored)
+            finally:
+                ssh.KNOWN_HOSTS, ssh.SSH_DIR = saved
+
+    def test_hostkey_algorithms_follow_stored_type(self):
+        saved = ssh._stored_fingerprints
+        try:
+            ssh._stored_fingerprints = lambda _a, _p: [
+                "ED25519    SHA256:x"
+            ]
+            self.assertIsNone(ssh._hostkey_algorithms(self.host))
+            ssh._stored_fingerprints = lambda _a, _p: [
+                "ECDSA      SHA256:x"
+            ]
+            self.assertIn("ecdsa-sha2",
+                          ssh._hostkey_algorithms(self.host))
+            ssh._stored_fingerprints = lambda _a, _p: [
+                "RSA        SHA256:x"
+            ]
+            algos = ssh._hostkey_algorithms(self.host)
+            self.assertIn("rsa-sha2-512", algos)
+            self.assertIn("ssh-rsa", algos)
+        finally:
+            ssh._stored_fingerprints = saved
+
+    def test_replace_host_key_replaces_old_entry_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            old = self._pubkey(str(folder), "ecdsa", "old")
+            new = self._pubkey(str(folder), "ed25519", "new")
+            other = self._pubkey(str(folder), "ed25519", "other")
+            known = folder / "known_hosts"
+            known.write_text(
+                f"gen1 {old[0]} {old[1]}\n"
+                f"autre {other[0]} {other[1]}\n",
+                encoding="utf-8",
+            )
+            saved = (ssh.KNOWN_HOSTS, ssh.SSH_DIR)
+            ssh.KNOWN_HOSTS, ssh.SSH_DIR = known, folder
+            try:
+                raw = f"gen1 {new[0]} {new[1]}\n"
+                self.assertTrue(ssh.replace_host_key(raw, self.host))
+                text = known.read_text(encoding="utf-8")
+                self.assertIn(f"gen1 {new[0]} {new[1]}", text)
+                self.assertIn(f"autre {other[0]} {other[1]}", text)
+                self.assertNotIn(old[1], text)
+                self.assertEqual(known.stat().st_mode & 0o777, 0o600)
+                self.assertTrue(ssh.trust_host_key(raw, self.host))
+            finally:
+                ssh.KNOWN_HOSTS, ssh.SSH_DIR = saved
+
+
 class KeyReadyTest(unittest.TestCase):
     """« Clé installée » exige la clé acceptée ET l'empreinte épinglée.
 
@@ -3146,6 +3349,14 @@ class KeyReadyTest(unittest.TestCase):
         self.assertFalse(ssh.key_ready({"authenticated": False, "state": "known"}))
         self.assertFalse(ssh.key_ready({}))
         self.assertFalse(ssh.key_ready(None))
+
+    def test_ecdsa_only_known_and_authenticated_is_ready(self):
+        self.assertTrue(ssh.key_ready({
+            "authenticated": True,
+            "state": "known",
+            "stored": ["ECDSA      SHA256:LKQOGSsY7XSBpS0IJTXYX1V/Jta6+ll9PPopaQqww3I"],
+            "fingerprints": ["ECDSA      SHA256:LKQOGSsY7XSBpS0IJTXYX1V/Jta6+ll9PPopaQqww3I"],
+        }))
 
 
 class ErrorSummaryTest(unittest.TestCase):
@@ -3379,6 +3590,40 @@ class AdoptAddressKeyTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(calls, {"scan": 1, "pin": 0})
 
+    def _adopt_with_fingerprints(self, stored, scanned):
+        calls = {"pin": 0}
+        saved = (ssh.scan_host_keys, ssh._stored_fingerprints,
+                 ssh._fingerprints, ssh.trust_host_key)
+        ssh.scan_host_keys = lambda _host, _address="": (
+            "100.64.0.2 ssh-ed25519 AAAA\n", False, "")
+        ssh._stored_fingerprints = lambda _address, _port: list(stored)
+        ssh._fingerprints = lambda _raw: list(scanned)
+        ssh.trust_host_key = lambda _raw, _host: (
+            calls.__setitem__("pin", calls["pin"] + 1) or True)
+        try:
+            ok = ssh.adopt_address_key(self.host, "100.64.0.2")
+        finally:
+            (ssh.scan_host_keys, ssh._stored_fingerprints,
+             ssh._fingerprints, ssh.trust_host_key) = saved
+        return ok, calls
+
+    def test_matching_ecdsa_fingerprint_is_adopted(self):
+        ecdsa = "ECDSA      SHA256:ecdsaSame"
+        ok, calls = self._adopt_with_fingerprints([ecdsa], [ecdsa])
+        self.assertTrue(ok)
+        self.assertEqual(calls, {"pin": 1})
+
+    def test_other_key_type_or_changed_ecdsa_is_not_adopted(self):
+        ecdsa = "ECDSA      SHA256:ecdsaOld"
+        ed25519 = "ED25519    SHA256:ed25519New"
+        ok, calls = self._adopt_with_fingerprints([ecdsa], [ed25519])
+        self.assertFalse(ok)
+        self.assertEqual(calls, {"pin": 0})
+        changed = "ECDSA      SHA256:ecdsaNew"
+        ok, calls = self._adopt_with_fingerprints([ecdsa], [changed])
+        self.assertFalse(ok)
+        self.assertEqual(calls, {"pin": 0})
+
 
 class CheckHostAdoptionTest(unittest.TestCase):
     """La sonde épingle l'adresse de secours et resonde au lieu d'échouer."""
@@ -3431,6 +3676,36 @@ class CheckHostAdoptionTest(unittest.TestCase):
             ssh.PRIVATE_KEY, ssh.PUBLIC_KEY = saved[2], saved[3]
         self.assertEqual(state, "hostkey")
         self.assertEqual(address, "sucina")
+
+    def test_stale_hostkey_on_lan_does_not_mask_tailscale(self):
+        host = {
+            "user": "gab", "host": "192.168.1.110", "port": 22,
+            "active": "", "addresses": [{"address": "100.64.0.29",
+                                         "kind": "tailscale"}],
+        }
+        probed = []
+
+        def fake_probe(_host, address, _stop):
+            probed.append(address)
+            if address == "192.168.1.110":
+                return "hostkey", "empreinte inconnue ou changée", 0.0
+            return "online", "", 8.0
+
+        saved = (ssh._probe_address, ssh.adopt_address_key,
+                 ssh.PRIVATE_KEY, ssh.PUBLIC_KEY)
+        ssh._probe_address = fake_probe
+        ssh.adopt_address_key = lambda _host, _address: False
+        ssh.PRIVATE_KEY = ROOT
+        ssh.PUBLIC_KEY = ROOT
+        try:
+            state, _detail, _latency, address = ssh.check_host(
+                host, __import__("threading").Event())
+        finally:
+            ssh._probe_address, ssh.adopt_address_key = saved[0], saved[1]
+            ssh.PRIVATE_KEY, ssh.PUBLIC_KEY = saved[2], saved[3]
+        self.assertEqual(state, "online")
+        self.assertEqual(address, "100.64.0.29")
+        self.assertEqual(probed, ["192.168.1.110", "100.64.0.29"])
 
 
 class UtilTest(unittest.TestCase):

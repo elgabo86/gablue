@@ -18,7 +18,9 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from ..ssh import error_summary, host_key_state, key_ready, trust_host_key
+from ..ssh import (
+    error_summary, host_key_state, key_ready, replace_host_key, trust_host_key,
+)
 from ..uiutil import restyle_label
 from ..util import address_text, display_name
 from ..workers import KeyInstallWorker, KeyProbeWorker
@@ -132,6 +134,11 @@ class KeyInstallDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
+        self.replace_button = QPushButton("Remplacer l'empreinte…", self)
+        self.replace_button.setObjectName("accent")
+        self.replace_button.setVisible(False)
+        self.replace_button.clicked.connect(self._on_replace_clicked)
+        buttons.addWidget(self.replace_button)
         self.retry_button = QPushButton("Réessayer", self)
         self.retry_button.setObjectName("accent")
         self.retry_button.clicked.connect(self._retry_probe)
@@ -186,6 +193,7 @@ class KeyInstallDialog(QDialog):
         self._prescan = None
         self._probed = False
         self.retry_button.setVisible(False)
+        self.replace_button.setVisible(False)
         self.result_label.setVisible(False)
         self.log_view.setVisible(False)
         self.form_box.setVisible(False)
@@ -225,6 +233,7 @@ class KeyInstallDialog(QDialog):
             return
         restyle_label(self.status_label, "hint")
         self.retry_button.setVisible(False)
+        self.replace_button.setVisible(False)
         state = info.get("state", "")
         error = (info.get("error") or "").strip()
         low = error.lower()
@@ -247,12 +256,26 @@ class KeyInstallDialog(QDialog):
                 )
             self._message = "copie de la clé non effectuée"
         elif state == "changed":
+            old = "\n".join(
+                f"    {item}" for item in (info.get("stored") or [])
+            ) or "    (aucune)"
+            new = "\n".join(
+                f"    {item}" for item in (
+                    info.get("fingerprints") or info.get("scanned") or []
+                )
+            ) or "    (aucune)"
             self.status_label.setText(
                 "L'empreinte enregistrée ne correspond plus à celle du poste : "
-                "copie refusée par sécurité. Vérifiez la machine."
+                "copie refusée par sécurité.\n"
+                f"Ancienne empreinte :\n{old}\n"
+                f"Nouvelle empreinte :\n{new}\n"
+                "Vérifiez la machine ; si vous l'avez réinstallée ou si la "
+                "nouvelle clé est confirmée, remplacez l'entrée de "
+                "~/.ssh/known_hosts."
             )
             restyle_label(self.status_label, "warn")
             self._message = "empreinte d'hôte changée"
+            self.replace_button.setVisible(True)
         elif "not allowed at this time" in low or "connection reset" in low:
             self.status_label.setText(
                 "Le poste limite temporairement les connexions de cette "
@@ -380,13 +403,12 @@ class KeyInstallDialog(QDialog):
             return True             # rien de scanné : le worker tranchera
         state, scanned, _stored = host_key_state(self._host, raw)
         if state == "changed":
-            self._message = "empreinte d'hôte changée"
-            self.status_label.setText(
-                "L'empreinte enregistrée ne correspond plus à celle du poste : "
-                "copie refusée par sécurité. Vérifiez la machine."
-            )
-            restyle_label(self.status_label, "warn")
-            return False
+            # Vraie empreinte changée (machine réinstallée, clé régénérée) :
+            # l'utilisateur peut remplacer explicitement l'entrée de
+            # known_hosts après confirmation ; un refus reste le défaut.
+            if not self._replace_known_host_key():
+                return False
+            return True
         if state != "unknown":
             return True             # déjà épinglée sous une adresse du poste
         if not self._ask_host_key(display_name(self._host), scanned):
@@ -406,6 +428,90 @@ class KeyInstallDialog(QDialog):
             return False
         self._append_log("Empreinte acceptée et enregistrée dans known_hosts.\n")
         return True
+
+    def _replace_known_host_key(self) -> bool:
+        """Remplace l'entrée known_hosts du poste après confirmation explicite.
+
+        Une vraie empreinte changée n'est jamais acceptée en silence : les
+        anciennes et nouvelles empreintes sont montrées, le refus est le
+        bouton par défaut, et seules les entrées du poste sont retirées avant
+        d'épingler la nouvelle clé (aucune impasse après suppression du poste).
+        """
+        raw = (self._prescan or {}).get("raw") or ""
+        if not raw:
+            return False
+        state, scanned, stored = host_key_state(self._host, raw)
+        if state != "changed":
+            self.replace_button.setVisible(False)
+            return state != "unreachable"
+        if not self._ask_replace_host_key(stored, scanned):
+            self._message = "empreinte d'hôte changée"
+            self.status_label.setText(
+                "Entrée conservée : la copie reste refusée par sécurité."
+            )
+            restyle_label(self.status_label, "warn")
+            return False
+        if not replace_host_key(raw, self._host):
+            self._message = "impossible de remplacer l'empreinte dans known_hosts"
+            self.status_label.setText(
+                "L'entrée de ~/.ssh/known_hosts n'a pas pu être remplacée."
+            )
+            restyle_label(self.status_label, "warn")
+            return False
+        self._append_log(
+            "Entrée de known_hosts remplacée par la nouvelle empreinte.\n"
+        )
+        self._message = ""
+        self.replace_button.setVisible(False)
+        self.status_label.setText(
+            "Entrée de ~/.ssh/known_hosts remplacée : la nouvelle empreinte "
+            "est enregistrée."
+        )
+        restyle_label(self.status_label, "ok")
+        return True
+
+    def _on_replace_clicked(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        if self._probe_worker is not None and self._probe_worker.isRunning():
+            return
+        if not self._replace_known_host_key():
+            return
+        authenticated = bool((self._prescan or {}).get("authenticated"))
+        self.password_edit.setEnabled(True)
+        self.form_box.setVisible(not authenticated)
+        if authenticated:
+            self._auto_start()
+        else:
+            self.password_edit.setFocus()
+        self.adjustSize()
+
+    def _ask_replace_host_key(self, stored: list, scanned: list) -> bool:
+        old = "\n".join(f"    {item}" for item in stored) or "    (aucune)"
+        new = "\n".join(f"    {item}" for item in scanned) or "    (aucune)"
+        text = (
+            f"L'empreinte d'hôte de « {display_name(self._host)} » ne "
+            "correspond plus à celle enregistrée dans ~/.ssh/known_hosts.\n\n"
+            f"Ancienne empreinte :\n{old}\n\n"
+            f"Nouvelle empreinte :\n{new}\n\n"
+            "Si vous n'avez pas réinstallé ce poste ou régénéré sa clé "
+            "d'hôte, refusez : c'est peut-être une attaque de l'homme du "
+            "milieu.\n\n"
+            "Remplacer l'entrée de ~/.ssh/known_hosts par la nouvelle "
+            "empreinte ?"
+        )
+        box = QMessageBox(self)
+        box.setWindowTitle("Empreinte d'hôte changée — vérifier la machine")
+        box.setIcon(QMessageBox.Warning)
+        box.setText(text)
+        replace = box.addButton(
+            "Remplacer l'empreinte", QMessageBox.DestructiveRole
+        )
+        refuse = box.addButton("Refuser", QMessageBox.RejectRole)
+        box.setDefaultButton(refuse)
+        box.setWindowModality(Qt.ApplicationModal)
+        box.exec()
+        return box.clickedButton() is replace
 
     def _ask_host_key(self, name: str, fingerprints: list) -> bool:
         """Premier contact : montrer l'empreinte, ne jamais l'accepter en douce.

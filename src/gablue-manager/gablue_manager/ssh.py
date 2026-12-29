@@ -105,6 +105,54 @@ def _fingerprints(keys_text: str) -> list[str]:
         prints.append(f"{kind:<10} {parts[1]}")
     return prints
 
+# Type de clé (tel que rendu par `ssh-keygen -lf`, ex. `ECDSA`) → algorithmes
+# OpenSSH à proposer. Forcer le type stocké dans `known_hosts` évite de
+# comparer une empreinte ECDSA/RSA avec une clé ED25519 négociée par défaut :
+# c'est la source du faux « empreinte d'hôte changée » (TK-23).
+HOSTKEY_ALGORITHMS = {
+    "ED25519": "ssh-ed25519",
+    "ECDSA": ("ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,"
+              "ecdsa-sha2-nistp521"),
+    "RSA": "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+}
+
+def _fingerprint_kind(item: str) -> str:
+    """Type d'une empreinte formatée par `_fingerprints` (``ECDSA``, …)."""
+    parts = (item or "").strip().split()
+    return parts[0].upper() if parts else ""
+
+def _fingerprint_pair(item: str) -> tuple[str, str]:
+    """(type, empreinte) d'une ligne rendue par `_fingerprints`."""
+    parts = (item or "").strip().split()
+    if len(parts) >= 2:
+        return parts[0].upper(), parts[1]
+    return "", (item or "").strip()
+
+def _stored_kinds(host: dict) -> list[str]:
+    """Types de clés déjà épinglés pour ce poste (connus ou hachés)."""
+    kinds: list[str] = []
+    for address in host_addresses(host):
+        for item in _stored_fingerprints(address, host["port"]):
+            kind = _fingerprint_kind(item)
+            if kind and kind not in kinds:
+                kinds.append(kind)
+    return kinds
+
+def _hostkey_algorithms(host: dict) -> str | None:
+    """Restreint la négociation au type déjà épinglé, s'il y en a un.
+
+    Sans clé connue, on laisse OpenSSH négocier normalement (premier contact).
+    Si ED25519 est épinglé, la négociation par défaut le choisit déjà ; sinon on
+    force ECDSA ou RSA pour comparer la clé stockée à la même famille.
+    """
+    kinds = _stored_kinds(host)
+    if not kinds or "ED25519" in kinds:
+        return None
+    for kind in ("ECDSA", "RSA"):
+        if kind in kinds:
+            return HOSTKEY_ALGORITHMS[kind]
+    return None
+
 PENALTY_MARKS = (
     "not allowed at this time",
     "connection reset by",
@@ -142,27 +190,29 @@ def scan_host_keys(host: dict, address: str = "") -> tuple[str, bool, str]:
     """
     handle, path = tempfile.mkstemp(prefix="gablue-hostkey-")
     os.close(handle)
-    authenticated = False
-    error = ""
-    try:
+
+    def _scan_once(algorithms: str | None) -> tuple[str, bool, str]:
+        command = [
+            SSH,
+            "-T",
+            "-i", str(PRIVATE_KEY),
+            "-o", "IdentitiesOnly=yes",
+            "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", f"UserKnownHostsFile={path}",
+            "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "UpdateHostKeys=no",
+            # Plus large que la sonde de fond (4 s) : un portable qui
+            # sort de veille met plusieurs secondes à répondre, et cette
+            # connexion-là est interactive (elle décide de l'ajout).
+            "-o", "ConnectTimeout=8",
+        ]
+        if algorithms:
+            command.extend(["-o", f"HostKeyAlgorithms={algorithms}"])
+        command.extend(["-p", str(host["port"]), ssh_target(host, address), "true"])
         try:
             result = subprocess.run(
-                [SSH,
-                 "-T",
-                 "-i", str(PRIVATE_KEY),
-                 "-o", "IdentitiesOnly=yes",
-                 "-o", "BatchMode=yes",
-                 "-o", "StrictHostKeyChecking=no",
-                 "-o", f"UserKnownHostsFile={path}",
-                 "-o", "GlobalKnownHostsFile=/dev/null",
-                 "-o", "UpdateHostKeys=no",
-                 # Plus large que la sonde de fond (4 s) : un portable qui
-                 # sort de veille met plusieurs secondes à répondre, et cette
-                 # connexion-là est interactive (elle décide de l'ajout).
-                 "-o", "ConnectTimeout=8",
-                 "-p", str(host["port"]),
-                 ssh_target(host, address), "true"],
-                capture_output=True, text=True, timeout=25,
+                command, capture_output=True, text=True, timeout=25,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             return "", False, str(exc)
@@ -172,6 +222,20 @@ def scan_host_keys(host: dict, address: str = "") -> tuple[str, bool, str]:
             raw = Path(path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             raw = ""
+        return raw, authenticated, error
+
+    try:
+        algorithms = _hostkey_algorithms(host)
+        raw, authenticated, error = _scan_once(algorithms)
+        low = error.lower()
+        # Le type stocké n'est plus proposé par le poste (machine réinstallée
+        # avec un autre type, algorithme retiré) : une seule reprise en
+        # négociation par défaut pour obtenir la clé réellement annoncée, au
+        # lieu de conclure « unreachable » ou « changé » dans le vide.
+        if (not raw and algorithms
+                and ("no matching host key" in low
+                     or "unable to negotiate" in low)):
+            raw, authenticated, error = _scan_once(None)
         return raw, authenticated, error
     finally:
         try:
@@ -211,9 +275,19 @@ def host_key_state(host: dict, raw_keys: str) -> tuple[str, list[str], list[str]
     })
     scanned = sorted(set(_fingerprints(raw_keys)))
     if stored and scanned:
-        if set(stored) & set(scanned):
+        stored_pairs = {_fingerprint_pair(item) for item in stored}
+        scanned_pairs = {_fingerprint_pair(item) for item in scanned}
+        if stored_pairs & scanned_pairs:
             return "known", scanned, stored
-        return "changed", scanned, stored
+        stored_kinds = {kind for kind, _ in stored_pairs if kind}
+        scanned_kinds = {kind for kind, _ in scanned_pairs if kind}
+        if stored_kinds & scanned_kinds:
+            # Même type de clé, empreinte différente : possible MITM.
+            return "changed", scanned, stored
+        # Types différents uniquement (known_hosts ECDSA/RSA, scan ED25519
+        # négocié par défaut) : aucune contradiction possible entre les deux
+        # familles ; la clé annoncée reste à accepter explicitement.
+        return "unknown", scanned, stored
     if stored:
         return "known", stored, stored
     if scanned:
@@ -326,6 +400,73 @@ def trust_host_key(raw_keys: str, host: dict) -> bool:
         return False
     return True
 
+def replace_host_key(raw_keys: str, host: dict) -> bool:
+    """Remplace les entrées `known_hosts` du poste par les clés annoncées.
+
+    Recours explicite après confirmation quand la clé d'hôte a réellement
+    changé (machine réinstallée, clé régénérée) : sans cela, supprimer puis
+    ré-ajouter le poste retombait indéfiniment sur le refus « empreinte
+    changée » puisque `delete_host` ne touche pas à `known_hosts`. Les entrées
+    du poste — y compris hachées (`HashKnownHosts`) et `[hôte]:port` — sont
+    retirées, les clés annoncées sont épinglées sous toutes ses adresses.
+    """
+    addresses = host_addresses(host)
+    entries = pinned_entries(raw_keys, addresses, host["port"])
+    if not entries:
+        return False
+
+    names: list[str] = []
+    for address in addresses:
+        names.append(address if host["port"] == 22
+                     else f"[{address}]:{host['port']}")
+        if host["port"] == 22:
+            names.append(f"[{address}]:22")
+    matched: set[str] = set()
+    for name in dict.fromkeys(names):
+        try:
+            result = subprocess.run(
+                [SSH_KEYGEN, "-F", name, "-f", str(KNOWN_HOSTS)],
+                capture_output=True, text=True, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            matched.update(
+                line.strip() for line in result.stdout.splitlines()
+                if line.strip()
+            )
+
+    remaining: list[str] = []
+    if KNOWN_HOSTS.exists():
+        try:
+            kept = KNOWN_HOSTS.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        remaining = [
+            line for line in kept.splitlines()
+            if line.strip() not in matched
+        ]
+
+    parent = KNOWN_HOSTS.parent
+    try:
+        parent.mkdir(parents=True, exist_ok=True)
+        if parent == SSH_DIR:
+            os.chmod(parent, 0o700)
+        handle, tmp = tempfile.mkstemp(prefix=".known_hosts-", dir=str(parent))
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            if remaining:
+                stream.write("\n".join(remaining) + "\n")
+            stream.write("\n".join(entries) + "\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, KNOWN_HOSTS)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except (NameError, OSError):
+            pass
+        return False
+    return True
+
 def adopt_address_key(host: dict, address: str) -> bool:
     """Épingle l'empreinte d'une adresse quand c'est la MÊME clé qu'ailleurs.
 
@@ -412,7 +553,7 @@ def _probe_address(host: dict, address: str,
 
 # États qui prouvent qu'on a bien atteint le poste : inutile d'essayer son
 # adresse de secours (le LAN répond « clé refusée », ce n'est pas une panne).
-REACHED_STATES = ("online", "auth", "hostkey", "penalty")
+REACHED_STATES = ("online", "auth", "penalty")
 
 def check_host(host: dict, stop: threading.Event) -> tuple[str, str, float, str]:
     """État d'un poste, sans bloquer la GUI.
@@ -428,6 +569,7 @@ def check_host(host: dict, stop: threading.Event) -> tuple[str, str, float, str]
 
     addresses = host_addresses(host)
     last = ("timeout", "délai dépassé", 0.0, addresses[0])
+    first_hostkey = None
     deadline = time.monotonic() + CHECK_DEADLINE * max(1, len(addresses))
     for address in addresses:
         if time.monotonic() > deadline:
@@ -443,9 +585,20 @@ def check_host(host: dict, stop: threading.Event) -> tuple[str, str, float, str]
                 state, detail, latency = _probe_address(host, address, stop)
                 if state == "unknown":
                     return "unknown", "", 0.0, ""
+        if state == "hostkey":
+            # Une vieille clé épinglée sur une ancienne IP ne doit pas masquer
+            # l'adresse de secours (Tailscale) du même poste : on garde la
+            # première réponse hostkey pour le rapport, mais on essaie les
+            # suivantes au lieu de s'arrêter net.
+            if first_hostkey is None:
+                first_hostkey = (state, detail, latency, address)
+            last = (state, detail, latency, address)
+            continue
         last = (state, detail, latency, address)
         if state in REACHED_STATES:
             break
+    if first_hostkey is not None and last[0] not in REACHED_STATES:
+        return first_hostkey
     return last
 
 def _kill_group(proc: subprocess.Popen) -> None:
