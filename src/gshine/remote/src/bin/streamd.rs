@@ -1339,7 +1339,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
             consent.ws_active = false;
             consent.grant_valid = false;
         }
-        log("ASSISTANCE", "dépanneur déconnecté — fin de session");
+        log("ASSISTANCE", "utilisateur distant déconnecté — fin de session");
     }
     let _ = out_tx.send(OutMsg::Close);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;

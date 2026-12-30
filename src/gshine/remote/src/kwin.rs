@@ -390,7 +390,7 @@ impl Worker {
             self.virtual_output = self.output_name.starts_with("Virtual");
             cast.stream_output(
                 &output,
-                zkde_screencast_unstable_v1::Pointer::Embedded.into(),
+                zkde_screencast_unstable_v1::Pointer::Hidden.into(),
                 &qh,
                 (),
             )
@@ -402,7 +402,7 @@ impl Worker {
                 self.width as i32,
                 self.height as i32,
                 self.scale,
-                zkde_screencast_unstable_v1::Pointer::Embedded.into(),
+                zkde_screencast_unstable_v1::Pointer::Hidden.into(),
                 &qh,
                 (),
             )

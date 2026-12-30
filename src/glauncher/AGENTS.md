@@ -134,21 +134,8 @@ leurs icônes, pour l'interface.
 - `src/play.rs` — lecture d'un enregistrement : `mpv` plein écran piloté par
   socket IPC (pause, ±5 s, sortie), barre de progression en `osd-overlay` ASS
   (fil dédié), `PR_SET_PDEATHSIG` contre les films orphelins
-- `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…),
-  liaison (`Liaison` : USB/Bluetooth/Inconnue lue dans `sysfs`, adresse `uniq`
-  quand elle existe) et famille
-- `src/pads.rs` — adaptateur mince au-dessus du crate partagé
-  `gablue-pads` (`src/gablue-pads`) : manettes Bluetooth via `bluetoothctl`
-  (sans démon) — inventaire, scan borné, appairage + confiance automatique,
-  connexion, déconnexion (l'adaptateur réexporte aussi `oublier` du crate) ;
-  parsing/filtre/actions et tests vivent
-  dans `gablue-pads`, partagés avec `gpad` (même code BlueZ, `PR_SET_PDEATHSIG`
-  sur chaque commande) ; `pads.rs` ne garde que `duree_scan()` et
-  `scanner_async` local (`GLAUNCHER_BT_SCAN_SECS`)
-- `src/network.rs` — reseau filaire et Wi-Fi via `nmcli`/NetworkManager :
-  lecture des interfaces et adresses IPv4, scan Wi-Fi à la demande, profils
-  connus, connexion/déconnexion ; parsing `nmcli -t` testé (échappement SSID,
-  dédoublonnage, signal, sécurité), erreurs nmcli nettoyées
+- `src/gamepad.rs` — manettes via `evdev`, boutons normalisés (`BTN_SOUTH`…)
+  et famille (les manettes Bluetooth se gèrent dans gpad)
 - `src/launch.rs` — construit la commande, refuse une seconde partie en console,
   lance le jeu, attend sa fin
 - `src/playtime.rs` — temps de jeu cumulé, dans les dossiers de sauvegardes
@@ -206,9 +193,9 @@ leurs icônes, pour l'interface.
 Le launcher porte ses propres réglages, **hors partie** (les réglages qu'on
 veut pendant une partie vivent dans `gpad`). Aujourd'hui : les **dossiers de
 jeux**, les **dossiers de sortie** (enregistrements, captures d'écran),
-l'**écran du jeu**, l'accès aux **manettes** et l'**entretien** (scan des disques
-externes, oubli des jeux disparus). Sept sections titrées (Dossiers de jeux /
-Sortie / Son / Réseau / Manettes / Affichage / Entretien), les en-têtes n'étant pas
+l'**écran du jeu**, le **son** et l'**entretien** (scan des disques
+externes, oubli des jeux disparus). Cinq sections titrées (Dossiers de jeux /
+Sortie / Son / Affichage / Entretien), les en-têtes n'étant pas
 sélectionnables ; le compteur « position / total » et l'aide contextuelle
 suivent la ligne. Ouverture : `F2` au clavier depuis la bibliothèque **et**
 depuis la page d'un jeu, ou le menu des vues (triangle) → « Réglages… »
@@ -359,136 +346,17 @@ dossier des captures d'écran, ou image perso (mode fichier filtré).
   dossier au démarrage (sans jeu ni disque réel requis), `=images` en mode
   fichier filtré sur `~/Images` (ou `~`).
 
-## Écran Manettes
+## Gestion réseau et Bluetooth déplacée dans gpad
 
-Écran dédié dans le launcher, pilotable au clavier **et** à la manette, pour
-gérer les manettes sans quitter le launcher. Ouverture : ligne
-**« Manettes… »** des Réglages (`F2` puis Entrée/Croix) ou **clic sur une icône
-de manette** dans le coin bas droit (`etat_view`). Fermeture : Rond/Échap/
-retour (retour aux Réglages si on venait de là, sinon à la bibliothèque).
-
-- **Contenu** : ligne 0 **« Scanner les manettes Bluetooth »**, puis les
-  **manettes connectées** lues en direct dans `evdev` (famille Xbox /
-  PlayStation / autre, liaison **USB** ou **Bluetooth** d'après le chemin
-  `sysfs` — `uhid` = Bluetooth —, batterie quand BlueZ la publie), puis les
-  **appareils Bluetooth** connus de BlueZ (appairés, connectés ou repérés au
-  scan) avec nom, adresse MAC, famille, batterie et état (« connectée »,
-  « appairée », « non appairée »). Une manette Bluetooth connectée n'apparaît
-  qu'une fois (elle est dans « Connectées », pas en double dans la liste
-  Bluetooth).
-- **Commandes** : haut/bas (ou stick) choisit la ligne, **Croix/Entrée** agit,
-  **Rond/Échap** ferme ; le clic sélectionne puis, sur la ligne déjà
-  sélectionnée, agit comme Croix.
-  - Sur « Scanner » : lance `bluetoothctl --timeout 10 scan on` dans un fil de
-    fond ; les manettes repérées apparaissent au fil de l'eau, puis
-    l'inventaire complet est relu à la fin. Durée réglable au banc par
-    `GLAUNCHER_BT_SCAN_SECS` (1 à 60).
-  - Sur une manette **non appairée** : **Synchroniser** en un geste =
-    `bluetoothctl --agent NoInputNoOutput --timeout 25 pair MAC`, puis
-    `trust MAC` (confiance **automatique**), puis `connect MAC` ; le message
-    dit « appairée et connectée », ou la raison exacte de l'échec.
-  - Sur une manette **appairée** : **Connecter** (re-pose `trust` au passage
-    pour les manettes appairées hors du launcher, puis `connect`).
-  - Sur une manette **connectée** : **Déconnecter** (`bluetoothctl disconnect
-    MAC`). Une manette **filaire** (USB) est affichée mais n'a pas d'action de
-    service : débrancher le câble. Le launcher ne touche jamais aux nœuds
-    evdev des manettes : **aucun grab**, aucune coupure, le joueur reste libre
-    de s'en servir.
-- **Confiance automatique** : toute manette appairée rencontrée à
-  l'inventaire est `trust`ée sans geste séparé (`pads::lire_inventaire`), et
-  chaque appairage/connexion repose `trust` avant `connect`. C'est ce qui
-  autorise la reconnexion directe et le réveil par la manette.
-- **Limites assumées** : repose sur `bluetoothctl`/BlueZ (présent dans
-  l'image Gablue ; surcharge `BLUETOOTHCTL` pour le banc, comme `gpad`) ;
-  aucun démon ni service n'est ajouté ; le filtre des appareils garde les
-  manettes reconnues par BlueZ (`Icon: input-gaming`, vendor HID Sony/Microsoft/
-  Nintendo/8BitDo/0f0d) ou par un nom sans équivoque (`controller`,
-  `dualsense`, `dualshock`, `xbox`, `8bitdo`, `joy-con`, `manette`, `stadia`,
-  `switch pro`…) — un téléphone ou une enceinte Bluetooth n'encombre pas la
-  liste ; l'agent `NoInputNoOutput` couvre l'appairage Just Works des manettes
-  (pas de code PIN interactif) ; la batterie n'apparaît que si BlueZ la
-  publie (souvent manquante quand la manette est éteinte).
-- **Logique partagée** : toute la logique BlueZ (parsing `devices`/`info`/
-  `scan`, filtre strict, familles, inventaire, actions et annulation) vit dans
-  le crate `src/gablue-pads`, le même que `gpad` (`btscan.rs` + page `MANETTES`
-  de l'overlay). Ne pas la recopier ici.
-- **Preuve headless** : tests unitaires du crate `src/gablue-pads` (sorties
-  réelles capturées du poste : `devices`, `info` DualSense/DualShock 4, lignes
-  `[NEW]`/`[CHG]` de scan, batterie ; filtre téléphone/casque/souris/clavier ;
-  actions et verdict des commandes `Failed…` = échec même si `bluetoothctl`
-  sort en 0) plus `pads::tests` de l'adaptateur ; `cargo test` couvre
-  l'ensemble. Crochet de banc : `GLAUNCHER_PADS_DEMO=1` ouvre l'écran au
-  démarrage (inventaire BlueZ réel, sans scan).
-
-## Écran Réseau
-
-Écran dédié dans le launcher, pilotable au clavier **et** à la manette, pour
-gérer le filaire et le Wi-Fi sans quitter le launcher. Ouverture : ligne
-**« Réseau… »** des Réglages (`F2` puis Entrée/Croix) ou **clic sur l'icône
-réseau** du coin bas droit (`etat_view`, toujours présente même hors ligne).
-Fermeture : Rond/Échap/retour (retour aux Réglages si on venait de là, sinon à
-la bibliothèque). L'indicateur réseau `src/status.rs` n'est pas modifié : il
-continue de lire `/sys/class/net` toutes les 3 s.
-
-- **Contenu** : ligne 0 **« Scanner les réseaux Wi-Fi »**, puis les
-  **interfaces filaires** (nom, état connecté/déconnecté, adresse IPv4 avec
-  préfixe, action Connecter/Déconnecter) et les **réseaux Wi-Fi** disponibles
-  (SSID, signal en %, ouvert ou sécurisé avec sa chaîne de sécurité, déjà
-  connu ou nouveau, connecté/connu/disponible, action Déconnecter / Connecter
-  / Connecter (mot de passe)). Un résumé en tête donne l'état du filaire et du
-  Wi-Fi actif (nom du SSID connecté, ou « aucune interface Wi-Fi »). Une
-  manette Bluetooth ou une interface virtuelle (`tailscale0`, `docker0`, `lo`)
-  n'apparaît pas : seuls `ethernet` et `wifi` sont gardés.
-- **Commandes** : haut/bas (ou stick) choisit la ligne, **Croix/Entrée** agit,
-  **Rond/Échap** ferme, **R** au clavier (ou Carré/Triangle à la manette)
-  relance un scan Wi-Fi ; le clic sélectionne puis agit sur la ligne déjà
-  sélectionnée.
-  - **Scanner** : `nmcli -t -f IN-USE,SSID,SIGNAL,SECURITY device wifi list
-    --rescan yes`, une **passe unique** à l'ouverture de l'écran ou sur
-    demande. Jamais de scan en boucle (coût radio) ; si NetworkManager refuse
-    un rescan trop rapproché, on retombe sur `--rescan no` et l'avertissement
-    est affiché. Les lectures après une action utilisent `--rescan no`.
-  - **Filaire** : `nmcli device connect <iface>` (Connecter) ou `nmcli device
-    disconnect <iface>` (Déconnecter). « Filaire · eno1 » est sélectionnable
-    quand un câble est branché, même déconnecté.
-  - **Wi-Fi déjà connu** : `nmcli connection up id <SSID>` (NetworkManager
-    réutilise le secret de son profil, aucun mot de passe redemandé).
-  - **Wi-Fi inconnu sécurisé** : un panneau centré demande le mot de passe
-    (`text_input` masqué, focus automatique ; en **session console**,
-    `gpad-clavier` est lancé comme pour les prompts d'identification/date).
-    Entrée/Croix valide, Échap/Rond annule. Puis `nmcli device wifi connect
-    <SSID> password <mot> ifname <iface>` ; la commande tourne dans un fil de
-    fond, l'état de la ligne dit « connexion… », puis le pied du panneau
-    « connecté à <SSID> » ou la raison exacte de l'échec (nettoyée de son
-    préfixe `Error:`).
-  - **Wi-Fi ouvert inconnu** : `nmcli device wifi connect <SSID> ifname
-    <iface>` sans mot de passe.
-  - **Déconnecter** un Wi-Fi connecté : `nmcli device disconnect <iface>`.
-- **Mots de passe Wi-Fi** : jamais écrits dans `config.toml`, le cache ou
-  `assets/` par le launcher. La saisie ne vit que dans `InviteWifi.saisie` le
-  temps du prompt, puis part directement dans l'argument de `nmcli` ;
-  NetworkManager range le secret dans son propre profil (polkit existant pour
-  un utilisateur de session, aucun root demandé). Le champ est masqué
-  (`secure(true)`) et n'est jamais journalisé ni recopié dans un message
-  d'erreur.
-- **Erreurs et états** : les commandes `nmcli` tournent dans un fil
-  (`network::lancer_reseau_async`), l'interface ne bloque jamais ; une seule
-  action à la fois (`occupe`), la ligne porte l'étape, le panneau garde le
-  dernier retour (accent pour un succès, rouge pour une erreur). Une fin
-  d'action relit l'état complet sans rescan radio.
-- **Limites assumées** : repose sur `nmcli`/NetworkManager présent dans
-  l'image Gablue ; pas de gestion des réseaux d'entreprise 802.1X ni des
-  hotspots/captifs ; un profil Wi-Fi dont le nom diffère du SSID n'est pas
-  reconnu comme « connu » ; la liste Wi-Fi est celle que NetworkManager a en
-  cache hors rescan.
-- **Preuve headless** : tests unitaires de `src/network.rs` sur les sorties
-  réelles de nmcli du poste (`device show`, `wifi list`, `connection show`),
-  l'échappement des SSID (`Mon\:Reseau`), le dédoublonnage par signal, le tri
-  connecté d'abord puis signal décroissant, les états et actions
-  (`ActionFilaire`, `ActionWifi`), et le nettoyage des erreurs `Error:` ;
-  `cargo test` couvre l'ensemble, plus `instantane_reseau_reel` ignoré par
-  défaut (`cargo test -- --ignored`, sans rescan radio) vérifié sur le poste.
-  Crochet de banc : `GLAUNCHER_NETWORK_DEMO=1` ouvre l'écran au démarrage.
+Les options **Réseau…** et **Manettes…** ont été retirées de glauncher
+(demande du 30/12/2026) : la gestion du filaire / Wi-Fi et des manettes
+Bluetooth vit désormais dans l'overlay gpad (pages `OPTIONS RESEAU` et
+`MANETTES BLUETOOTH`), accessible à la manette en session jeu comme au bureau. Le
+lanceur garde seulement les **indicateurs** du coin bas droit (`etat_view`,
+icônes dessinées) et la détection `evdev` de ses propres manettes
+(`gamepad.rs`) ; les icônes ne sont plus cliquables. Le scan Bluetooth
+automatique du mode jeu (`gpad --bt-scan --auto` lancé par `gpad-trigger` quand
+aucune manette n'est connectée) est inchangé : il ne dépend pas de glauncher.
 
 ## Galerie (captures, enregistrements, replays)
 
@@ -821,7 +689,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   jeu (favori, date saisie/effacée/invalide, résultat de date SteamGridDB,
   image appliquée ou refusée, identification / retour auto). Les statuts du
   pied de page existants sont conservés à côté (aucun retrait), les dialogues
-  (remplacer, oublier, Wi-Fi…) restent inchangés.
+  (remplacer, oublier…) restent inchangés.
 - **Banc** : `GLAUNCHER_NOTIFY_DEMO` pose des notifications au démarrage —
   un ou plusieurs types séparés par des virgules (`info`, `succes`,
   `avertissement`, `erreur`), `1` = info + succès + avertissement ;
@@ -871,7 +739,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (`RechercheValider` → `OpenPage`), le filtre restant actif au retour ; un
   clic souris sur une touche est aussi accepté (`ClavierChoisir`). Aucun
   `gpad-clavier` n'est lancé pour la recherche et aucun processus ne peut
-  rester ouvert ; les prompts d'identification/date/Wi-Fi gardent le leur.
+  rester ouvert ; les prompts d'identification/date gardent le leur.
   Banc : `GLAUNCHER_SEARCH_DEMO=1` ouvre le clavier au démarrage,
   `GLAUNCHER_SEARCH_DEMO=zelda` tape le texte touche par touche. Tests purs :
   `clavier_virtuel_saisie_effacement_et_validation`,
@@ -1121,7 +989,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
 - **Indicateurs d'état, coin bas droit** (`src/status.rs`, `App::coin_bas_view`) :
   l'icône du **réseau** puis une **icône par manette** connectée (quatre au plus,
   un `+N` au-delà), **suivies des deux roues** (Scan puis Visuels) — le pied de
-  page laisse cette zone libre, le tri et le compte sont partis à gauche. La
+  page laisse cette zone libre, le tri et le compte sont partis à gauche. Ce
+  sont de simples **indicateurs** (non cliquables depuis le 30/12/2026). La
   couche est posée **avant le voile** du lancement : les icônes s'assombrissent
   avec le reste de l'écran au lieu de rester en pleine couleur sur le noir
   (signalé le 24/11). Aucune image embarquée : tout est dessiné au canvas (arcs
@@ -1137,7 +1006,7 @@ menu Tri saute la valeur quand aucun partage n'est monté.
     croire à un réseau en ligne. Un guetteur relève l'état toutes les 3 s et
     n'envoie un message qu'au changement (`status::surveiller`) : `/sys` est
     gratuit, aucune sonde réseau, aucun NetworkManager par DBus.
-  - Les manettes viennent des évènements `evdev` existants (`pads`), donc rien
+  - Les manettes viennent des évènements `evdev` existants (`gamepad`), donc rien
     à sonder ; bleuté/grisé selon la famille, `MUTED` quand tout va bien côté
     réseau n'était pas lisible — l'icône passe en `ACCENT` dès qu'un lien est
     actif.

@@ -321,6 +321,7 @@ fn signe_mort(nom: &str) -> Option<&'static str> {
         "dead_abovedot" => "˙",
         "dead_belowcomma" => "̦",
         "dead_currency" => "¤",
+        "dead_cedilla" => "¸",
         "dead_greek" => "µ",
         "dead_psili" => "’",
         "dead_dasia" => "‘",
@@ -907,6 +908,43 @@ impl Etat {
 
 /* ------------------------------- clavier ------------------------------- */
 
+/// Composition basique d'un accent mort avec la lettre suivante (saisie
+/// interne : mots de passe Wi-Fi courants, sans dépendre d'une table de
+/// composition XKB complète).
+fn composer_accent(mort: &str, c: char) -> Option<char> {
+    let bas = c.to_ascii_lowercase();
+    let (min, maj) = match (mort, bas) {
+        ("´", 'a') => ('á', 'Á'),
+        ("´", 'e') => ('é', 'É'),
+        ("´", 'i') => ('í', 'Í'),
+        ("´", 'o') => ('ó', 'Ó'),
+        ("´", 'u') => ('ú', 'Ú'),
+        ("´", 'y') => ('ý', 'Ý'),
+        ("`", 'a') => ('à', 'À'),
+        ("`", 'e') => ('è', 'È'),
+        ("`", 'i') => ('ì', 'Ì'),
+        ("`", 'o') => ('ò', 'Ò'),
+        ("`", 'u') => ('ù', 'Ù'),
+        ("^", 'a') => ('â', 'Â'),
+        ("^", 'e') => ('ê', 'Ê'),
+        ("^", 'i') => ('î', 'Î'),
+        ("^", 'o') => ('ô', 'Ô'),
+        ("^", 'u') => ('û', 'Û'),
+        ("¨", 'a') => ('ä', 'Ä'),
+        ("¨", 'e') => ('ë', 'Ë'),
+        ("¨", 'i') => ('ï', 'Ï'),
+        ("¨", 'o') => ('ö', 'Ö'),
+        ("¨", 'u') => ('ü', 'Ü'),
+        ("¨", 'y') => ('ÿ', 'Ÿ'),
+        ("~", 'a') => ('ã', 'Ã'),
+        ("~", 'n') => ('ñ', 'Ñ'),
+        ("~", 'o') => ('õ', 'Õ'),
+        ("¸", 'c') => ('ç', 'Ç'),
+        _ => return None,
+    };
+    Some(if c.is_uppercase() { maj } else { min })
+}
+
 /// Courbe d'accélération du pointeur (**copie** de `gpad-mouse` :
 /// `apply_easing_quadratic_curve`). Le clavier doit glisser exactement comme
 /// la souris, d'où la même courbe plutôt qu'une approximation.
@@ -928,6 +966,17 @@ fn courbe_pointeur(v: f64) -> f64 {
 pub struct Clavier {
     pub etat: Etat,
     pub inj: Option<Injection>,
+    /// Saisie interne (mot de passe réseau) : `Some` = les touches tapent dans
+    /// ce tampon au lieu d'être injectées dans la fenêtre active.
+    saisie: Option<String>,
+    /// Titre affiché pendant la saisie (« MOT DE PASSE WIFI »).
+    titre_saisie: String,
+    /// Titre du clavier avant la saisie, restauré à la sortie.
+    titre_avant_saisie: String,
+    validee: bool,
+    annulee: bool,
+    /// Accent mort en attente de composition (saisie interne seulement).
+    mort: Option<String>,
     ecran: (i32, i32),
     carry: (f64, f64),
     dernier_mouvement: Instant,
@@ -959,6 +1008,12 @@ impl Clavier {
         Self {
             etat: Etat::neuf(rangees, layout, variant, ecran),
             inj: None,
+            saisie: None,
+            titre_saisie: String::new(),
+            titre_avant_saisie: String::new(),
+            validee: false,
+            annulee: false,
+            mort: None,
             ecran,
             carry: (0.0, 0.0),
             dernier_mouvement: Instant::now(),
@@ -980,6 +1035,105 @@ impl Clavier {
             rep_triangle: Repete::neuf(),
             rep_l1: Repete::neuf(),
             rep_r1: Repete::neuf(),
+        }
+    }
+
+    /// Active la saisie interne : les touches composent un texte au lieu
+    /// d'être injectées dans la fenêtre active (aucun clavier uinput requis).
+    pub fn saisir(&mut self, titre: &str) {
+        if self.saisie.is_none() {
+            self.titre_avant_saisie = self.etat.titre.clone();
+        }
+        self.titre_saisie = titre.to_string();
+        self.saisie = Some(String::new());
+        self.validee = false;
+        self.annulee = false;
+        self.mort = None;
+        self.maj_titre_saisie();
+    }
+
+    /// Termine la saisie et rend le texte saisi (restaure le titre normal).
+    pub fn fin_saisie(&mut self) -> Option<String> {
+        let texte = self.saisie.take();
+        self.mort = None;
+        self.validee = false;
+        self.annulee = false;
+        if !self.titre_avant_saisie.is_empty() {
+            self.etat.titre = self.titre_avant_saisie.clone();
+        }
+        texte
+    }
+
+    pub fn est_validee(&self) -> bool {
+        self.validee
+    }
+
+    pub fn est_annulee(&self) -> bool {
+        self.annulee
+    }
+
+    pub fn annuler_validation(&mut self) {
+        self.validee = false;
+        self.annulee = false;
+    }
+
+    pub fn saisie_courante(&self) -> &str {
+        self.saisie.as_deref().unwrap_or("")
+    }
+
+    fn maj_titre_saisie(&mut self) {
+        if let Some(s) = &self.saisie {
+            self.etat.titre = format!("{} - {} CAR.", self.titre_saisie, s.chars().count());
+        }
+    }
+
+    fn pousser_saisie(&mut self, texte: &str) {
+        let mut chars = texte.chars();
+        let Some(premier) = chars.next() else { return };
+        let compose = match self.mort.take() {
+            Some(m) => composer_accent(&m, premier),
+            None => None,
+        };
+        if let Some(s) = self.saisie.as_mut() {
+            s.push(compose.unwrap_or(premier));
+            for reste in chars {
+                s.push(reste);
+            }
+        }
+        self.maj_titre_saisie();
+    }
+
+    fn taper_saisie(&mut self, genre: Genre) {
+        match genre {
+            Genre::Physique(_) => {
+                let sym = {
+                    let c = self.etat.case_courante();
+                    let niveau = self.etat.niveau();
+                    c.s[niveau].as_ref().or(c.s[0].as_ref()).cloned()
+                };
+                if let Some(sym) = sym {
+                    if sym.morte {
+                        self.mort = Some(sym.txt);
+                    } else {
+                        self.pousser_saisie(&sym.txt);
+                    }
+                }
+            }
+            Genre::Maj => self.etat.maj = !self.etat.maj,
+            Genre::Altgr => self.etat.altgr = !self.etat.altgr,
+            Genre::Ctrl => self.etat.ctrl = !self.etat.ctrl,
+            Genre::Alt => self.etat.alt = !self.etat.alt,
+            Genre::Espace => self.pousser_saisie(" "),
+            Genre::Retour => {
+                if let Some(s) = self.saisie.as_mut() {
+                    s.pop();
+                }
+                self.mort = None;
+                self.maj_titre_saisie();
+            }
+            Genre::Entree => self.validee = true,
+            Genre::Echap => self.annulee = true,
+            _ => {}
         }
     }
 
@@ -1030,6 +1184,10 @@ impl Clavier {
         let genre = self.etat.case_courante().genre;
         let (maj, altgr, ctrl, alt) = (self.etat.maj, self.etat.altgr, self.etat.ctrl, self.etat.alt);
         self.etat.marquer_presse(genre);
+        if self.saisie.is_some() {
+            self.taper_saisie(genre);
+            return;
+        }
         match genre {
             Genre::Physique(code) | Genre::Cle(code) => {
                 if let Some(inj) = &self.inj {
@@ -1049,6 +1207,10 @@ impl Clavier {
         // le retour visuel ne dépend pas du clavier uinput : il s'affiche même
         // si la frappe est indisponible
         self.etat.marquer_presse(genre);
+        if self.saisie.is_some() {
+            self.taper_saisie(genre);
+            return;
+        }
         let Some(inj) = &self.inj else { return };
         let code = match genre {
             Genre::Espace => SPACE,
@@ -1122,7 +1284,13 @@ impl Clavier {
                 self.triangle = true;
                 self.rep_triangle.demarrer(maintenant);
             }
-            crate::BTN_EAST => return true,
+            crate::BTN_EAST => {
+                if self.saisie.is_some() {
+                    self.annulee = true;
+                    return false;
+                }
+                return true;
+            }
             crate::BTN_TL => {
                 self.curseur(-1);
                 self.l1 = true;
@@ -1468,5 +1636,52 @@ mod tests {
         let lettres = c.taille();
         c.page_nav(true);
         assert_eq!(c.taille(), lettres);
+    }
+
+    /// Saisie interne (mot de passe Wi-Fi) : les touches composent le texte
+    /// sans clavier uinput ; Carré efface, R2 valide, Rond annule.
+    #[test]
+    fn saisie_interne_capture_les_touches() {
+        let mut c = Clavier::neuf(lettres(), "ch", "fr", (2560, 1440));
+        c.saisir("MOT DE PASSE WIFI");
+        assert!(c.saisie.is_some());
+        assert!(c.etat.titre.starts_with("MOT DE PASSE WIFI"));
+        // A tape la touche courante 'q'
+        assert!(!c.touche(crate::BTN_SOUTH, true));
+        c.touche(crate::BTN_SOUTH, false);
+        // Triangle = espace
+        assert!(!c.touche(crate::BTN_NORTH, true));
+        c.touche(crate::BTN_NORTH, false);
+        // D-pad droite puis A -> 'w'
+        c.hat(0, 1);
+        assert!(!c.touche(crate::BTN_SOUTH, true));
+        c.touche(crate::BTN_SOUTH, false);
+        assert_eq!(c.saisie_courante(), "q w");
+        // Carré efface le dernier caractère
+        c.touche(crate::BTN_WEST, true);
+        c.touche(crate::BTN_WEST, false);
+        assert_eq!(c.saisie_courante(), "q ");
+        // R2 valide
+        c.touche(crate::BTN_TR2, true);
+        assert!(c.est_validee());
+        let texte = c.fin_saisie();
+        assert_eq!(texte.as_deref(), Some("q "));
+        assert!(c.saisie.is_none());
+        assert!(c.etat.titre.starts_with("CLAVIER"));
+
+        // Rond annule en saisie (il ne demande pas la fermeture du clavier)
+        c.saisir("MOT DE PASSE WIFI");
+        assert!(!c.touche(crate::BTN_EAST, true));
+        assert!(c.est_annulee());
+        c.fin_saisie();
+    }
+
+    #[test]
+    fn accents_morts_composes_en_saisie() {
+        assert_eq!(composer_accent("´", 'e'), Some('é'));
+        assert_eq!(composer_accent("¨", 'E'), Some('Ë'));
+        assert_eq!(composer_accent("^", 'o'), Some('ô'));
+        assert_eq!(composer_accent("~", 'n'), Some('ñ'));
+        assert_eq!(composer_accent("´", 'x'), None);
     }
 }

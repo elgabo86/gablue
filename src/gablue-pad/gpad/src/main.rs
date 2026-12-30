@@ -36,6 +36,7 @@ mod audio;
 mod btscan;
 mod capture;
 mod clavier;
+mod network;
 
 /* ============================ police 5x7 ============================ */
 
@@ -848,6 +849,17 @@ enum Entree {
     ManettePrimaire,
     /// page MANETTE : oublier l'appairage (suppression de l'entrée BlueZ)
     ManetteOublier,
+    // --- page RESEAU : filaire et Wi-Fi via NetworkManager (nmcli) ---
+    /// relance un scan Wi-Fi à la demande (libellé suit l'état)
+    ScanReseau,
+    /// message d'étape, de succès ou d'erreur réseau (non sélectionnable)
+    ReseauMessage,
+    /// interface filaire (index dans `reseau_instantane.filaires`)
+    Filaire(usize),
+    /// réseau Wi-Fi (index dans `reseau_instantane.reseaux`)
+    Wifi(usize),
+    /// aucune interface ou aucun réseau (non sélectionnable)
+    ReseauVide,
 }
 
 /// Nom de session posé par `wayland-sessions/gablue-gaming.desktop`
@@ -907,6 +919,25 @@ fn duree_scan_manettes() -> u64 {
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| (1..=60).contains(v))
         .unwrap_or(10)
+}
+
+/// Libellé de la ligne de scan Wi-Fi de la page RESEAU.
+fn libelle_scan_reseau(en_cours: bool) -> &'static str {
+    if en_cours {
+        "SCAN EN COURS..."
+    } else {
+        "SCANNER LES RESEAUX"
+    }
+}
+
+/// Texte dynamique réseau : tel quel en MODERNE (accents/casse naturels),
+/// capitales ASCII en RETRO (la bitmap n'a ni minuscules ni accents).
+fn texte_reseau(police_ttf: bool, s: &str) -> String {
+    if police_ttf {
+        s.to_string()
+    } else {
+        maj_ascii(s)
+    }
 }
 
 /// Ordre d'affichage de l'inventaire : connectées, appairées, puis les autres ;
@@ -1043,6 +1074,8 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     items.push(Entree::Action("CLAVIER VIRTUEL"));
     // appairage Bluetooth manuel : page dédiée, choix explicite des manettes
     items.push(Entree::Action("MANETTES BLUETOOTH"));
+    // réseau filaire / Wi-Fi : même page dédiée que les manettes Bluetooth
+    items.push(Entree::Action("OPTIONS RESEAU"));
     items.extend([
         Entree::SousMenu("OPTIONS D'AFFICHAGE", Cat::Affichage),
         Entree::SousMenu("OPTIONS DE CAPTURE", Cat::Capture),
@@ -1211,6 +1244,7 @@ fn menu_systeme(
         Entree::Action(if console { "MODE BUREAU" } else { "MODE JEU" }),
         Entree::Action("TOUT FERMER"),
         Entree::Action("MANETTES BLUETOOTH"),
+        Entree::Action("OPTIONS RESEAU"),
         Entree::Action("RECHERCHER UNE MANETTE"),
     ];
     if manette_bt {
@@ -1389,6 +1423,8 @@ enum Page {
     /// actions d'une manette choisie (Synchroniser/Connecter/Déconnecter,
     /// Oublier avec confirmation)
     Manette,
+    /// réseau filaire et Wi-Fi : scan à la demande, choix et connexion
+    Reseau,
 }
 
 /// Pages de premier niveau, dans l'ordre de L1/R1. Les sous-pages (une
@@ -1404,7 +1440,11 @@ impl Page {
     fn defilante(self) -> bool {
         matches!(
             self,
-            Page::Accueil | Page::Categorie(_) | Page::Manettes | Page::Manette
+            Page::Accueil
+                | Page::Categorie(_)
+                | Page::Manettes
+                | Page::Manette
+                | Page::Reseau
         )
     }
 }
@@ -1449,6 +1489,11 @@ impl Entree {
             Entree::ManetteTitre => "MANETTE",
             Entree::ManettePrimaire => "ACTION",
             Entree::ManetteOublier => "OUBLIER L'APPAIRAGE",
+            Entree::ScanReseau => "SCANNER LES RESEAUX",
+            Entree::ReseauMessage => "MESSAGE",
+            Entree::Filaire(_) => "FILAIRE",
+            Entree::Wifi(_) => "WIFI",
+            Entree::ReseauVide => "AUCUN RESEAU",
         }
     }
     /// ligne de réglage (curseur) plutôt qu'une action ponctuelle
@@ -1486,6 +1531,9 @@ impl Entree {
             Entree::ManettesVide => 40,
             Entree::Manette(_) => 66,
             Entree::ManetteTitre => 66,
+            Entree::ReseauMessage => 40,
+            Entree::ReseauVide => 40,
+            Entree::Filaire(_) | Entree::Wifi(_) => 66,
             Entree::Volume
             | Entree::VolumeJeu
             | Entree::VolumeApp
@@ -1512,6 +1560,8 @@ impl Entree {
                 | Entree::ManettesMessage
                 | Entree::ManettesVide
                 | Entree::ManetteTitre
+                | Entree::ReseauMessage
+                | Entree::ReseauVide
         )
     }
 }
@@ -1674,6 +1724,13 @@ struct ShmBuffer {
     buffer: wl_buffer::WlBuffer,
     ptr: *mut u8,
     len: usize,
+}
+
+/// Réseau Wi-Fi sécurisé inconnu dont on demande le mot de passe : le texte
+/// saisi vit dans le clavier virtuel le temps de la saisie, puis part à nmcli.
+struct InviteWifi {
+    ssid: String,
+    device: Option<String>,
 }
 
 struct App {
@@ -1868,6 +1925,22 @@ struct App {
     /// canal des évènements Bluetooth (fils de fond → boucle principale)
     manettes_tx: std::sync::mpsc::Sender<gablue_pads::Evenement>,
     manettes_rx: std::sync::mpsc::Receiver<gablue_pads::Evenement>,
+    /* ---------- page RESEAU : filaire / Wi-Fi via nmcli ---------- */
+    /// lignes de la page RESEAU
+    reseau_items: Vec<Entree>,
+    /// dernière photographie cohérente du réseau (filaire, Wi-Fi, réseaux)
+    reseau_instantane: Option<network::Instantane>,
+    /// lecture/scan en cours (une passe à la fois)
+    reseau_lecture: bool,
+    /// action en cours (cible, étape lisible) : une seule à la fois
+    reseau_occupe: Option<(String, String)>,
+    /// dernier message affiché dans la page (texte, erreur)
+    reseau_message: Option<(String, bool)>,
+    /// saisie du mot de passe Wi-Fi en cours, s'il y en a une
+    reseau_invite: Option<InviteWifi>,
+    /// canal des évènements réseau (fils de fond → boucle principale)
+    reseau_tx: std::sync::mpsc::Sender<network::Evenement>,
+    reseau_rx: std::sync::mpsc::Receiver<network::Evenement>,
     /// mode `--attente <fichier>` : overlay d'état du scan automatique (mode
     /// jeu sans manette), sans grab ni navigation.
     attente: bool,
@@ -1995,6 +2068,11 @@ struct App {
     kbd_bouge: bool,
     /// le clavier est ouvert (la manette pilote les touches, pas le menu)
     kbd_ouvert: bool,
+    /// clavier ouvert en saisie interne (mot de passe réseau) : les touches
+    /// composent un texte pour l'overlay au lieu de frapper la fenêtre active
+    kbd_saisie: bool,
+    /// titre affiché par le clavier pendant la saisie
+    kbd_saisie_titre: String,
     ///Horodatage du dernier pas fait au **stick** : un stick qui repasse vite
     /// le seuil ne doit pas produire deux pas (sauts de 2-3 lignes, constaté)
     derniere_nav: Instant,
@@ -2353,6 +2431,7 @@ impl App {
         // écran n'existe qu'au bureau)
         let session_console = session_console();
         let (manettes_tx, manettes_rx) = std::sync::mpsc::channel();
+        let (reseau_tx, reseau_rx) = std::sync::mpsc::channel();
         Self {
             qh,
             running: true,
@@ -2450,6 +2529,14 @@ impl App {
             manettes_mac: None,
             manettes_tx,
             manettes_rx,
+            reseau_items: Vec::new(),
+            reseau_instantane: None,
+            reseau_lecture: false,
+            reseau_occupe: None,
+            reseau_message: None,
+            reseau_invite: None,
+            reseau_tx,
+            reseau_rx,
             attente: false,
             attente_chemin: None,
             derniere_appli: None,
@@ -2510,6 +2597,8 @@ impl App {
             kbd_dirty: false,
             kbd_bouge: false,
             kbd_ouvert: false,
+            kbd_saisie: false,
+            kbd_saisie_titre: String::new(),
             derniere_activite: Instant::now(),
             derniere_nav: Instant::now() - Duration::from_secs(1),
             style_idx: 0,
@@ -2972,6 +3061,7 @@ impl App {
             Page::Fenetre => &self.fen_menu,
             Page::Fenetres => &self.fen_items,
             Page::Manettes | Page::Manette => &self.manettes_items,
+            Page::Reseau => &self.reseau_items,
         }
     }
 
@@ -3759,6 +3849,362 @@ impl App {
         }
     }
 
+    /* ---------- page RESEAU : filaire / Wi-Fi via nmcli ---------- */
+
+    /// Reconstruit les lignes de la page RESEAU ; la sélection suit la même
+    /// entrée quand elle existe encore (l'insertion d'un message ne la déplace
+    /// pas).
+    fn maj_reseau_items(&mut self) {
+        let mut items = vec![Entree::ScanReseau];
+        if self.reseau_message.is_some() {
+            items.push(Entree::ReseauMessage);
+        }
+        if let Some(instantane) = &self.reseau_instantane {
+            for i in 0..instantane.filaires.len() {
+                items.push(Entree::Filaire(i));
+            }
+            if instantane.wifi.is_some() {
+                for i in 0..instantane.reseaux.len() {
+                    items.push(Entree::Wifi(i));
+                }
+                if instantane.reseaux.is_empty() {
+                    items.push(Entree::ReseauVide);
+                }
+            } else if instantane.filaires.is_empty() {
+                items.push(Entree::ReseauVide);
+            }
+        }
+        let ancien = self.reseau_items.get(self.selected).copied();
+        self.reseau_items = items;
+        if let Some(e) = ancien {
+            if let Some(pos) = self.reseau_items.iter().position(|x| *x == e) {
+                self.selected = pos;
+            }
+        }
+        let n = self.reseau_items.len();
+        if self.selected >= n {
+            self.selected = n.saturating_sub(1);
+        }
+        if n > 0 && !self.reseau_items[self.selected].selectionnable() {
+            if let Some(i) = self.reseau_items.iter().position(|e| e.selectionnable()) {
+                self.selected = i;
+            }
+        }
+    }
+
+    /// Ouvre la page RESEAU (accueil, menu système ou banc `--focus reseau`).
+    fn entrer_reseau(&mut self) {
+        self.arreter_reseau();
+        self.page = Page::Reseau;
+        self.pdep = None;
+        self.reg_top = 0;
+        self.selected = 0;
+        self.arme = None;
+        self.reseau_instantane = None;
+        self.reseau_message =
+            Some(("lecture du réseau et scan Wi-Fi...".to_string(), false));
+        self.reseau_lecture = true;
+        self.maj_reseau_items();
+        self.selected = self.premier_action();
+        self.status = "OPTIONS RESEAU".to_string();
+        self.lancer_instantane_reseau(true);
+        self.dirty = true;
+        println!("PAGE RESEAU");
+    }
+
+    /// Sortie de la page : plus de lecture/action ni de mot de passe en
+    /// attente (les fils nmcli sont courts et ignorés hors page).
+    fn arreter_reseau(&mut self) {
+        self.reseau_lecture = false;
+        self.reseau_occupe = None;
+        self.reseau_invite = None;
+    }
+
+    fn quitter_reseau_si_besoin(&mut self, ancienne: Page, nouvelle: Page) {
+        if ancienne == Page::Reseau && nouvelle != Page::Reseau {
+            self.arreter_reseau();
+            self.reseau_message = None;
+            self.reseau_items.clear();
+        }
+    }
+
+    fn lancer_instantane_reseau(&mut self, rescan: bool) {
+        let tx = self.reseau_tx.clone();
+        network::instantane_async(rescan, move |ev| {
+            let _ = tx.send(ev);
+        });
+    }
+
+    /// Relance un scan Wi-Fi à la demande (une passe `--rescan yes`).
+    fn reseau_scanner(&mut self) {
+        if self.reseau_lecture {
+            self.reseau_message =
+                Some(("scan déjà en cours...".to_string(), false));
+            self.maj_reseau_items();
+            self.dirty = true;
+            return;
+        }
+        if self.reseau_occupe.is_some() {
+            self.reseau_message =
+                Some(("une action est déjà en cours".to_string(), true));
+            self.maj_reseau_items();
+            self.dirty = true;
+            return;
+        }
+        self.reseau_lecture = true;
+        self.reseau_message = Some(("scan Wi-Fi en cours...".to_string(), false));
+        self.maj_reseau_items();
+        self.status = "SCAN RESEAU".to_string();
+        self.dirty = true;
+        self.lancer_instantane_reseau(true);
+        println!("RESEAU scan");
+    }
+
+    /// Active la ligne filaire `idx` (Connecter / Déconnecter).
+    fn reseau_activer_filaire(&mut self, idx: usize) {
+        let Some(interface) = self
+            .reseau_instantane
+            .as_ref()
+            .and_then(|instantane| instantane.filaires.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        let action = network::action_filaire(&interface);
+        let libelle = network::libelle_action_filaire(action);
+        let demande = match action {
+            network::ActionFilaire::Connecter => {
+                network::ActionReseau::ConnecterFilaire(interface.device.clone())
+            }
+            network::ActionFilaire::Deconnecter => {
+                network::ActionReseau::DeconnecterFilaire(interface.device.clone())
+            }
+        };
+        self.reseau_lancer(demande, interface.device, libelle);
+    }
+
+    /// Active la ligne Wi-Fi `idx` : connexion, déconnexion, ou demande du
+    /// mot de passe au clavier virtuel pour un réseau inconnu sécurisé.
+    fn reseau_activer_wifi(&mut self, idx: usize) {
+        let Some((wifi, device)) = self.reseau_instantane.as_ref().and_then(|instantane| {
+            instantane.reseaux.get(idx).cloned().map(|wifi| {
+                (
+                    wifi,
+                    instantane.wifi.as_ref().map(|iface| iface.device.clone()),
+                )
+            })
+        }) else {
+            return;
+        };
+        match network::action_wifi(&wifi) {
+            network::ActionWifi::Deconnecter => {
+                let Some(device) = device else {
+                    self.reseau_message = Some((
+                        "aucune interface Wi-Fi pour se déconnecter".to_string(),
+                        true,
+                    ));
+                    self.maj_reseau_items();
+                    self.dirty = true;
+                    return;
+                };
+                self.reseau_lancer(
+                    network::ActionReseau::DeconnecterWifi {
+                        device,
+                        ssid: wifi.ssid.clone(),
+                    },
+                    wifi.ssid,
+                    "Déconnecter",
+                );
+            }
+            network::ActionWifi::Connecter => {
+                self.reseau_lancer(
+                    network::ActionReseau::ConnecterWifi {
+                        device,
+                        ssid: wifi.ssid.clone(),
+                        mot_de_passe: None,
+                        connu: wifi.connu,
+                    },
+                    wifi.ssid,
+                    "Connecter",
+                );
+            }
+            network::ActionWifi::ConnecterAvecMotDePasse => {
+                if let Some((en_cours, etape)) = self.reseau_occupe.as_ref() {
+                    self.reseau_message = Some((
+                        format!("une action est déjà en cours : {etape} ({en_cours})"),
+                        true,
+                    ));
+                    self.maj_reseau_items();
+                    self.dirty = true;
+                    return;
+                }
+                let ssid = wifi.ssid.clone();
+                self.reseau_invite = Some(InviteWifi {
+                    ssid: ssid.clone(),
+                    device,
+                });
+                self.reseau_message =
+                    Some((format!("mot de passe Wi-Fi pour « {ssid} »"), false));
+                self.maj_reseau_items();
+                self.dirty = true;
+                if !self.ouvrir_clavier_saisie("MOT DE PASSE WIFI") {
+                    self.reseau_invite = None;
+                    self.reseau_message =
+                        Some(("clavier virtuel indisponible".to_string(), true));
+                    self.maj_reseau_items();
+                    self.dirty = true;
+                }
+                println!("RESEAU MDP ssid={ssid}");
+            }
+        }
+    }
+
+    /// Lance une action réseau (une seule à la fois) dans un fil de fond.
+    fn reseau_lancer(
+        &mut self,
+        action: network::ActionReseau,
+        cible: String,
+        libelle: &'static str,
+    ) {
+        if let Some((en_cours, etape)) = self.reseau_occupe.as_ref() {
+            self.reseau_message = Some((
+                format!("une action est déjà en cours : {etape} ({en_cours})"),
+                true,
+            ));
+            self.maj_reseau_items();
+            self.dirty = true;
+            return;
+        }
+        self.reseau_occupe = Some((cible.clone(), libelle.to_string()));
+        self.reseau_message = Some((format!("{cible} : {libelle}"), false));
+        self.maj_reseau_items();
+        self.dirty = true;
+        let tx = self.reseau_tx.clone();
+        network::lancer_reseau_async(action, move |ev| {
+            let _ = tx.send(ev);
+        });
+        println!("RESEAU ACTION cible={cible} action={libelle}");
+    }
+
+    /// Valide le mot de passe saisi pour un réseau Wi-Fi inconnu : il part
+    /// directement dans la commande nmcli, puis l'invite est vidée (aucune
+    /// copie conservée par l'overlay).
+    fn soumettre_mot_de_passe_wifi(&mut self, mot_de_passe: String) {
+        let Some(invite) = self.reseau_invite.take() else {
+            return;
+        };
+        let cible = invite.ssid.clone();
+        self.reseau_lancer(
+            network::ActionReseau::ConnecterWifi {
+                device: invite.device,
+                ssid: invite.ssid,
+                mot_de_passe: Some(mot_de_passe),
+                connu: false,
+            },
+            cible,
+            "Connecter",
+        );
+    }
+
+    /// Draine les évènements réseau à chaque tour de boucle (même hors page,
+    /// pour ne pas laisser les fils de fond bloqués sur le canal).
+    fn rafraichir_reseau(&mut self) {
+        while let Ok(ev) = self.reseau_rx.try_recv() {
+            self.traiter_evenement_reseau(ev);
+        }
+    }
+
+    fn traiter_evenement_reseau(&mut self, ev: network::Evenement) {
+        let sur_page = self.page == Page::Reseau;
+        match ev {
+            network::Evenement::Instantane(resultat) => {
+                self.reseau_lecture = false;
+                if !sur_page {
+                    return;
+                }
+                match resultat {
+                    Ok(instantane) => {
+                        let message_en_cours = self
+                            .reseau_message
+                            .as_ref()
+                            .is_some_and(|(texte, _)| {
+                                texte.starts_with("lecture du réseau")
+                                    || texte.starts_with("scan Wi-Fi en cours")
+                            });
+                        if let Some(avertissement) = instantane.avertissement.clone() {
+                            if self.reseau_occupe.is_none()
+                                && (message_en_cours || self.reseau_message.is_none())
+                            {
+                                self.reseau_message =
+                                    Some((format!("scan Wi-Fi : {avertissement}"), false));
+                            }
+                        } else if self.reseau_occupe.is_none() && message_en_cours {
+                            self.reseau_message = None;
+                        }
+                        let nf = instantane.filaires.len();
+                        let wifi = instantane
+                            .wifi
+                            .as_ref()
+                            .map(|iface| iface.device.clone());
+                        let nr = instantane.reseaux.len();
+                        println!(
+                            "RESEAU ETAT filaires={nf} wifi={wifi:?} reseaux={nr} avertissement={:?}",
+                            instantane.avertissement
+                        );
+                        self.reseau_instantane = Some(instantane);
+                    }
+                    Err(err) => {
+                        println!("RESEAU erreur: {err}");
+                        self.reseau_message = Some((format!("réseau : {err}"), true));
+                    }
+                }
+                self.maj_reseau_items();
+                self.dirty = true;
+            }
+            network::Evenement::Etape { cible, libelle } => {
+                if !sur_page {
+                    return;
+                }
+                if self
+                    .reseau_occupe
+                    .as_ref()
+                    .is_some_and(|(connu, _)| connu == &cible)
+                {
+                    self.reseau_occupe = Some((cible.clone(), libelle.clone()));
+                }
+                self.reseau_message = Some((format!("{cible} : {libelle}"), false));
+                self.maj_reseau_items();
+                self.dirty = true;
+            }
+            network::Evenement::ActionTerminee { cible, resultat } => {
+                if !sur_page {
+                    return;
+                }
+                if self
+                    .reseau_occupe
+                    .as_ref()
+                    .is_some_and(|(connu, _)| connu == &cible)
+                {
+                    self.reseau_occupe = None;
+                }
+                match resultat {
+                    Ok(ok) => {
+                        println!("RESEAU FIN cible={cible} ok={ok}");
+                        self.reseau_message = Some((format!("{cible} : {ok}"), false));
+                    }
+                    Err(err) => {
+                        println!("RESEAU FIN cible={cible} erreur={err}");
+                        self.reseau_message = Some((format!("{cible} : {err}"), true));
+                    }
+                }
+                self.maj_reseau_items();
+                self.dirty = true;
+                self.reseau_lecture = true;
+                self.lancer_instantane_reseau(false);
+            }
+        }
+    }
+
     /// Lit l'état du scan automatique pour l'overlay `--attente`.
     fn rafraichir_attente(&mut self) {
         if self.scan_vu_at.elapsed() < Duration::from_millis(150) {
@@ -3961,6 +4407,40 @@ impl App {
         println!("CLAVIER (depuis le panneau)");
         let node = self.pad_path.clone().unwrap_or_default();
         self.ouvrir_clavier(&node);
+    }
+
+    /// Ouvre le clavier en **saisie interne** (mot de passe Wi-Fi) sans
+    /// effacer le panneau : les touches composent le texte dans le clavier,
+    /// pas dans la fenêtre active. Retourne faux si aucune manette n'est tenue.
+    fn ouvrir_clavier_saisie(&mut self, titre: &str) -> bool {
+        if self.kbd_ouvert {
+            return false;
+        }
+        if self.pad.is_none() {
+            if let Some(path) = self.pad_path.clone() {
+                self.detecter_manette(&path);
+                self.grab_pad(&path);
+            }
+        }
+        if self.pad.is_none() {
+            eprintln!("clavier : aucune manette");
+            return false;
+        }
+        if let Some(c) = &mut self.clavier {
+            c.relacher();
+        }
+        self.kbd_saisie = true;
+        self.kbd_saisie_titre = titre.to_string();
+        self.kbd_ouvert = true;
+        self.closing = false;
+        self.derniere_activite = Instant::now();
+        self.creer_surface_clavier();
+        if self.kbd_configured {
+            self.pret_clavier();
+        }
+        println!("KBD OPEN saisie ({titre})");
+        let _ = std::io::stdout().flush();
+        true
     }
 
     /* ---------- clavier virtuel (surface dédiée) ---------- */
@@ -4190,9 +4670,16 @@ impl App {
         if lw <= 0 || lh <= 0 {
             return;
         }
+        let saisie = self.kbd_saisie;
+        let titre = self.kbd_saisie_titre.clone();
         if let Some(c) = &mut self.clavier {
             // rouvert : on garde l'injection (le clavier noyau coûte 350 ms)
             c.ecran(ecran);
+            if saisie {
+                c.saisir(&titre);
+            } else {
+                c.fin_saisie();
+            }
             if let Some((x, y)) = lire_pos_clavier() {
                 c.placer(x, y);
             }
@@ -4208,7 +4695,11 @@ impl App {
                 }
             };
             let mut c = clavier::Clavier::neuf(rangees, &layout, &variant, ecran);
-            c.preparer_injection();
+            if saisie {
+                c.saisir(&titre);
+            } else {
+                c.preparer_injection();
+            }
             if let Some((x, y)) = lire_pos_clavier() {
                 c.placer(x, y);
             }
@@ -4293,6 +4784,21 @@ impl App {
         if !self.kbd_ouvert {
             return;
         }
+        if self.kbd_saisie {
+            // saisie interne : on annule et on revient au panneau, qui n'a
+            // jamais été effacé
+            if let Some(c) = &mut self.clavier {
+                c.fin_saisie();
+                c.relacher();
+            }
+            self.fermer_saisie_clavier();
+            self.reseau_invite = None;
+            self.reseau_message = Some(("connexion Wi-Fi annulée".to_string(), false));
+            self.maj_reseau_items();
+            self.dirty = true;
+            println!("RESEAU MDP annule");
+            return;
+        }
         self.kbd_ouvert = false;
         self.kbd_dirty = false;
         if let Some(c) = &mut self.clavier {
@@ -4306,6 +4812,65 @@ impl App {
         // processus, sinon chaque appui laisserait un overlay orphelin
         if !self.resident {
             self.running = false;
+        }
+    }
+
+    /// Referme le clavier de saisie interne sans fermer le panneau et sans
+    /// toucher à l'état de l'invite (l'appelant a traité validation/annulation).
+    fn fermer_saisie_clavier(&mut self) {
+        self.kbd_ouvert = false;
+        self.kbd_saisie = false;
+        self.kbd_dirty = false;
+        if let Some(c) = &mut self.clavier {
+            c.relacher();
+            let (x, y) = c.position();
+            ecrire_pos_clavier(x, y);
+        }
+        self.detruire_surface_clavier();
+        self.dirty = true;
+    }
+
+    /// Vérifie après chaque tour si la saisie interne est validée (R2) ou
+    /// annulée (Rond/Échap). Un mot de passe vide est refusé sans fermer.
+    fn verifier_saisie_clavier(&mut self) {
+        if !self.kbd_ouvert || !self.kbd_saisie {
+            return;
+        }
+        let (validee, annulee, vide) = match self.clavier.as_ref() {
+            Some(c) => (
+                c.est_validee(),
+                c.est_annulee(),
+                c.saisie_courante().is_empty(),
+            ),
+            None => return,
+        };
+        if !validee && !annulee {
+            return;
+        }
+        if validee && vide {
+            if let Some(c) = &mut self.clavier {
+                c.annuler_validation();
+            }
+            self.reseau_message =
+                Some(("mot de passe vide : saisissez-le ou annulez (Rond)".to_string(), true));
+            self.maj_reseau_items();
+            self.dirty = true;
+            return;
+        }
+        let mot = self
+            .clavier
+            .as_mut()
+            .and_then(|c| c.fin_saisie())
+            .unwrap_or_default();
+        self.fermer_saisie_clavier();
+        if validee {
+            self.soumettre_mot_de_passe_wifi(mot);
+        } else {
+            self.reseau_invite = None;
+            self.reseau_message = Some(("connexion Wi-Fi annulée".to_string(), false));
+            self.maj_reseau_items();
+            self.dirty = true;
+            println!("RESEAU MDP annule");
         }
     }
 
@@ -4410,7 +4975,12 @@ impl App {
             | Entree::ManettesVide
             | Entree::ManetteTitre
             | Entree::ManettePrimaire
-            | Entree::ManetteOublier => {}
+            | Entree::ManetteOublier
+            | Entree::ScanReseau
+            | Entree::ReseauMessage
+            | Entree::Filaire(_)
+            | Entree::Wifi(_)
+            | Entree::ReseauVide => {}
         }
     }
 
@@ -5073,7 +5643,10 @@ impl App {
                 // L1/R1 en sortent, vers la page de premier niveau
                 let base = match self.page {
                     Page::Fenetres | Page::Fenetre => self.fen_retour,
-                    Page::Categorie(_) | Page::Manettes | Page::Manette => Page::Accueil,
+                    Page::Categorie(_)
+                    | Page::Manettes
+                    | Page::Manette
+                    | Page::Reseau => Page::Accueil,
                     p => p,
                 };
                 let i = ORDRE_PAGES.iter().position(|p| *p == base).unwrap_or(0) as i32;
@@ -5141,6 +5714,24 @@ impl App {
                 self.arme = None;
                 self.status = "RETOUR".to_string();
                 println!("FENETRES retour {:?}", self.page);
+            }
+            Action::Cancel if self.page == Page::Reseau => {
+                self.arreter_reseau();
+                self.page = Page::Accueil;
+                self.pdep = None;
+                self.reg_top = 0;
+                self.arme = None;
+                self.selected = self
+                    .accueil
+                    .iter()
+                    .position(|e| *e == Entree::Action("OPTIONS RESEAU"))
+                    .unwrap_or(0);
+                self.status = if self.console {
+                    "MENU SYSTEME".to_string()
+                } else {
+                    "MENU: CATEGORIES".to_string()
+                };
+                println!("RESEAU retour");
             }
             Action::Cancel if self.page == Page::Manette => {
                 self.retour_manettes();
@@ -5259,6 +5850,7 @@ impl App {
             return;
         }
         self.quitter_manettes_si_besoin(ancienne, p);
+        self.quitter_reseau_si_besoin(ancienne, p);
         self.pdep = Some((ancienne, p, Instant::now(), sens));
         self.page = p;
         self.selected = if p == Page::Fenetres {
@@ -5276,6 +5868,7 @@ impl App {
             Page::Fenetres => "MENU: FENETRES".to_string(),
             Page::Manettes => "MANETTES".to_string(),
             Page::Manette => "MANETTE".to_string(),
+            Page::Reseau => "OPTIONS RESEAU".to_string(),
         };
         println!("PAGE {:?} sens={sens}", p);
     }
@@ -5822,7 +6415,12 @@ impl App {
             | Entree::ManettesRecherche
             | Entree::ManettesMessage
             | Entree::ManettesVide
-            | Entree::ManetteTitre => {}
+            | Entree::ManetteTitre
+            | Entree::ReseauMessage
+            | Entree::ReseauVide => {}
+            Entree::ScanReseau => self.reseau_scanner(),
+            Entree::Filaire(i) => self.reseau_activer_filaire(i),
+            Entree::Wifi(i) => self.reseau_activer_wifi(i),
             Entree::ScanManettes => {
                 if self.manettes_scan_en_cours {
                     self.arreter_scan_manettes(true);
@@ -6074,6 +6672,7 @@ impl App {
                     self.request_close();
                 }
                 "MANETTES BLUETOOTH" => self.entrer_manettes(),
+                "OPTIONS RESEAU" => self.entrer_reseau(),
                 "RECHERCHER UNE MANETTE" => self.demarrer_scan_manuel(),
                 "ARRETER LE SCAN" => self.arreter_scan_manuel(),
                 "DECONNECTER LA MANETTE" => {
@@ -6315,6 +6914,7 @@ impl App {
         // doivent survivre à l'écran (résident compris)
         self.arreter_manettes();
         self.manettes_mac = None;
+        self.arreter_reseau();
         self.closing = true;
         if self.side {
             // sortie : le panneau repart vers la DROITE, hors de l'écran
@@ -6595,6 +7195,7 @@ impl App {
     fn cacher(&mut self) {
         self.arreter_manettes();
         self.manettes_mac = None;
+        self.arreter_reseau();
         self.visible = false;
         self.closing = false;
         self.slid_in = true;
@@ -7103,6 +7704,7 @@ impl App {
             Page::Fenetres => "FENETRES",
             Page::Manettes => "MANETTES",
             Page::Manette => "MANETTE",
+            Page::Reseau => "OPTIONS RESEAU",
         };
         let th = self.th;
         // titre **centré**, un filet qui s'efface de chaque côté : on lit la
@@ -7375,6 +7977,11 @@ impl App {
                     self.interrupteur(&mut cv, px0 + pad + inner, y, self.vrr_on, false);
                 }
                 Entree::Action(nom) => {
+                    // les lignes qui ouvrent une page (manettes, réseau) portent
+                    // le même chevron que les catégories : on voit qu'il y a un
+                    // niveau derrière
+                    let sous_menu =
+                        matches!(nom, "MANETTES BLUETOOTH" | "OPTIONS RESEAU");
                     // l'entrée d'enregistrement n'a qu'un sens (le buffer de
                     // replay tourne à côté s'il est lancé : sa sauvegarde a sa
                     // propre ligne, plus haut)
@@ -7384,11 +7991,14 @@ impl App {
                         (nom, color)
                     };
                     // place pour le compteur à droite pendant l'enregistrement
-                    let max = if nom == "ENREGISTRER UNE VIDEO" && self.rec_active {
+                    let mut max = if nom == "ENREGISTRER UNE VIDEO" && self.rec_active {
                         inner - 36 - 72
                     } else {
                         inner - 36
                     };
+                    if sous_menu {
+                        max -= 28;
+                    }
                     // armé : rouge + « ? » (déco BT, redémarrer, éteindre)
                     let arme = self.arme.as_deref() == Some(nom);
                     let c_txt = if arme { cc_warn } else { c_txt };
@@ -7398,6 +8008,10 @@ impl App {
                         max
                     };
                     cv.text_fit(px0 + pad + 36, y, label, 3, c_txt, max);
+                    if sous_menu {
+                        let w = cv.largeur(">", 3);
+                        cv.text(px0 + pad + inner - w, y, ">", 3, cc_dim);
+                    }
                     if arme {
                         self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
                     }
@@ -7607,6 +8221,122 @@ impl App {
                     if arme {
                         self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
                     }
+                }
+                Entree::ScanReseau => {
+                    let label = libelle_scan_reseau(self.reseau_lecture);
+                    cv.text_fit(px0 + pad + 36, y, label, 3, color, inner - 36);
+                }
+                Entree::ReseauMessage => {
+                    if let Some((msg, erreur)) = &self.reseau_message {
+                        let c = if *erreur { cc_warn } else { cc_ok };
+                        let txt = texte_reseau(self.police.is_some(), msg);
+                        cv.text_reduit(px0 + pad + 36, y + 4, &txt, 2, 2, c, inner - 36);
+                    }
+                }
+                Entree::Filaire(idx) => {
+                    if let Some(interface) = self
+                        .reseau_instantane
+                        .as_ref()
+                        .and_then(|instantane| instantane.filaires.get(idx))
+                    {
+                        let titre = texte_reseau(
+                            self.police.is_some(),
+                            &format!("FILAIRE {}", interface.device),
+                        );
+                        cv.text_fit(px0 + pad + 36, y, &titre, 3, color, inner - 36);
+                        let occupe = self
+                            .reseau_occupe
+                            .as_ref()
+                            .filter(|(cible, _)| cible == &interface.device);
+                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
+                            (texte_reseau(self.police.is_some(), etape), cc_ok)
+                        } else {
+                            let etat = if interface.connecte {
+                                format!("connecté - {}", interface.adresse())
+                            } else {
+                                "déconnecté".to_string()
+                            };
+                            let action = network::libelle_action_filaire(
+                                network::action_filaire(interface),
+                            );
+                            let d = format!("{etat} - {action}");
+                            (
+                                texte_reseau(self.police.is_some(), &d),
+                                if interface.connecte { cc_ok } else { cc_dim },
+                            )
+                        };
+                        cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
+                    } else {
+                        cv.text_fit(
+                            px0 + pad + 36,
+                            y,
+                            "INTERFACE DISPARUE",
+                            3,
+                            cc_warn,
+                            inner - 36,
+                        );
+                    }
+                }
+                Entree::Wifi(idx) => {
+                    if let Some(reseau) = self
+                        .reseau_instantane
+                        .as_ref()
+                        .and_then(|instantane| instantane.reseaux.get(idx))
+                    {
+                        cv.text_fit(px0 + pad + 36, y, &reseau.ssid, 3, color, inner - 36);
+                        let occupe = self
+                            .reseau_occupe
+                            .as_ref()
+                            .filter(|(cible, _)| cible == &reseau.ssid);
+                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
+                            (texte_reseau(self.police.is_some(), etape), cc_ok)
+                        } else {
+                            let etat = if reseau.connecte {
+                                "connecté"
+                            } else {
+                                "déconnecté"
+                            };
+                            let securite = if reseau.securite.is_empty()
+                                || reseau.securite == "--"
+                            {
+                                "ouvert".to_string()
+                            } else {
+                                reseau.securite.clone()
+                            };
+                            let action = network::libelle_action_wifi(
+                                network::action_wifi(reseau),
+                            );
+                            let d = format!(
+                                "{etat} - {}% - {securite} - {action}",
+                                reseau.signal
+                            );
+                            (
+                                texte_reseau(self.police.is_some(), &d),
+                                if reseau.connecte { cc_ok } else { cc_dim },
+                            )
+                        };
+                        cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
+                    } else {
+                        cv.text_fit(
+                            px0 + pad + 36,
+                            y,
+                            "RESEAU DISPARU",
+                            3,
+                            cc_warn,
+                            inner - 36,
+                        );
+                    }
+                }
+                Entree::ReseauVide => {
+                    let txt = match self.reseau_instantane.as_ref() {
+                        Some(instantane)
+                            if instantane.wifi.is_none() && instantane.filaires.is_empty() =>
+                        {
+                            "AUCUNE INTERFACE RESEAU"
+                        }
+                        _ => "AUCUN RESEAU WIFI",
+                    };
+                    cv.text_fit(px0 + pad + 36, y + 4, txt, 2, cc_dim, inner - 36);
                 }
                 Entree::Qualite => self.ligne_gradee(
                     &mut cv, px0, pad, inner, y, "QUALITE", color,
@@ -9621,7 +10351,7 @@ const SIGLES: [&str; 13] = [
 
 /// Mots accentués (le source est en capitales ASCII, la TTF sait afficher les
 /// accents ; sans ça « FENETRE » et « DUREE » restent fautifs en français).
-const ACCENTS: [(&str, &str); 33] = [
+const ACCENTS: [(&str, &str); 43] = [
     ("fenetre", "fenêtre"),
     ("fenetres", "Fenêtres"),
     ("duree", "durée"),
@@ -9655,6 +10385,16 @@ const ACCENTS: [(&str, &str); 33] = [
     ("recherche", "recherche"),
     ("manettes", "manettes"),
     ("appairage", "appairage"),
+    ("reseau", "réseau"),
+    ("reseaux", "réseaux"),
+    ("wifi", "Wi-Fi"),
+    ("connecte", "connecté"),
+    ("deconnecte", "déconnecté"),
+    ("connecter", "connecter"),
+    ("securise", "sécurisé"),
+    ("securite", "sécurité"),
+    ("annule", "annulé"),
+    ("annulee", "annulée"),
 ];
 
 /// Axe evdev → −1..1 (0 au centre), d'après la plage réelle du périphérique.
@@ -10408,6 +11148,11 @@ fn main() {
                 app.entrer_manettes();
                 println!("FOCUS manettes");
                 focus_force = true;
+            } else if f == "reseau" {
+                // page réseau filaire / Wi-Fi (banc : `--focus reseau`)
+                app.entrer_reseau();
+                println!("FOCUS reseau");
+                focus_force = true;
             } else if f == "accueil" {
                 // menu des catégories : la page d'ouverture est imposée, sinon la
                 // boucle bascule sur APPLICATIONS faute de fenêtre active
@@ -10594,10 +11339,13 @@ fn main() {
         // page MANETTES : évènements BlueZ des fils de fond (scan, inventaire,
         // actions) — drainés même caché pour relâcher un verrou de scan arrêté
         app.rafraichir_manettes();
+        // page RESEAU : évènements nmcli des fils de fond (instantanés, actions)
+        app.rafraichir_reseau();
         // maintien de Home : vérifié à chaque tour (poll 100 ms au repos)
         app.surveiller_home();
         app.surveiller_inactivite();
         app.tick_clavier();
+        app.verifier_saisie_clavier();
         if let Some(g) = guard {
             if fds[1].revents != 0 {
                 let _ = g.read();
@@ -12084,6 +12832,31 @@ mod tests {
         assert!(menu_bureau.contains(&Entree::Action("RECHERCHER UNE MANETTE")));
         assert!(menu_bureau.contains(&Entree::Action("MANETTES BLUETOOTH")));
         assert!(accueil.contains(&Entree::Action("MANETTES BLUETOOTH")));
+        // la page RESEAU remplace les options réseau de glauncher : même
+        // double accès que les manettes Bluetooth (accueil + menu système)
+        assert!(menu_bureau.contains(&Entree::Action("OPTIONS RESEAU")));
+        assert!(menu_console.contains(&Entree::Action("OPTIONS RESEAU")));
+        assert!(accueil.contains(&Entree::Action("OPTIONS RESEAU")));
+    }
+
+    /// Page RESEAU : libellés de scan, sélection et hauteurs des lignes.
+    #[test]
+    fn reseau_libelles_et_selection() {
+        assert_eq!(libelle_scan_reseau(false), "SCANNER LES RESEAUX");
+        assert_eq!(libelle_scan_reseau(true), "SCAN EN COURS...");
+        for e in [Entree::ScanReseau, Entree::Filaire(0), Entree::Wifi(0)] {
+            assert!(e.selectionnable(), "{e:?} doit être sélectionnable");
+        }
+        for e in [Entree::ReseauMessage, Entree::ReseauVide] {
+            assert!(!e.selectionnable(), "{e:?} ne doit pas être sélectionnable");
+        }
+        assert_eq!(Entree::Filaire(0).hauteur(), 66);
+        assert_eq!(Entree::Wifi(0).hauteur(), 66);
+        assert_eq!(Entree::ReseauMessage.hauteur(), 40);
+        assert_eq!(Entree::ReseauVide.hauteur(), 40);
+        assert_eq!(texte_reseau(false, "connecté - 1.2.3.4"), "CONNECTE - 1.2.3.4");
+        assert_eq!(texte_reseau(true, "connecté - 1.2.3.4"), "connecté - 1.2.3.4");
+        assert_eq!(joli("RESEAU WIFI"), "Réseau Wi-Fi");
     }
 
     /// Page MANETTES (TK-22) : libellés de scan, état d'une manette, tri de

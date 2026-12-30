@@ -432,20 +432,10 @@ impl Icone for Tray {
             }
             return;
         }
-        // Session distante unique : même geste utile, le clic l'arrête. Plusieurs
-        // sessions : le menu nomme chacune (pas de faux clic), le clic bascule
-        // la fenêtre comme d'habitude.
-        let seule = self.display.lock().ok().and_then(|d| {
-            if d.remote_active && d.remote_sessions.len() == 1 {
-                Some(d.remote_sessions[0].pid)
-            } else {
-                None
-            }
-        });
-        if let Some(pid) = seule {
-            self.stop_remote(pid);
-            return;
-        }
+        // Le clic ouvre/ferme toujours Gablue Manager, même pendant une session
+        // distante ou une assistance : l'arrêt d'une session passe par le menu
+        // (« Arrêter la session distante »), jamais par le clic simple — sinon
+        // ouvrir la fenêtre pendant l'assistance la coupait (vécu 30/12/2026).
         self.toggle_manager();
     }
 

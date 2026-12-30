@@ -170,7 +170,7 @@ et trois catégories de réglages (chevron au bord droit) :
 BUREAU
 [en-tête fenêtre active]   (bouton : ouvre la page FENETRE)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (les deux derniers : si le flux existe)
-MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS RESEAU
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸  FPS MAX · MANGOHUD · VRR · PRIORITE ACTIVE · STYLE
 OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS REC · CURSEUR · DUREE REPLAY · REPLAY AUTOMATIQUE
@@ -182,7 +182,7 @@ FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
 BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU | BASCULER SUR GLAUNCHER
   (dès qu'une app compagne est ouverte : jeu ET app, ou app seule ⇄ glauncher)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
-MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS RESEAU
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸ …   OPTIONS DE CAPTURE ▸ …
 (les sorties sont dans le menu système, Home maintenu : plus de catégorie SYSTEME)
@@ -1326,7 +1326,7 @@ nettoyer à la main.
 | `--resident` | survit entre deux ouvertures (surface mappée transparente hors écran) ; `open`/`close` arrivent par `--ipc` |
 | `--ipc <socket>` | socket de commande du déclencheur (`open <node> <cibles…>`, `kbd <node>`, `bascule <sens>`, `close`, `state`, `etiquette`) |
 | `--fullscreen` | surface plein écran (banc) |
-| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil\|manettes` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord, `manettes` = page Bluetooth manuel) |
+| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil\|manettes\|reseau` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord, `manettes` = page Bluetooth manuel, `reseau` = page `OPTIONS RESEAU`) |
 | `--style retro\|moderne` | style visuel (prioritaire sur `PAD_STYLE` et le fichier) |
 | `--test-margin N` | marge layer-shell positive (banc) |
 | `--no-kwin` | n'installe pas le script d'info de fenêtre |
@@ -1368,8 +1368,8 @@ nettoyer à la main.
 
 ## Scan Bluetooth : menu système et overlay d'attente
 
-- Le menu système (Home maintenu) porte `RECHERCHER UNE MANETTE` en plus des
-  sorties et de `DECONNECTER LA MANETTE` ; l'action lance le helper
+- Le menu système (Home maintenu) porte `MANETTES BLUETOOTH`, `OPTIONS RESEAU`,
+  `RECHERCHER UNE MANETTE` en plus des sorties et de `DECONNECTER LA MANETTE` ; l'action lance le helper
   `gpad --bt-scan --manual --state <état>` (même binaire, aucun Wayland) et
   passe le menu sur une liste dédiée : ligne d'état dynamique
   (`Entree::ScanEtat` : recherche, manette trouvée, appairage, connexion,
@@ -1450,3 +1450,62 @@ nettoyer à la main.
   `vpad` + stub `BLUETOOTHCTL` (inventaire filtré, scan/arrêt, Synchroniser/
   Connecter/Déconnecter, oublier + ré-appairage, erreur d'appairage, verrou
   concurrent, SIGTERM/PDEATHSIG) : voir rapport TK-22.
+
+## Page `OPTIONS RESEAU` (filaire / Wi-Fi, tâche du 30/12/2026)
+
+- **Entrée** : `OPTIONS RESEAU` sur l'accueil (toutes sessions) et dans le
+  **menu système** (à côté de `MANETTES BLUETOOTH`), avec chevron `>` de
+  sous-menu ; `MANETTES BLUETOOTH` en porte un aussi. `--focus reseau` ouvre
+  directement la page (banc). Pilotage manette : haut/bas, `A` agit sur la
+  ligne, `B` revient à l'accueil/menu système (curseur sur `OPTIONS RESEAU`),
+  `L1`/`R1` reviennent à l'accueil. Page hors cycle L1/R1, comme `MANETTES`.
+  Titre `OPTIONS RESEAU`, même chevron `>` que `MANETTES BLUETOOTH` et les
+  catégories. Les options réseau de glauncher ont été retirées à la même date.
+- **Contenu** (`src/network.rs`, réutilise `nmcli`/NetworkManager sans démon
+  ni root ; parsing testé sur les sorties réelles du poste, SSID échappés,
+  dédoublonnage par signal, tri connecté d'abord puis signal) :
+  - ligne 0 `SCANNER LES RESEAUX` (un scan Wi-Fi `--rescan yes` **à la
+    demande**, une passe à l'ouverture ou sur `A` ; jamais en boucle ; libellé
+    `SCAN EN COURS...` pendant la lecture) ;
+  - ligne `RESEAU_MESSAGE` (état/étape/erreur, non sélectionnable) ;
+  - interfaces **filaires** (`FILAIRE <iface>`, 66 px) : état connecté/déconnecté,
+    IPv4 et action `Connecter`/`Déconnecter` (`nmcli device connect|disconnect`) ;
+  - réseaux **Wi-Fi** (`<SSID>`, 66 px) : connecté/déconnecté, signal %,
+    sécurité/ouvert, action `Déconnecter` / `Connecter` / `Connecter (mot de
+    passe)` ; `AUCUN RESEAU WIFI` / `AUCUNE INTERFACE RESEAU` sinon. Seuls
+    `ethernet` et `wifi` sont gardés (ni boucles, ni ponts, ni `tailscale0`).
+  - Wi-Fi déjà connu : `nmcli connection up id <SSID>` (secret dans le profil
+    NetworkManager) ; ouvert inconnu ou déjà connu : `device wifi connect` sans
+    mot de passe ; connecté : `device disconnect <iface>`.
+- **Mot de passe Wi-Fi (réseau inconnu sécurisé)** : `A` ouvre le **clavier
+  virtuel en saisie interne** (`ouvrir_clavier_saisie`, `kbd_saisie`) sans
+  effacer le panneau. Les touches composent le texte dans le clavier au lieu
+  d'être injectées par uinput (aucun `Injection::new` dans ce mode) : `A/Croix`
+  tape la touche (casse/AltGr du keymap de la session, accents morts composés
+  par `composer_accent`), `Triangle` espace, `Carré` efface, `R2` valide,
+  `Rond`/`Échap` annule. Le titre du clavier affiche `MOT DE PASSE WIFI - N
+  CAR.`. Un mot de passe vide est refusé sans fermer (`mot de passe vide...`).
+  À la validation le texte part directement dans `nmcli device wifi connect
+  <SSID> password <mot> ifname <iface>` puis est effacé (jamais écrit sur
+  disque ni journalisé) ; une fin d'action relit l'état avec `--rescan no`
+  (pas de radio consommée). `fermer_clavier` en mode saisie annule et revient
+  au panneau (ne ferme pas l'overlay).
+- **États et journal** : fils de fond `network::instantane_async` /
+  `network::lancer_reseau_async` → canal `reseau_tx/rx` drainé à chaque tour
+  (`rafraichir_reseau`, même hors page), une action à la fois (`reseau_occupe`
+  porte l'étape sur la ligne et dans le message), `reseau_lecture` pour le
+  scan ; jamais de scan radio en boucle. Journal : `PAGE RESEAU`, `RESEAU ETAT
+  filaires=… wifi=… reseaux=…`, `RESEAU scan`, `RESEAU ACTION cible=…`,
+  `RESEAU MDP ssid=…`, `RESEAU FIN cible=… ok/erreur=…`, `RESEAU MDP annule`,
+  `RESEAU retour`.
+- **Limites assumées** : pas de 802.1X/hotspots captifs ; un profil Wi-Fi dont
+  le nom diffère du SSID n'est pas reconnu comme connu ; la liste Wi-Fi hors
+  rescan est le cache NetworkManager ; le mot de passe est passé en argument à
+  `nmcli` le temps de la commande (même comportement que l'ancien écran
+  glauncher).
+- **Tests** : `network::tests` (parsing `device show`, `wifi list`,
+  `profils`, échappement `:`, tri, actions et erreurs `Error:` ;
+  `instantane_reseau_reel` ignoré) + `clavier::tests::saisie_interne_capture_les_touches`,
+  `accents_morts_composes_en_saisie`, `tests::reseau_libelles_et_selection`,
+  `categories_et_session` (entrée `OPTIONS RESEAU` accueil + menu système). Banc :
+  `--focus reseau` (commande `nmcli` réelle ou stub dans `PATH`).

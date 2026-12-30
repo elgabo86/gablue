@@ -20,33 +20,11 @@ pub enum PadKind {
     Other,
 }
 
-/// Mode de liaison d'une manette connectée, lu dans les chemins sysfs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Liaison {
-    Usb,
-    Bluetooth,
-    Inconnue,
-}
-
-impl Liaison {
-    pub fn libelle(self) -> &'static str {
-        match self {
-            Liaison::Usb => "USB",
-            Liaison::Bluetooth => "Bluetooth",
-            Liaison::Inconnue => "liaison inconnue",
-        }
-    }
-}
-
-/// Une manette actuellement connectée (evdev), telle que l'affiche l'écran
-/// Manettes : famille, mode de liaison et adresse Bluetooth quand elle existe.
+/// Une manette actuellement connectée (evdev) : famille et nom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManetteConnectee {
     pub kind: PadKind,
     pub name: String,
-    pub liaison: Liaison,
-    /// Adresse Bluetooth lue dans `uniq` (souvent vide selon le firmware).
-    pub mac: Option<String>,
 }
 
 /// Boutons utiles au launcher (normalisés).
@@ -78,12 +56,7 @@ pub enum PadButton {
 
 #[derive(Debug, Clone)]
 pub enum PadEvent {
-    Connected {
-        kind: PadKind,
-        name: String,
-        liaison: Liaison,
-        mac: Option<String>,
-    },
+    Connected { kind: PadKind, name: String },
     Disconnected { name: String },
     Button(PadButton),
 }
@@ -139,12 +112,9 @@ fn supervise(emit: Emit) {
 
             let kind = kind_of(&device);
             let name = device.name().unwrap_or("manette").to_string();
-            let (liaison, mac) = liaison_de(&path);
             emit(PadEvent::Connected {
                 kind,
                 name: name.clone(),
-                liaison,
-                mac,
             });
 
             let emit = emit.clone();
@@ -505,31 +475,6 @@ fn is_gamepad(device: &Device) -> bool {
     device
         .supported_keys()
         .is_some_and(|keys| keys.contains(KeyCode::BTN_SOUTH))
-}
-
-/// Liaison d'une manette evdev : le chemin canonique de son périphérique dit
-/// s'il passe par `uhid` (Bluetooth) ou par USB. L'adresse Bluetooth vient de
-/// `uniq`, quand le firmware la publie (certaines manettes la laissent vide).
-fn liaison_de(path: &std::path::Path) -> (Liaison, Option<String>) {
-    let Some(base) = path.file_name() else {
-        return (Liaison::Inconnue, None);
-    };
-    let sys = format!("/sys/class/input/{}/device", base.to_string_lossy());
-    let Ok(dev) = std::fs::canonicalize(&sys) else {
-        return (Liaison::Inconnue, None);
-    };
-    let texte = dev.to_string_lossy();
-    if texte.contains("/virtual/misc/uhid/") || texte.contains("/bluetooth/") {
-        let mac = std::fs::read_to_string(dev.join("uniq"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        (Liaison::Bluetooth, mac)
-    } else if texte.contains("/usb") {
-        (Liaison::Usb, None)
-    } else {
-        (Liaison::Inconnue, None)
-    }
 }
 
 /// Diagnostic (`--pads`) : périphériques d'entrée, axes exposés avec bornes et

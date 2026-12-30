@@ -73,11 +73,16 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   pour `vah264dec` ; surcharge `GREMOTE_H264_DECODER`), préfixe AUD obligatoire
   dans chaque AU et redemande d'image clé toutes les 500 ms jusqu'à la première
   image décodée (bureau statique = une seule clé). Entrée DOM code/abs/wheel/
-  boutons, `ws_ack`/`ws_ping`, resize virtuel débouncé 250 ms, audio Opus →
+  boutons, **F11** bascule le plein écran local (bordure `Borderless`, jamais envoyé au distant ; `--fullscreen` au démarrage), `ws_ack`/`ws_ping`, resize virtuel débouncé 250 ms, audio Opus →
   `pacat` (repli `pw-cat`), presse-papiers local, `--token-stdin` (jeton hors
   argv), `--stats`, `--exit-after` (banc). Sortie 0 = fenêtre fermée ; incident
   réseau/serveur = code non nul. La fenêtre initiale vient de `gremote`
   (`window_size_for` : ratio distant réduit à 80 % de l'écran local).
+  **Curseur local** : le screencast KWin demande `Pointer::Hidden`
+  (`kwin.rs`, jamais `Embedded`) et le client garde son curseur local visible
+  par défaut — le pointeur suit la souris sans la latence vidéo/aller-retour,
+  aucun curseur distant n'est incrusté dans la vidéo (bascule
+  `--hide-local-cursor` / `--local-cursor`).
 - **Bascule physique → virtuelle** : si l'écran physique disparaît, KWin
   ferme le flux (`SourceClosed`) ; `gremote-streamd` crée une sortie virtuelle
   à la taille courante et diffuse `{t:"kind",kind:"virtual",…}` au client, qui
@@ -113,7 +118,7 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   (admin) mène à `refused`/`accepted` et démarre la capture seulement pour
   `accept`. Le WebSocket exige le `grant` (usage unique, une seule connexion à
   la fois ; deuxième connexion `409`/`401`), ajoute `peer` (nom d'hôte) au
-  `hello` seulement après acceptation, puis la déconnexion du dépanneur envoie
+  `hello` seulement après acceptation, puis la déconnexion de l'utilisateur distant envoie
   `InputEvent::Reset` (`fake_input`) et arrête le serveur (`ended`, nettoyage
   habituel). Aucun jeton complet dans les journaux (`…abcd` seulement dans le
   statut admin pour la boîte locale). La page `assistance.html` décode le

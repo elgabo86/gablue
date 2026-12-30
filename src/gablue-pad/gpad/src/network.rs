@@ -60,7 +60,7 @@ pub struct Wifi {
     pub connecte: bool,
 }
 
-/// Tout ce que l'écran Réseau affiche en une photographie cohérente.
+/// Tout ce que la page RÉSEAU affiche en une photographie cohérente.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Instantane {
     pub filaires: Vec<Interface>,
@@ -363,7 +363,7 @@ where
     F: Fn(Evenement) + Send + 'static,
 {
     let _ = std::thread::Builder::new()
-        .name("glauncher-reseau-lecture".into())
+        .name("gpad-reseau-lecture".into())
         .spawn(move || {
             emit(Evenement::Instantane(lire_instantane(rescan)));
         });
@@ -394,7 +394,7 @@ where
     F: Fn(Evenement) + Send + 'static,
 {
     let _ = std::thread::Builder::new()
-        .name("glauncher-reseau-action".into())
+        .name("gpad-reseau-action".into())
         .spawn(move || {
             emit(Evenement::Etape {
                 cible: cible.clone(),

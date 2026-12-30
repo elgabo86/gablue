@@ -106,8 +106,9 @@ fn usage() -> ! {
            --title T          titre de la fenêtre\n\
            --no-clipboard     désactiver le presse-papiers texte\n\
            --no-audio         ne pas lire le son\n\
-           --local-cursor     garder le curseur local visible (par défaut masqué sur la vidéo)\n\
-           --fullscreen       démarrer en plein écran\n\
+           --local-cursor     garder le curseur local visible (défaut : le curseur distant est masqué de la vidéo)\n\
+           --hide-local-cursor  masquer le curseur local (curseurs distants non embarqués)\n\
+           --fullscreen       démarrer en plein écran (F11 bascule aussi)\n\
            --width W --height H  taille initiale si le serveur ne l'annonce pas\n\
            --stats            journaliser débit/images/s/RTT toutes les 2 s\n\
            --exit-after S     quitter après S secondes (banc)\n\
@@ -128,7 +129,7 @@ fn parse_args() -> Args {
         title: "gremote — bureau distant".to_string(),
         no_clipboard: false,
         no_audio: false,
-        local_cursor: false,
+        local_cursor: true,
         fullscreen: false,
         width: 1280,
         height: 720,
@@ -163,6 +164,7 @@ fn parse_args() -> Args {
             "--no-clipboard" => args.no_clipboard = true,
             "--no-audio" => args.no_audio = true,
             "--local-cursor" => args.local_cursor = true,
+            "--hide-local-cursor" => args.local_cursor = false,
             "--fullscreen" => args.fullscreen = true,
             "--width" => {
                 args.width = val(&mut i, "--width").parse().unwrap_or(1280).max(160);
@@ -802,6 +804,21 @@ impl ApplicationHandler<UserEvent> for App {
                     return;
                 };
                 let down = event.state == ElementState::Pressed;
+                // F11 : plein écran local, jamais envoyé au poste distant.
+                if code == KeyCode::F11 {
+                    if down {
+                        if let Some(window) = self.window.as_ref() {
+                            if window.fullscreen().is_some() {
+                                window.set_fullscreen(None);
+                            } else {
+                                window.set_fullscreen(Some(
+                                    winit::window::Fullscreen::Borderless(None),
+                                ));
+                            }
+                        }
+                    }
+                    return;
+                }
                 // Échap : annule le transfert en cours sans l'envoyer au distant.
                 if down && code == KeyCode::Escape {
                     let active = self

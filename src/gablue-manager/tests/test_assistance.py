@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -18,16 +19,9 @@ from gablue_manager import assistance, sessions  # noqa: E402
 
 
 class TextesEtLiensTest(unittest.TestCase):
-    def test_confirmation_explicite(self):
-        title, body = assistance.confirmation_message()
-        self.assertIn("assistance", title.lower())
-        for needle in ("écran", "clavier", "souris", "Accepter", "Refuser",
-                       "Arrêter", "Cloudflare", "shell"):
-            self.assertIn(needle, body)
-
     def test_modal_acceptation(self):
         title, body = assistance.consent_message("…abcd", "14:32:05", True)
-        self.assertEqual(title, "Un dépanneur demande à prendre la main")
+        self.assertEqual(title, "Un utilisateur distant demande à prendre la main")
         for needle in ("14:32:05", "…abcd", "Cloudflare", "pas vérifiée",
                        "Refus par défaut", "45 secondes"):
             self.assertIn(needle, body)
@@ -62,15 +56,16 @@ class TextesEtLiensTest(unittest.TestCase):
         html = page.read_text(encoding="utf-8")
         for needle in (
             "Assistance à distance", "Demande refusée", "Tu contrôles le poste de",
-            "VideoDecoder", "EncodedVideoChunk", "navigator.clipboard",
-            "Copier ici", "Coller ici", "clipboard_enabled", "MAX_CLIP",
-            "new WebSocket", "grant=",
-            "Envoyer des fichiers", "Télécharger…", "/api/files/upload",
-            "/api/files/download", "/api/files/clipboard", "X-Gremote-Xfer",
-            "window.confirm", "Annuler", "MAX_FILE_BYTES", "dropOverlay",
-            "xferKey",
+            "VideoDecoder", "EncodedVideoChunk", "new WebSocket", "grant=",
         ):
             self.assertIn(needle, html)
+        for absent in (
+            "Envoyer des fichiers", "Télécharger…", "/api/files/upload",
+            "/api/files/download", "/api/files/clipboard", "X-Gremote-Xfer",
+            "dropOverlay", "clipToggle", "Copier ici", "Coller ici",
+            "toolbar",
+        ):
+            self.assertNotIn(absent, html)
         # Aucune information locale (nom d'hôte, utilisateur) figée dans la page.
         self.assertNotIn(os.uname().nodename, html)
         self.assertNotIn(os.environ.get("USER", "@@"), html)
@@ -87,6 +82,16 @@ class TextesEtLiensTest(unittest.TestCase):
             "192.168.1.50",
         )
         self.assertEqual(assistance.parse_ip_route_src(""), "")
+        ts = subprocess.CompletedProcess(["tailscale"], 0, "100.64.0.29\n", "")
+        lan = subprocess.CompletedProcess(["ip"], 0, "1.1.1.1 dev wlan0 src 192.168.1.50 uid 1000\n", "")
+        self.assertEqual(assistance.tailscale_address(lambda *a, **k: ts), "100.64.0.29")
+        self.assertEqual(assistance.lan_address(lambda *a, **k: lan), "192.168.1.50")
+        self.assertEqual(assistance.tailscale_address(lambda *a, **k: lan), "")
+        self.assertEqual(assistance.lan_address(lambda *a, **k: ts), "")
+        # Relais séparés dans la fenêtre (plus de choix combiné).
+        self.assertIn("local", assistance.PROVIDERS)
+        self.assertIn("tailscale", assistance.PROVIDERS)
+        self.assertNotEqual(assistance.provider_label("local"), assistance.provider_label("tailscale"))
 
     def test_find_cloudflared(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,6 +180,18 @@ class MachineEtatsTest(unittest.TestCase):
         etat.on_decision(1001.0, True)
         self.assertEqual(etat.tick(1100.5), "ended")
         self.assertFalse(etat.capture_allowed)
+
+
+class FinConnexionTest(unittest.TestCase):
+    def test_detection_fermeture_navigateur(self):
+        ctl = assistance.AssistanceApp(None)
+        self.assertFalse(ctl._remote_closed())
+        ctl.server_tail.append("[00:00:01] ASSISTANCE: utilisateur distant déconnecté — fin de session")
+        self.assertTrue(ctl._remote_closed())
+        ctl.server_tail = ["[00:00:01] WS: client déconnecté"]
+        self.assertTrue(ctl._remote_closed())
+        ctl.server_tail = ["[00:00:01] CLEANUP: arrêt en cours…"]
+        self.assertFalse(ctl._remote_closed())
 
 
 class ComboTest(unittest.TestCase):
@@ -367,6 +384,155 @@ class ServeurConsentementTest(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=3)
+
+
+class RelaisAlternatifsTest(unittest.TestCase):
+    def test_parse_urls_relais(self):
+        self.assertEqual(
+            assistance.parse_provider_url(
+                "pinggy", "connect to https://abc.free.pinggy.link/ ready"),
+            "https://abc.free.pinggy.link",
+        )
+        self.assertEqual(
+            assistance.parse_provider_url(
+                "tunnl", '{"event":"tunnel","url":"https://xyz.tunnl.gg"}'),
+            "https://xyz.tunnl.gg",
+        )
+        self.assertEqual(
+            assistance.parse_provider_url("tunnl", "https://b.tunnl.gg ok"),
+            "https://b.tunnl.gg",
+        )
+        self.assertIsNone(assistance.parse_provider_url("pinggy", "pas de lien"))
+
+    def test_commandes_relais(self):
+        avec_cf = assistance.tunnel_command("cloudflare", 4321, "/bin/cf")
+        self.assertEqual(avec_cf[:2], ["/bin/cf", "tunnel"])
+        self.assertIn("--protocol", avec_cf)
+        self.assertIn("http2", avec_cf)
+        self.assertIn("--metrics", avec_cf)
+        self.assertIn("http://127.0.0.1:4321", avec_cf)
+        pinggy = assistance.tunnel_command(
+            "pinggy", 4321, ssh="/usr/bin/ssh", known_hosts=Path("/tmp/kh"))
+        self.assertIn("-p", pinggy)
+        self.assertIn("-R0:localhost:4321", pinggy)
+        self.assertIn("UserKnownHostsFile=/tmp/kh", pinggy)
+        self.assertEqual(pinggy[-1], "free.pinggy.io")
+        tunnl = assistance.tunnel_command(
+            "tunnl", 4321, ssh="/usr/bin/ssh", known_hosts=Path("/tmp/kh"))
+        self.assertIn("80:localhost:4321", tunnl)
+        self.assertEqual(tunnl[-2:], ["proxy.tunnl.gg", "output=json"])
+
+    def test_dns_json_et_attente_publiee(self):
+        self.assertTrue(assistance.dns_json_has_a(
+            '{"Status":0,"Answer":[{"type":1,"data":"1.2.3.4"}]}'))
+        self.assertFalse(assistance.dns_json_has_a('{"Status":3}'))
+
+        class FauxRun:
+            def __init__(self):
+                self.calls = 0
+
+            def __call__(self, argv, **kwargs):
+                self.calls += 1
+                if argv[0] == "curl" and "/api/assistance/status" in argv[-1]:
+                    return subprocess.CompletedProcess(argv, 0, '{"state":"waiting"}\n200', "")
+                if argv[0] == "curl":
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                return subprocess.CompletedProcess(argv, 1, "", "")
+
+        self.assertTrue(assistance.probe_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", run=FauxRun()))
+        mauvais = subprocess.CompletedProcess(["curl"], 0, '{"state":"invalid"}\n401', "")
+        self.assertFalse(assistance.probe_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", run=lambda *a, **k: mauvais))
+
+        clock = [0.0]
+
+        def faux_sleep(sec):
+            clock[0] += sec
+
+        dns_calls = [0]
+
+        def faux_dns(host):
+            dns_calls[0] += 1
+            return dns_calls[0] > 1
+
+        messages = []
+        ok = assistance.wait_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", threading.Event(),
+            progress=messages.append, timeout=10, dns=faux_dns,
+            probe=lambda base, tok: dns_calls[0] > 1,
+            clock=lambda: clock[0], sleep=faux_sleep,
+        )
+        self.assertTrue(ok)
+        self.assertTrue(any("publication DNS" in m for m in messages))
+        self.assertEqual(dns_calls[0], 2)
+
+        # Arrêt ou délai : False sans boucle infinie.
+        t = [0.0]
+        self.assertFalse(assistance.wait_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", threading.Event(),
+            timeout=1, dns=lambda h: False, probe=lambda b, t: False,
+            clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s),
+        ))
+        stop = threading.Event()
+        stop.set()
+        self.assertFalse(assistance.wait_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", stop, timeout=10,
+            dns=lambda h: True, probe=lambda b, t: True,
+            clock=lambda: 0.0, sleep=lambda s: s,
+        ))
+
+
+class ChoixRelaisInitialTest(unittest.TestCase):
+    def test_aucun_relais_par_defaut(self):
+        from PySide6.QtWidgets import QApplication
+
+        env = {"QT_QPA_PLATFORM": "offscreen",
+               "WAYLAND_DISPLAY": "wayland-test",
+               "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="assist-choice-")}
+        with mock.patch.dict(os.environ, env):
+            app = QApplication.instance() or QApplication([])
+            ctl = assistance.AssistanceApp(app)
+            ctl.log_path = "/tmp/opencode/assist-choice-test.log"
+            ctl._start_evdev = lambda: None
+            with mock.patch.object(ctl, "_begin_provider",
+                                   side_effect=AssertionError("relais lancé")), \
+                    mock.patch.object(assistance, "find_cloudflared",
+                                      side_effect=AssertionError("cloudflare consulté")):
+                self.assertTrue(ctl.start())
+            self.assertEqual(ctl.phase, "choice")
+            self.assertEqual(ctl.provider, "")
+            self.assertTrue(ctl.panel_provider_buttons["pinggy"].isEnabled())
+            self.assertTrue(ctl.panel_provider_buttons["tunnl"].isEnabled())
+            ctl._finish("test")
+
+
+class OuvertureDirecteTest(unittest.TestCase):
+    def test_run_assistance_sans_popup(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        env = {
+            "QT_QPA_PLATFORM": "offscreen",
+            "WAYLAND_DISPLAY": "wayland-test",
+            "XDG_RUNTIME_DIR": tempfile.mkdtemp(prefix="assist-run-"),
+        }
+
+        class FauxControleur:
+            def __init__(self, _app):
+                pass
+
+            def start(self):
+                return False
+
+            def request_signal_stop(self, *_args):
+                pass
+
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(QMessageBox, "exec",
+                                  side_effect=AssertionError("popup affiché")), \
+                mock.patch.object(assistance, "AssistanceApp", FauxControleur):
+            rc = assistance.run_assistance()
+        self.assertEqual(rc, 1)
 
 
 if __name__ == "__main__":

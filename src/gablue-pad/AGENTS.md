@@ -709,8 +709,8 @@ avec un vrai jeu.
   trouvé, appairage, connexion, succès). Dès qu'une manette est présente, le
   scan radio et l'overlay sont coupés ; le helper laisse 5 s à une manette
   evdev pour apparaître avant de retenter. En session bureau Plasma : **aucun
-  scan automatique** (seuls le menu système, la page `MANETTES BLUETOOTH` de
-  l'overlay et l'écran Manettes de glauncher le déclenchent à la demande).
+  scan automatique** (seuls le menu système et la page `MANETTES BLUETOOTH` de
+  l'overlay le déclenchent à la demande).
 - **Délais et arrêt** : auto = scans bornés de **20 s** + pause **5 s**
   (`GPAD_BT_SCAN_SECS`/`GPAD_BT_PAUSE_SECS` au banc), relance après 5 s si le
   helper meurt ; manuel (menu système `RECHERCHER UNE MANETTE`) = scan continu
@@ -739,14 +739,15 @@ avec un vrai jeu.
 ## Logique BlueZ partagée (`src/gablue-pads`)
 
 - **Un seul code BlueZ** pour `gpad` (`gpad/src/btscan.rs` + page `MANETTES`
-  de l'overlay) et `glauncher` (`src/pads.rs`, adaptateur mince) : le crate
-  `src/gablue-pads` (Rust, dép `libc`) porte le parsing `devices`/`devices
-  Paired|Connected`/`info`/lignes `[NEW]`/`[CHG]`, le filtre strict des
-  manettes, la famille, l'inventaire, le scan borné (`--timeout N scan on`)
-  et les quatre actions `Synchroniser` (pair `--agent NoInputNoOutput
-  --timeout 25` → `trust` → connect `--timeout 15`), `Connecter`,
-  `Déconnecter`, `Oublier` (`remove`). Ne jamais réintroduire un parsing ou
-  un filtre BlueZ local dans l'un des deux appelants.
+  de l'overlay) : le crate `src/gablue-pads` (Rust, dép `libc`) porte le
+  parsing `devices`/`devices Paired|Connected`/`info`/lignes
+  `[NEW]`/`[CHG]`, le filtre strict des manettes, la famille, l'inventaire, le
+  scan borné (`--timeout N scan on`) et les quatre actions `Synchroniser`
+  (pair `--agent NoInputNoOutput --timeout 25` → `trust` → connect
+  `--timeout 15`), `Connecter`, `Déconnecter`, `Oublier` (`remove`). Glauncher
+  ne gère plus les manettes Bluetooth (écran retiré le 30/12/2026) et
+  n'utilise plus le crate ; ne jamais réintroduire un parsing ou un filtre
+  BlueZ local dans `gpad`.
 - **Annulation et propreté** : `inventaire_async`, `scanner_async` et les
   actions asynchrones rendent des poignées `Travail`/`Scan` dont `arreter()`
   envoie SIGTERM au `bluetoothctl` courant (fini `ANNULE`, jamais affiché

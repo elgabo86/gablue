@@ -51,18 +51,17 @@ class TestStatic(unittest.TestCase):
 
     def test_assistance_web_assets(self) -> None:
         html = (ROOT / "web" / "assistance.html").read_text(encoding="utf-8")
-        for needle in (
+        for needle in ("Assistance à distance", "VideoDecoder", "new WebSocket"):
+            self.assertIn(needle, html)
+        for absent in (
             "Envoyer des fichiers",
             "Télécharger…",
-            "/api/files/upload",
-            "/api/files/download",
-            "/api/files/clipboard",
-            "X-Gremote-Xfer",
-            "window.confirm",
-            "xferKey",
+            "clipToggle",
             "dropOverlay",
+            "xferKey",
+            "/api/files/upload",
         ):
-            self.assertIn(needle, html)
+            self.assertNotIn(absent, html)
         import re
         import subprocess
         script = re.search(r"<script>(.*?)</script>", html, re.S)
