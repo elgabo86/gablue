@@ -14,12 +14,15 @@
 //!   no locks, no allocation (the main loop thread only carries signals);
 //! - the **writer thread** owns the hidraw [`Device`] and the [`Encoder`]: per
 //!   tick it pulls one report's worth of audio, resamples 48→45 kHz, encodes
-//!   Opus, appends the haptics frame and writes the HID report. On underrun it
-//!   emits silence frames rather than skipping reports, so the pad's decoder
-//!   clock never stalls - and re-enters the prebuffer phase, leaving the ring
-//!   untouched until the slack is rebuilt (the pacing nudge alone would take
-//!   minutes to climb back from empty). Every `0x31` (routing, mic gate) also
-//!   leaves through this thread;
+//!   Opus, appends the haptics frame and writes the HID report. On a brief
+//!   underrun it emits silence frames rather than skipping reports, so the
+//!   pad's decoder clock never stalls - and re-enters the prebuffer phase,
+//!   leaving the ring untouched until the slack is rebuilt (the pacing nudge
+//!   alone would take minutes to climb back from empty). After `--idle-ms`
+//!   with no audio, haptics or mic capture it **pauses** the reports entirely
+//!   (no Bluetooth traffic while the sink is unused), then re-sends the `0x31`
+//!   routing and prebuffers on the first activity. Every `0x31` (routing, mic
+//!   gate) also leaves through this thread;
 //! - the **reader thread** consumes the pad's input reports on a second
 //!   (unlocked) handle: mic Opus → mic ring while a client captures, and
 //!   jack-detect → routing target.
@@ -69,6 +72,16 @@ pub const DEFAULT_REPORT_ID: u8 = 0x35;
 /// the `process` callback being bounced through the main-loop thread, which
 /// RT_PROCESS has since eliminated. Bigger = fewer underruns, more latency.
 pub const DEFAULT_BUFFER_MS: u64 = 150;
+
+/// Pause the Bluetooth reports after this long without audio, haptics or mic
+/// capture. The sink stays registered (PipeWire keeps routing apps to it); the
+/// writer simply stops writing `0x35` silence frames until something plays.
+/// 0 disables the idle pause (continuous silence reports, the old behaviour).
+pub const DEFAULT_IDLE_MS: u64 = 2000;
+
+/// Idle polling period while reports are paused: bounds wake latency without
+/// waking the CPU often (the RT process callback cannot signal a condvar).
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Where the sink should send audio, mirroring the `Play` command's option.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -344,6 +357,8 @@ pub struct WriterConfig {
     pub select: TargetSelect,
     pub frame_interval_us: u64,
     pub buffer_ms: u64,
+    /// Idle pause threshold in ms (0 = never pause the reports).
+    pub idle_ms: u64,
     /// Expose the microphone source node (mic streams only while captured).
     pub mic: bool,
     /// Expose the haptics sink node (frames ride the audio reports).
@@ -379,6 +394,19 @@ impl SharedMuted {
 /// the kernel's control (physical mute button works as expected).
 fn routing_for(cfg: &WriterConfig, target: Target) -> Result<Vec<u8>> {
     routing::routing_audio(0, target, cfg.volume, cfg.pre_gain)
+}
+
+/// Whether the writer should pause the reports now: nothing to send (no audio
+/// in the ring, no haptics, no mic capture), the idle gate is enabled, and the
+/// sink has been quiet for at least `idle_ms`.
+pub(crate) fn should_enter_idle(
+    busy: bool,
+    empty_since: Option<Instant>,
+    idle_ms: u64,
+) -> bool {
+    !busy
+        && idle_ms > 0
+        && empty_since.is_some_and(|since| since.elapsed() >= Duration::from_millis(idle_ms))
 }
 
 /// One haptics tick: the audio prebuffer's little sibling.
@@ -462,6 +490,10 @@ fn writer_loop(
     let mut rebuffers = 0u64;
     let mut streamed_any = false; // real audio sent since the last prebuffer
     let mut next = Instant::now();
+    // Idle pause: when the sink has had no audio/haptics/mic for `idle_ms`, stop
+    // writing reports altogether (no Bluetooth traffic for an unused sink).
+    let mut empty_since: Option<Instant> = None;
+    let mut idle = false;
 
     while !stop.load(Ordering::Relaxed) {
         // The reader thread may have re-routed us (jack change); re-arm if so.
@@ -489,6 +521,48 @@ fn writer_loop(
                     "capture off (idle)"
                 }
             );
+        }
+
+        // Idle gate: pause every write once the sink has been quiet for
+        // `idle_ms`. A client playing into the sink (or the haptics sink)
+        // fills the ring from the RT callback without waking us, so while
+        // paused we poll cheaply; the first activity re-arms routing and
+        // re-enters the normal prebuffer phase.
+        let busy = ring.len() > 0
+            || haptics.as_ref().is_some_and(|h| h.len() > 0)
+            || want_mic;
+        if idle {
+            if !busy {
+                thread::sleep(IDLE_POLL_INTERVAL);
+                next = Instant::now();
+                continue;
+            }
+            idle = false;
+            prebuffering = true;
+            prebuf_deadline = None;
+            streamed_any = false;
+            empty_since = None;
+            next = Instant::now();
+            dev.write_report(&routing_for(&cfg, active)?)
+                .context("re-arming audio routing when waking from idle")?;
+            eprintln!("note: stream active - resuming reports");
+        } else if !busy {
+            empty_since.get_or_insert_with(Instant::now);
+        } else {
+            empty_since = None;
+        }
+        if !idle && should_enter_idle(busy, empty_since, cfg.idle_ms) {
+            idle = true;
+            prebuffering = true;
+            prebuf_deadline = None;
+            streamed_any = false;
+            empty_since = None;
+            next = Instant::now();
+            eprintln!(
+                "note: stream idle - pausing Bluetooth reports (no audio for {} ms)",
+                cfg.idle_ms
+            );
+            continue;
         }
 
         // One haptic frame per report when the haptics node exists; zero
@@ -998,6 +1072,18 @@ pub(crate) fn block_shutdown_signals() {
 mod tests {
     use super::*;
     use dualsense_neo_audio::report::report_size;
+
+    #[test]
+    fn idle_gate_needs_quiet_time_and_can_be_disabled() {
+        let old = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .expect("monotonic clock has 3 s of history");
+        assert!(should_enter_idle(false, Some(old), 2000));
+        assert!(!should_enter_idle(true, Some(old), 2000), "activity keeps it awake");
+        assert!(!should_enter_idle(false, Some(Instant::now()), 2000));
+        assert!(!should_enter_idle(false, None, 2000));
+        assert!(!should_enter_idle(false, Some(old), 0), "0 disables idle");
+    }
 
     #[test]
     fn resolve_target_honours_explicit_and_auto() {

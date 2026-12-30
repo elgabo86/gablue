@@ -146,6 +146,12 @@ enum Cmd {
         #[arg(long, default_value_t = sink::DEFAULT_BUFFER_MS, value_parser = clap::value_parser!(u64).range(10..=60_000))]
         buffer_ms: u64,
 
+        /// Pause the Bluetooth reports after this many ms without audio, haptics
+        /// or mic capture (0 = never pause: continuous silence reports). While
+        /// paused the sink stays registered in PipeWire and resumes on playback.
+        #[arg(long, default_value_t = sink::DEFAULT_IDLE_MS, value_parser = clap::value_parser!(u64).range(0..=600_000))]
+        idle_ms: u64,
+
         /// Override the PipeWire node.name (e.g. to impersonate the USB DualSense
         /// speaker so a game routes to us). Default: "dualsense-neo".
         #[arg(long)]
@@ -243,6 +249,11 @@ enum Cmd {
         #[arg(long, default_value_t = sink::DEFAULT_BUFFER_MS, value_parser = clap::value_parser!(u64).range(10..=60_000))]
         buffer_ms: u64,
 
+        /// Pause the Bluetooth reports after this many ms without audio, haptics
+        /// or mic capture (0 = never pause). Default 2000.
+        #[arg(long, default_value_t = sink::DEFAULT_IDLE_MS, value_parser = clap::value_parser!(u64).range(0..=600_000))]
+        idle_ms: u64,
+
         /// Do not expose the microphone source node.
         #[arg(long)]
         no_mic: bool,
@@ -339,6 +350,7 @@ fn main() -> Result<()> {
             report,
             frame_interval_us,
             buffer_ms,
+            idle_ms,
             node_name,
             node_desc,
             no_mic,
@@ -351,6 +363,7 @@ fn main() -> Result<()> {
                 select: target.into(),
                 frame_interval_us,
                 buffer_ms,
+                idle_ms,
                 mic: !no_mic,
                 haptics: !no_haptics,
             };
@@ -399,6 +412,7 @@ fn main() -> Result<()> {
             pre_gain,
             frame_interval_us,
             buffer_ms,
+            idle_ms,
             no_mic,
             no_haptics,
             exit_on_disconnect,
@@ -419,6 +433,8 @@ fn main() -> Result<()> {
                 frame_interval_us.to_string(),
                 "--buffer-ms".to_string(),
                 buffer_ms.to_string(),
+                "--idle-ms".to_string(),
+                idle_ms.to_string(),
             ];
             if no_mic {
                 sink_args.push("--no-mic".to_string());

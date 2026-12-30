@@ -22,13 +22,23 @@ Le rapport 0x11 du kernel (LED/rumble) force aussi audio_control=0xA0 depuis
 le patch Gablue de hid-playstation (src/hid-playstation-kmod/NOTICE), sinon il
 désarmerait le flux audio au premier rumble ou changement de LED.
 
+Repos Bluetooth (Gablue, 31/12/2026) : après `--idle-ms` (2000 ms par défaut)
+de silence numérique, le daemon envoie un rapport 0x11 de désarmement
+(audio_control=0x00, volumes 0), puis n'émet plus AUCUNE trame 0x17 tant que
+le sink n'est pas utilisé (zéro trafic radio pour un sink inutilisé). Au
+premier son non silencieux il réarme (0x11 mode 0xA0), applique un fondu
+d'entrée de 8 ms et reprend ; il surveille aussi la disparition du hidraw
+pendant la pause. `--idle-ms 0` désactive la mise en veille.
+
 Provenance : dérivé de ds4btaudio (fork RazZziel/ds4drv, MIT) avec les
 corrections protocole DS4Windows (hbashton/DS4Windows). Licence MIT.
 """
 
 import argparse
+import array
 import ctypes
 import ctypes.util
+import errno
 import glob
 import logging
 import os
@@ -143,6 +153,11 @@ AUDIO_PAYLOAD_SIZE = 452  # 436 B SBC (4×109) + 16 B padding ; 6 B d'en-tête +
 AUDIO_HEADER = 0x24  # routage jack écouteurs (0x02 = haut-parleur interne)
 BT_POLL_RATE = 4  # intervalle 4 ms (défaut kernel DS4_BT_DEFAULT_POLL_INTERVAL_MS)
 
+# Veille du flux : aucun rapport 0x17 n'est émis quand le sink est inutilisé.
+DEFAULT_IDLE_MS = 2000
+FADE_IN_FRAMES = 256  # 8 ms à 32 kHz : évite le clic de reprise après la pause
+IDLE_DEVICE_CHECK_S = 0.5  # surveillance du hidraw pendant la pause
+
 
 def bt_crc(report: bytes) -> bytes:
     """CRC32 d'un rapport de sortie DS4 Bluetooth (préfixe HIDP 0xA2)."""
@@ -200,25 +215,33 @@ class DS4AudioDevice:
                     pass
         return vals
 
-    def set_volume(self, volume_percent: int):
-        """Rapport 0x11 d'armement : mode A0, volumes casque, LED préservée."""
+    def _control_report(self, mode: int, validity: int, volume: int):
+        """Rapport 0x11 : mode/validité/volumes, LED courante préservée."""
         leds = self._led_state()
         pkt = bytearray(78)
         pkt[0] = 0x11
         pkt[1] = 0xC0 | BT_POLL_RATE
-        pkt[2] = 0xA0  # plan audio armé, entrées manette normales
-        pkt[3] = 0xF3  # moteur + volumes (casque L/R, micro, HP) valides
+        pkt[2] = mode
+        pkt[3] = validity
         if leds.get("global", 1):
             pkt[8] = leds.get("red", 0)
             pkt[9] = leds.get("green", 0)
             pkt[10] = leds.get("blue", 0)
-        volume = max(0, min(100, volume_percent)) * 0x4F // 100
         pkt[21] = volume  # casque gauche (0x00..0x4F)
         pkt[22] = volume  # casque droit
         pkt[23] = 0
         pkt[24] = 0  # haut-parleur interne muet : on cible le jack
         pkt[74:78] = bt_crc(bytes(pkt[:74]))
         self._write_report(bytes(pkt))
+
+    def set_volume(self, volume_percent: int):
+        """Rapport 0x11 d'armement : mode A0, volumes casque, LED préservée."""
+        volume = max(0, min(100, volume_percent)) * 0x4F // 100
+        self._control_report(0xA0, 0xF3, volume)
+
+    def disarm(self):
+        """Rapport 0x11 de désarmement avant la pause (plan audio off)."""
+        self._control_report(0x00, 0xF0, 0)
 
     def send_audio(self, sbc_data: bytes):
         """Rapport 0x17 : 4 trames SBC (436 B) vers le jack (0x24)."""
@@ -306,30 +329,108 @@ class PulseSink:
 # Boucle de streaming
 # ---------------------------------------------------------------------------
 
-def stream(device: DS4AudioDevice, volume: int) -> bool:
+def is_silent(pcm: bytes) -> bool:
+    """Vrai si le bloc PCM s16le ne contient que des zéros (silence numérique)."""
+    return pcm.strip(b"\x00") == b""
+
+
+def fade_in_pcm(pcm: bytes, frames: int = FADE_IN_FRAMES) -> bytes:
+    """Fondu d'entrée linéaire sur les premières trames stéréo (anti-clic)."""
+    total = len(pcm) // 4  # trames stéréo s16le = 4 octets
+    n = min(frames, total)
+    if n <= 0:
+        return pcm
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i in range(n):
+        gain = (i + 1) / n
+        samples[2 * i] = int(samples[2 * i] * gain)
+        samples[2 * i + 1] = int(samples[2 * i + 1] * gain)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
+
+
+def stream(device: DS4AudioDevice, volume: int,
+           idle_ms: int = DEFAULT_IDLE_MS) -> bool:
     """Streame jusqu'à la déconnexion ; True si le flux a démarré normalement."""
     encoder = SBCEncoder()
     pcm_per_report = encoder.codesize * AUDIO_FRAMES_PER_REPORT
     sbc_per_report = encoder.frame_length * AUDIO_FRAMES_PER_REPORT
 
     sink = PulseSink()
+    armed = False
     try:
         sink.start_capture()
         device.set_volume(volume)
-        log.info("Streaming vers %s (volume casque %d%%)", device.path, volume)
+        armed = True
+        log.info(
+            "Streaming vers %s (volume casque %d%%, veille %d ms)",
+            device.path, volume, idle_ms,
+        )
+        silent_since = None
+        fade_next = True  # fondu sur le premier son réellement émis
+        last_device_check = time.monotonic()
         while True:
             pcm = sink.read_exact(pcm_per_report)
             if not pcm:
                 log.warning("Flux de capture terminé")
                 return False
+            silent = is_silent(pcm) if idle_ms > 0 else False
+
+            if armed and idle_ms > 0:
+                if silent:
+                    if silent_since is None:
+                        silent_since = time.monotonic()
+                    elif time.monotonic() - silent_since >= idle_ms / 1000.0:
+                        device.disarm()
+                        armed = False
+                        silent_since = None
+                        log.info(
+                            "Flux au repos depuis %d ms — rapports Bluetooth en pause",
+                            idle_ms,
+                        )
+                        continue
+                else:
+                    silent_since = None
+
+            if not armed:
+                # En pause : aucune écriture BT ; on guette le son et la manette.
+                now = time.monotonic()
+                if now - last_device_check >= IDLE_DEVICE_CHECK_S:
+                    last_device_check = now
+                    if not os.path.exists(device.path):
+                        raise OSError(
+                            errno.ENODEV,
+                            f"hidraw disparu pendant la pause : {device.path}",
+                        )
+                if silent:
+                    continue
+                device.set_volume(volume)
+                armed = True
+                silent_since = None
+                fade_next = True
+                log.info("Audio détecté — reprise du flux")
+
+            if fade_next:
+                if not silent:
+                    pcm = fade_in_pcm(pcm)
+                    fade_next = False
+
             sbc = b"".join(
                 encoder.encode_frame(pcm[i:i + encoder.codesize])
                 for i in range(0, len(pcm), encoder.codesize)
             )
             assert len(sbc) == sbc_per_report
             device.send_audio(sbc)
-        return True
     finally:
+        if armed:
+            try:
+                device.disarm()
+            except OSError:
+                pass
         sink.close()
         encoder.close()
 
@@ -343,11 +444,18 @@ def main() -> int:
         help="volume matériel du jack, 0-100 %% (défaut : 70)",
     )
     parser.add_argument(
+        "--idle-ms", type=int, default=DEFAULT_IDLE_MS,
+        help="mettre le flux Bluetooth en pause après N ms de silence "
+             "(0 = envoi continu ; défaut : %d)" % DEFAULT_IDLE_MS,
+    )
+    parser.add_argument(
         "--exit-on-disconnect", action="store_true",
         help="rendre la main quand la manette disparaît (activation par path unit)",
     )
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
+    if args.idle_ms < 0:
+        parser.error("--idle-ms doit être >= 0")
 
     logging.basicConfig(
         level=logging.DEBUG if args.debug else logging.INFO,
@@ -381,7 +489,7 @@ def main() -> int:
             continue
 
         try:
-            stream(device, args.volume)
+            stream(device, args.volume, args.idle_ms)
         except OSError as err:
             log.info("Manette déconnectée ou erreur hidraw : %s", err)
         finally:

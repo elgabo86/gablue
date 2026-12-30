@@ -16,6 +16,17 @@ service lance `dualsense-neo daemon --target auto --no-haptics --buffer-ms 50
 --exit-on-disconnect` (haptique non exposé : seuls haut-parleur + micro) et
 s'arrête seul à la déconnexion. Sans manette, **aucun processus résident**.
 
+**Veille du flux (`--idle-ms`, défaut 2000)** : quand l'anneau audio et
+l'anneau haptique sont vides et qu'aucune capture micro n'est active depuis
+`idle_ms`, le writer **cesse tout rapport `0x35`** — plus aucun trafic
+Bluetooth pour un sink que rien n'utilise (le sink reste enregistré dans
+PipeWire). Il sonde toutes les 5 ms (le callback RT ne peut pas réveiller un
+condvar) ; au premier son, à la première trame haptique ou la première
+capture micro, il renvoie le routage `0x31`, repasse en prébuffer et reprend
+(le fade-in/déclick existant évite le clic). Un changement de jack pendant la
+pause envoie quand même le `0x31` de routage. `--idle-ms 0` désactive la
+pause (ancien comportement : silence continu à ~31 Ko/s).
+
 Ressources mesurées (30/12/2026, manette BT connectée, RTKit actif) :
 - daemon superviseur : ~4,9 Mo RSS, 2 threads, ~0 % CPU (sondage 500 ms) ;
 - processus sink : ~11–12 Mo RSS, 6 threads, ~0,5–0,6 % CPU en lecture comme
