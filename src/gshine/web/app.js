@@ -2777,8 +2777,11 @@
 
   function resolveTransportMode() {
     if (!webCodecsAvailable()) {
-      wsErrors.push("WebCodecs indisponible dans ce navigateur");
-      notifyToast("WebCodecs indisponible dans ce navigateur (Chromium requis).", {
+      const reason = !window.isSecureContext
+        ? "WebCodecs exige un contexte sécurisé : ouvrir Gshine en HTTPS ou sur localhost."
+        : "WebCodecs indisponible dans ce navigateur (navigateur sans support ou trop ancien).";
+      wsErrors.push(reason);
+      notifyToast(reason, {
         title: "Transport",
         kind: "error",
       });

@@ -35,8 +35,8 @@ class TextesEtLiensTest(unittest.TestCase):
             "https://abc.trycloudflare.com/?token=jeton",
         )
         self.assertEqual(
-            assistance.link_url("http://100.64.0.29:3499", "jeton"),
-            "http://100.64.0.29:3499/?token=jeton",
+            assistance.link_url("https://100.64.0.29:3499", "jeton"),
+            "https://100.64.0.29:3499/?token=jeton",
         )
         self.assertEqual(
             assistance.parse_tunnel_url(
@@ -385,6 +385,33 @@ class ServeurConsentementTest(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=3)
 
+    def test_liens_directs_https_auto_signe(self):
+        """LAN/Tailscale : TLS auto-signé pour que WebCodecs existe (contexte sûr)."""
+        aide = subprocess.run([_streamd_binary(), "--help"],
+                              capture_output=True, text=True)
+        if "--tls" not in (aide.stdout or ""):
+            self.skipTest("gremote-streamd sans --tls (binaire image antérieur)")
+        import ssl
+        import urllib.request
+        with tempfile.TemporaryDirectory() as tmp:
+            proc, port = self._demarrer({
+                "GREMOTE_ASSISTANCE_TLS": "1",
+                "XDG_CACHE_HOME": tmp,
+            })
+            try:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                with urllib.request.urlopen(
+                        f"https://127.0.0.1:{port}/", context=ctx, timeout=3) as resp:
+                    page = resp.read().decode()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Assistance à distance", page)
+                self.assertIn("Lien non sécurisé", page)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=3)
+
 
 class RelaisAlternatifsTest(unittest.TestCase):
     def test_parse_urls_relais(self):
@@ -444,6 +471,22 @@ class RelaisAlternatifsTest(unittest.TestCase):
         mauvais = subprocess.CompletedProcess(["curl"], 0, '{"state":"invalid"}\n401', "")
         self.assertFalse(assistance.probe_tunnel_ready(
             "https://abc.trycloudflare.com", "jeton", run=lambda *a, **k: mauvais))
+
+        vus = []
+
+        def espion(argv, **kwargs):
+            vus.append(argv)
+            if "/api/assistance/status" in argv[-1]:
+                return subprocess.CompletedProcess(argv, 0, '{"state":"waiting"}\n200', "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        self.assertTrue(assistance.probe_tunnel_ready(
+            "https://192.168.1.50:3499", "jeton", run=espion, insecure=True))
+        self.assertTrue(all("-k" in argv for argv in vus))
+        vus.clear()
+        self.assertTrue(assistance.probe_tunnel_ready(
+            "https://abc.trycloudflare.com", "jeton", run=espion))
+        self.assertTrue(all("-k" not in argv for argv in vus))
 
         clock = [0.0]
 

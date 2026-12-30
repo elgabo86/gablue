@@ -15,6 +15,7 @@ path = "src/bin/client/main.rs"
 [dependencies]
 gshine-core = { path = "../core" }
 axum = { version = "0.8.9", features = ["ws"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

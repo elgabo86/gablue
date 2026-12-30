@@ -70,6 +70,15 @@
     stage.style.display = "none";
   }
   function setStatus(text) { statusEl.textContent = text; }
+  function webCodecsProblem() {
+    if (!window.isSecureContext) {
+      return "Lien non sécurisé : WebCodecs exige HTTPS (ou localhost).";
+    }
+    if (typeof VideoDecoder === "undefined") {
+      return "Ce navigateur n'expose pas WebCodecs (VideoDecoder).";
+    }
+    return "";
+  }
 
   function hexBytes(hex) {
     const out = new Uint8Array((hex || "").length / 2);
@@ -132,7 +141,10 @@
       awaitingKey = false; return;
     }
     if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; }
-    if (typeof VideoDecoder === "undefined") { setStatus("WebCodecs indisponible (Chromium requis)"); return; }
+    if (typeof VideoDecoder === "undefined") {
+      setStatus(webCodecsProblem() || "WebCodecs indisponible dans ce navigateur");
+      return;
+    }
     videoConfig = { codec, codedWidth: w, codedHeight: h, optimizeForLatency: true };
     if (sps.length && pps.length) videoConfig.description = makeAvcC(sps, pps);
     videoConfigKey = key;
@@ -270,6 +282,12 @@
     }
   }
   async function main() {
+    const problem = webCodecsProblem();
+    if (problem) {
+      setLanding("Navigateur ou lien incompatible", problem, true);
+      setStatus(problem);
+      return;
+    }
     if (!token) { setLanding("Lien invalide ou expiré", "Ce lien d'assistance est incomplet.", true); return; }
     let resp, msg;
     try {

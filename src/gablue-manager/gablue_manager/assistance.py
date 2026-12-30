@@ -309,16 +309,20 @@ def dns_lookup_a(host: str, run=subprocess.run) -> bool | None:
     return None
 
 
-def probe_tunnel_ready(base_url: str, token: str, run=subprocess.run) -> bool:
+def probe_tunnel_ready(base_url: str, token: str, run=subprocess.run,
+                       insecure: bool = False) -> bool:
     """Le lien public sert-il bien NOTRE serveur d'assistance avec CE jeton ?
 
     Vérifie la page d'assistance puis `/api/assistance/status` (GET, ne consomme
     pas le jeton) : un 401 signifie que le jeton n'est pas celui reçu par le
     serveur, donc le lien serait refusé côté utilisateur distant.
+    `insecure` accepte le certificat auto-signé des liens directs HTTPS.
     """
     base = base_url.rstrip("/")
     curl = ["curl", "-sS", "--noproxy", "*", "--max-time", "8",
             "--connect-timeout", "5"]
+    if insecure:
+        curl.append("-k")
     try:
         page = run(curl + ["-f", "-o", "/dev/null", base + "/"],
                    capture_output=True, text=True, timeout=10)
@@ -1204,7 +1208,8 @@ class AssistanceApp:
                     continue
 
     # -- démarrage du serveur / tunnel --------------------------------------
-    def _launch_server(self, bind_ip: str, stop_evt: threading.Event | None = None) -> int:
+    def _launch_server(self, bind_ip: str, stop_evt: threading.Event | None = None,
+                       tls: bool = False) -> int:
         self.bind_ip = bind_ip
         gremote = _gremote_path()
         streamd = _streamd_path()
@@ -1222,6 +1227,10 @@ class AssistanceApp:
             "GREMOTE_ASSISTANCE_CONSENT_SECS": str(CONSENT_SECONDS),
             "GREMOTE_ASSISTANCE_TTL_SECS": str(TTL_SECONDS),
         })
+        if tls:
+            env["GREMOTE_ASSISTANCE_TLS"] = "1"
+        else:
+            env.pop("GREMOTE_ASSISTANCE_TLS", None)
         env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
         with self._ui_lock:
             self.server_tail = []
@@ -1476,12 +1485,15 @@ class AssistanceApp:
                 if not bind or bind == "127.0.0.1":
                     raise RuntimeError("adresse réseau local introuvable sur ce poste")
             self._set_startup_message(f"Démarrage du serveur local ({provider_label(provider)})…")
-            port = self._launch_server(bind, stop_evt)
+            direct = provider in ("local", "tailscale")
+            port = self._launch_server(bind, stop_evt, tls=direct)
             if not current():
                 return
             self.cloudflare = provider == "cloudflare"
-            if provider in ("local", "tailscale"):
-                base = f"http://{bind}:{port}"
+            if direct:
+                # WebCodecs (VideoDecoder) exige un contexte sécurisé : HTTPS,
+                # même auto-signé, sinon Zen/Firefox et Chromium le masquent.
+                base = f"https://{bind}:{port}"
                 self._set_ui(base_url=base)
             else:
                 self._set_startup_message(
@@ -1495,9 +1507,13 @@ class AssistanceApp:
             self._set_startup_message(
                 f"Attente de la publication DNS de {host or base}…"
             )
+            probe = (
+                (lambda b, t: probe_tunnel_ready(b, t, insecure=True))
+                if direct else probe_tunnel_ready
+            )
             ok = wait_tunnel_ready(
                 base, self.link_token, stop_evt,
-                progress=self._set_startup_message,
+                progress=self._set_startup_message, probe=probe,
             )
             if not current():
                 return
@@ -1711,9 +1727,11 @@ class AssistanceApp:
                 if self.provider == "cloudflare":
                     trafic = "Trafic via Cloudflare."
                 elif self.provider == "local":
-                    trafic = "Trafic via le réseau local (LAN)."
+                    trafic = ("Trafic via le réseau local (LAN). Certificat "
+                              "auto-signé : accepter l'avertissement dans le navigateur.")
                 elif self.provider == "tailscale":
-                    trafic = "Trafic via Tailscale."
+                    trafic = ("Trafic via Tailscale. Certificat auto-signé : "
+                              "accepter l'avertissement dans le navigateur.")
                 else:
                     trafic = (f"Trafic via {provider_label(self.provider)} "
                               "(relais tiers public).")

@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -68,6 +69,9 @@ struct Config {
     assistance: bool,
     admin_token: String,
     bind: String,
+    /// TLS auto-signé (liens directs LAN/Tailscale : WebCodecs exige un
+    /// contexte sécurisé, HTTPS ou localhost).
+    tls: bool,
 }
 
 struct ServerState {
@@ -124,6 +128,7 @@ fn parse_args() -> Config {
     let mut clipboard = true;
     let mut keep_alive = false;
     let mut assistance = false;
+    let mut tls = false;
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let val = |i: &mut usize, name: &str| -> String {
@@ -148,10 +153,12 @@ fn parse_args() -> Config {
             "--no-clipboard" => clipboard = false,
             "--keep-alive" => keep_alive = true,
             "--assistance" => assistance = true,
+            "--tls" => tls = true,
             "-h" | "--help" => {
                 println!("gremote-streamd --port N --token-stdin --kind virtual|physical [--force-virtual]");
                 println!("  [--width W] [--height H] [--scale S] [--quality 0-100] [--no-audio] [--no-clipboard] [--keep-alive]");
                 println!("  [--assistance]  (admin : GREMOTE_ASSISTANCE_ADMIN, bind : GREMOTE_ASSISTANCE_BIND)");
+                println!("  [--tls]  (ou GREMOTE_ASSISTANCE_TLS=1 : HTTPS auto-signé)");
                 std::process::exit(0);
             }
             other => die(&format!("option inconnue : {}", other)),
@@ -182,6 +189,11 @@ fn parse_args() -> Config {
     } else {
         "127.0.0.1".into()
     };
+    if !tls && assistance {
+        tls = std::env::var("GREMOTE_ASSISTANCE_TLS")
+            .map(|v| matches!(v.trim().to_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
+    }
     Config {
         port,
         token,
@@ -197,7 +209,71 @@ fn parse_args() -> Config {
         assistance,
         admin_token,
         bind,
+        tls,
     }
+}
+
+fn tls_cert_paths(bind: &str) -> (PathBuf, PathBuf) {
+    let base = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var("HOME").unwrap_or_default())
+                .join(".cache")
+        });
+    let slug = bind.replace([':', '.'], "_");
+    let cache = base.join("opencode").join("gshine");
+    (
+        cache.join(format!("assist-cert-{}.pem", slug)),
+        cache.join(format!("assist-key-{}.pem", slug)),
+    )
+}
+
+fn ensure_assist_tls_cert(bind: &str) -> Result<(PathBuf, PathBuf), String> {
+    let (cert_path, key_path) = tls_cert_paths(bind);
+    if cert_path.exists() && key_path.exists() {
+        return Ok((cert_path, key_path));
+    }
+    if let Some(parent) = cert_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("création cache: {}", e))?;
+    }
+    let san = if bind == "127.0.0.1" {
+        "subjectAltName=DNS:localhost,IP:127.0.0.1".to_string()
+    } else {
+        format!("subjectAltName=DNS:localhost,IP:127.0.0.1,IP:{}", bind)
+    };
+    let out = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            key_path.to_string_lossy().as_ref(),
+            "-out",
+            cert_path.to_string_lossy().as_ref(),
+            "-days",
+            "365",
+            "-subj",
+            "/CN=Gablue Assistance",
+            "-addext",
+            &san,
+        ])
+        .output()
+        .map_err(|e| format!("génération certificat TLS impossible: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "génération certificat TLS impossible: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+    log("TLS", &format!("certificat auto-signé généré {}", cert_path.display()));
+    Ok((cert_path, key_path))
 }
 
 fn quality_bitrate(percent: u32) -> u32 {
@@ -1592,6 +1668,8 @@ async fn main() {
     let init_w = config.width;
     let init_h = config.height;
     let initial_virtual = config.force_virtual || config.kind == "virtual";
+    let tls_enabled = config.tls;
+    let tls_bind = config.bind.clone();
     let state = Arc::new(ServerState {
         config,
         live: live.clone(),
@@ -1674,9 +1752,35 @@ async fn main() {
         .route("/api/files/download", get(files_download))
         .route("/api/files/clipboard", post(files_clipboard))
         .with_state(state.clone());
-    let serve = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let serve = if tls_enabled {
+        let (cert, key) = match ensure_assist_tls_cert(&tls_bind) {
+            Ok(v) => v,
+            Err(e) => die(&e),
+        };
+        match axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert, &key).await {
+            Ok(tls_cfg) => {
+                let std_listener = match listener.into_std() {
+                    Ok(l) => l,
+                    Err(e) => die(&format!("listener TLS: {}", e)),
+                };
+                let _ = std_listener.set_nonblocking(true);
+                let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+                tokio::spawn(async move {
+                    let acceptor = axum_server::tls_rustls::RustlsAcceptor::new(tls_cfg)
+                        .acceptor(axum_server::accept::NoDelayAcceptor::new());
+                    let server = axum_server::from_tcp(std_listener).acceptor(acceptor);
+                    if let Err(e) = server.serve(app).await {
+                        log("WEB", &format!("serveur TLS arrêté : {}", e));
+                    }
+                })
+            }
+            Err(e) => die(&format!("TLS indisponible : {}", e)),
+        }
+    } else {
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        })
+    };
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("signal SIGTERM");
