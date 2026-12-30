@@ -99,7 +99,7 @@ class GwineOptionsDialog(QDialog):
         )
 
         display_title = QLabel("Affichage des jeux", self)
-        display_title.setObjectName("hostName")
+        display_title.setObjectName("cardTitle")
         self.display_combo = QComboBox(self)
         for value, label in GWINE_DISPLAYS:
             self.display_combo.addItem(label, value)

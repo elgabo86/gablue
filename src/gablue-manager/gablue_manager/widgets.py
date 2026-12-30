@@ -494,12 +494,11 @@ class InfoPanel(QFrame):
         self._services_block.setVisible(False)
         layout.addWidget(self._services_block)
 
-        # Section « Noyau » : les réglages Gablue activés/désactivés, l'état
-        # lu pour le prochain démarrage et les paramètres bruts. Toute la
-        # zone est cliquable (curseur main + lien « Configurer… ») et ouvre
-        # le dialogue « Noyau et matériel » du poste affiché.
+        # Section « Noyau » : les réglages Gablue activés/désactivés et l'état
+        # lu pour le prochain démarrage. Toute la zone est cliquable (curseur
+        # main + lien « Configurer… ») et ouvre le dialogue « Noyau et
+        # matériel » du poste affiché.
         self._kernel_state: dict | None = None
-        self._kernel_raw_open = False
         self._kernel_block = ClickFrame(self)
         self._kernel_block.setObjectName("kernelSection")
         self._kernel_block.clicked.connect(self.kernel_requested.emit)
@@ -531,21 +530,6 @@ class InfoPanel(QFrame):
         self._kernel_grid.setVerticalSpacing(1)
         kernel_layout.addLayout(self._kernel_grid)
         self._kernel_lines: list[QWidget] = []
-        self._kernel_raw_toggle = ClickLabel(
-            "Paramètres bruts ▸", self._kernel_block
-        )
-        self._kernel_raw_toggle.setObjectName("hint")
-        self._kernel_raw_toggle.setToolTip(
-            "Kargs du prochain démarrage, /proc/cmdline et module d'émulation"
-        )
-        self._kernel_raw_toggle.clicked.connect(self._toggle_kernel_raw)
-        kernel_layout.addWidget(self._kernel_raw_toggle)
-        self._kernel_raw = QLabel("", self._kernel_block)
-        self._kernel_raw.setObjectName("hint")
-        self._kernel_raw.setWordWrap(True)
-        self._kernel_raw.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self._kernel_raw.setVisible(False)
-        kernel_layout.addWidget(self._kernel_raw)
         self._kernel_block.setVisible(False)
         layout.addWidget(self._kernel_block)
 
@@ -656,22 +640,15 @@ class InfoPanel(QFrame):
         )
         self._temps_cell.setVisible(bool(rows))
 
-    def _toggle_kernel_raw(self) -> None:
-        self._kernel_raw_open = not self._kernel_raw_open
-        self._kernel_raw.setVisible(self._kernel_raw_open)
-        self._kernel_raw_toggle.setText(
-            "Paramètres bruts ▾" if self._kernel_raw_open
-            else "Paramètres bruts ▸"
-        )
-
     def set_kernel(self, state: dict | None) -> None:
-        """Section « Noyau » : options activées/désactivées + kargs bruts.
+        """Section « Noyau » : options activées/désactivées et état du prochain
+        démarrage.
 
         `state` vient de `local.kernel_state` (local : `HardwareWorker`, une
         lecture au démarrage et sur ↻ ; distant : `remote_hardware.parse_hardware`,
         même connexion SSH que le résumé matériel). Un état identique à
         l'affiché ne reconstruit rien, donc la passe locale de 30 s peut
-        rappeler `set_kernel` sans nouvelle sonde ni replier les détails.
+        rappeler `set_kernel` sans nouvelle sonde.
         """
         state = dict(state or {})
         if state == self._kernel_state:
@@ -733,24 +710,8 @@ class InfoPanel(QFrame):
             "warn" if (ok and reboot_required) else "hint",
         )
 
-        pending = state.get("pending_kargs") or "—"
-        current = state.get("current_kargs") or "—"
-        module = "chargé" if state.get("module_loaded") else "absent"
-        emu = "activée" if state.get("emu_active") else "désactivée"
-        raw = (
-            f"Kargs du prochain démarrage : {pending}\n"
-            f"Kargs du noyau en cours (/proc/cmdline) : {current}\n"
-            f"Module cpuid_fault_emulation : {module} · configuration : {emu}"
-        )
-        self._kernel_raw.setText(raw)
         self._kernel_block.setToolTip(
-            "Ouvrir « Noyau et matériel… » pour modifier ces réglages.\n\n"
-            + raw
-        )
-        self._kernel_raw.setVisible(self._kernel_raw_open)
-        self._kernel_raw_toggle.setText(
-            "Paramètres bruts ▾" if self._kernel_raw_open
-            else "Paramètres bruts ▸"
+            "Ouvrir « Noyau et matériel… » pour modifier ces réglages."
         )
         self._kernel_block.setVisible(True)
 
@@ -1170,6 +1131,7 @@ class HostCard(QFrame):
     tailscale_requested = Signal(str)
     wifi_powersave_requested = Signal(str)
     apps_requested = Signal(str)
+    terminal_history_requested = Signal(str)
     reboot_requested = Signal(str)
     shutdown_requested = Signal(str)
 
@@ -1302,6 +1264,10 @@ class HostCard(QFrame):
         menu.addAction(
             "Noyau et matériel…",
             lambda: self.settings_requested.emit(self.host["id"]),
+        )
+        menu.addAction(
+            "Historique du terminal…",
+            lambda: self.terminal_history_requested.emit(self.host["id"]),
         )
         material_menu = menu.addMenu("Matériel")
         material_menu.addAction(
@@ -1547,6 +1513,7 @@ class LocalConfigMenu(QMenu):
     session_mode_requested = Signal()
     tailscale_requested = Signal()
     wifi_powersave_requested = Signal()
+    terminal_history_requested = Signal()
     assistance_requested = Signal()
 
     def __init__(self, parent=None):
@@ -1557,6 +1524,9 @@ class LocalConfigMenu(QMenu):
         # carte d'un poste distant.
         self.addAction("Services…", self.services_requested.emit)
         self.addAction("Noyau et matériel…", self.kernel_requested.emit)
+        self.addAction(
+            "Historique du terminal…", self.terminal_history_requested.emit
+        )
 
         boot_menu = self.addMenu("Démarrage")
         boot_menu.addAction("Menu GRUB…", self.grub_requested.emit)
@@ -1620,7 +1590,7 @@ class LocalConfigMenu(QMenu):
 
         self.addSeparator()
         self.addAction(
-            "Autoriser l'assistance à distance…", self.assistance_requested.emit
+            "Lancer l'assistance à distance…", self.assistance_requested.emit
         )
         self.addSeparator()
         self.addAction(

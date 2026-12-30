@@ -75,7 +75,9 @@ pub fn action_pour(appareil: &Appareil) -> Action {
     if appareil.connecte {
         Action::Deconnecter
     } else if appareil.apparie {
-        Action::Connecter
+        // déjà appairée : elle se reconnecte seule à l'allumage (bouton PS) ;
+        // un bouton « Connecter » était inutile (demandé le 30/12/2026)
+        Action::Aucune
     } else {
         Action::Synchroniser
     }
@@ -1200,7 +1202,8 @@ mod tests {
             apparie: true,
             ..base.clone()
         };
-        assert_eq!(action_pour(&appaire), Action::Connecter);
+        // déjà appairée : plus d'action « Connecter » (reconnexion PS seule)
+        assert_eq!(action_pour(&appaire), Action::Aucune);
         let connecte = Appareil {
             connecte: true,
             ..appaire

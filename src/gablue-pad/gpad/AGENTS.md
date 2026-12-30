@@ -1341,7 +1341,7 @@ nettoyer à la main.
 | `KILLTHEMALL`, `FERMERAPPLIS`, `SCRIPTS`, `MOUSE` | idem pour les actions et combos |
 | `GPAD_CLAVIER_LAYOUT`, `GPAD_CLAVIER_VARIANT` | forcent la disposition du clavier (banc, sans toucher `kxkbrc`) |
 | `REBOOT`, `POWEROFF`, `LOGOUT`, `BLUETOOTHCTL` | commandes système remplacées (le banc n'éteint ni ne déconnecte jamais la session, et ne coupe jamais la vraie manette) |
-| `GPAD_BT_STATE`, `GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS`, `GPAD_BT_GRACE_MS` | état du scan et délais du helper ; `GPAD_BT_SCAN_SECS` (1..60, défaut 10) règle aussi la durée du scan de la page `MANETTES` (banc) |
+| `GPAD_BT_STATE`, `GPAD_BT_SCAN_SECS`, `GPAD_BT_PAUSE_SECS`, `GPAD_BT_GRACE_MS` | état du scan et délais du helper (scan auto du mode jeu ; la page `MANETTES` lance le helper `--manual` continu jusqu'à l'arrêt) |
 | `PAD_NODE` | manette qui a déclenché (transmise au replay et à `rumble`) |
 | `PAD_SONY`, `PAD_BT_MAC` | forcent famille / transport (banc, manette virtuelle) |
 | `GPAD_TRIGGER_PID` | pid de `gpad-trigger` à prévenir sur Home maintenu |
@@ -1366,10 +1366,14 @@ nettoyer à la main.
 | booster | catégorie `AFFICHAGE`, 3 « bas » depuis `FPS` (FPS → MANGOHUD → VRR → PRIORITE ACTIVE) → `SELECT PRIORITE ACTIVE` ; `A` → `BOOSTER actif` puis `BOOSTER inactif`, avec `kwriteconfig6 … autostart true\|false` + `systemctl --user restart\|stop plasma-foreground-booster.service` (HOME et `systemctl` factices) |
 
 
-## Scan Bluetooth : menu système et overlay d'attente
+## Scan Bluetooth : page MANETTES et overlay d'attente
 
-- Le menu système (Home maintenu) porte `MANETTES BLUETOOTH`, `OPTIONS RESEAU`,
-  `RECHERCHER UNE MANETTE` en plus des sorties et de `DECONNECTER LA MANETTE` ; l'action lance le helper
+- Le menu système (Home maintenu) ne porte **plus** `MANETTES BLUETOOTH`,
+  `RECHERCHER UNE MANETTE` ni `OPTIONS RESEAU` (retirés le 30/12/2026 sur
+  demande) : il garde veille, mode, tout fermer, `DECONNECTER LA MANETTE` et
+  les sorties. Les pages manettes/réseau vivent sur l'accueil. L'action
+  `RECHERCHER UNE MANETTE` (scan continu) reste dans le code mais n'est plus
+  exposée ; son historique : l'action lance le helper
   `gpad --bt-scan --manual --state <état>` (même binaire, aucun Wayland) et
   passe le menu sur une liste dédiée : ligne d'état dynamique
   (`Entree::ScanEtat` : recherche, manette trouvée, appairage, connexion,
@@ -1401,66 +1405,86 @@ nettoyer à la main.
 
 ## Page Manettes Bluetooth (appairage manuel, TK-22)
 
-- **Entrée** : `MANETTES BLUETOOTH` sur l'accueil (toutes sessions) et dans le
-  **menu système** (avant `RECHERCHER UNE MANETTE`, qui reste le scan continu
-  du helper). `--focus manettes` ouvre directement la page (banc). Pilotable
+- **Entrée** : `MANETTES BLUETOOTH` sur l'accueil (toutes sessions) ; retirée
+  du **menu système** le 30/12/2026. `--focus manettes` ouvre directement la
+  page (banc). Pilotable
   entièrement à la manette : haut/bas, `A` agit, `B` remonte d'un niveau
-  (`MANETTE` → `MANETTES` → accueil/menu système, curseur sur la ligne), `L1`/
-  `R1` reviennent à l'accueil. Le titre est `MANETTES` / `MANETTE`.
+  (`MANETTE` → `MANETTES` → accueil, curseur sur la ligne), `L1`/`R1`
+  reviennent à l'accueil. Le titre est `MANETTES` / `MANETTE`.
 - **Page `MANETTES`** : inventaire relu via le crate partagé `src/gablue-pads`
   (`bluetoothctl devices`/`Paired`/`Connected`/`info`, filtre strict :
   téléphone/casque/souris/clavier jamais listés), trié connectées d'abord,
-  puis appairées, puis par nom. Chaque ligne (`Entree::Manette(i)`, hauteur
-  66) porte le nom et une seconde ligne état (`CONNECTEE`/`APPAIREE`/`NON
-  APPAIREE`), batterie si BlueZ la publie, et action proposée. Première ligne
-  `RECHERCHER UNE MANETTE` / `ARRETER LA RECHERCHE` : scan **à la demande
-  borné** (`GPAD_BT_SCAN_SECS`, 1..60, défaut 10), manettes repérées affichées
-  au fil de l'eau (`ScanProgres`), état « RECHERCHE EN COURS... » visible,
-  arrêt immédiat (SIGTERM au `bluetoothctl` enfant) sans quitter l'overlay ;
-  l'inventaire complet est relu à la fin du scan ou arrêté (`ScanTermine`).
-  Aucun appairage sur simple découverte : `A` sur une manette ouvre ses actions.
-- **Page `MANETTE`** : titre + état/batterie, action primaire explicite selon
-  l'état (`Synchroniser` = appairage `NoInputNoOutput` + `trust` + connexion,
-  `Connecter`, `Déconnecter`), puis `OUBLIER L'APPAIRAGE` (`bluetoothctl
-  remove`) avec **confirmation armée** : premier `A` arme (`OUBLIER:<mac>`,
-  ligne en rouge + hint, journal `ARME OUBLIER <mac>`), second `A` exécute,
-  `B` désarme ; aucune suppression sans ce second appui. Étape en cours
-  affichée (`EN COURS`), succès/erreur clairs (`appairage impossible : Failed
-  to pair…`, `bluetoothctl absent`, `No default controller`, timeout BlueZ…)
-  puis retour à l'état normal ; l'inventaire est relu après chaque action, et
-  une manette disparue (ex. oubliée) ramène à la liste. Messages dynamiques
-  passés par `maj_ascii()` (capitales ASCII pour RETRO) puis `joli()` en
-  MODERNE (table `ACCENTS` étendue).
-- **Cycle de vie et verrou** : `arreter_manettes()` coupe scan, inventaire et
-  action en cours à la sortie de la page, sur `request_close`, `cacher()` et
-  en fin de boucle/session ; `rafraichir_manettes()` draine le canal à chaque
-  tour (même caché) pour relâcher le verrou d'un scan arrêté. Le scan prend
-  le même verrou `flock` que `gpad --bt-scan` (`btscan::verrou_scan`), coupe
-  un helper auto/manuel vivant avant de commencer et le relâche sur
-  `ScanTermine` : jamais deux scans radio concurrents (TK-15/TK-20). Tous les
-  `bluetoothctl` portent `PR_SET_PDEATHSIG` (crate `gablue-pads`) : un gpad
-  tué net ne laisse aucun appairage orphelin. Journal : `PAGE MANETTES`,
-  `PAGE MANETTE <mac> (<nom>)`, `BT MANETTES INVENTAIRE n=… […]`, `scan
-  duree=`, `trouve <mac> (<nom>)`, `stop scan`, `scan termine n=…`, `ACTION
-  mac=`, `etape …`, `FIN mac=… ok=/erreur=`, `OUBLI mac=`, `ARME OUBLIER
-  <mac>`, `MANETTE disparue -> MANETTES`.
-- **Tests** : `cargo test` du crate `gablue-pads` (parsing/filtre/actions) +
-  `tests::manettes_libelles_tri_et_casse` ici (libellés de scan, états, tri,
-  casse/joli, sélection/hauteur des entrées) ; banc headless gamescope +
-  `vpad` + stub `BLUETOOTHCTL` (inventaire filtré, scan/arrêt, Synchroniser/
-  Connecter/Déconnecter, oublier + ré-appairage, erreur d'appairage, verrou
-  concurrent, SIGTERM/PDEATHSIG) : voir rapport TK-22.
+  puis appairées, puis par nom ; **sections** `MANETTES CONNECTEES`,
+  `MANETTES APPAIREES`, `AUTRES MANETTES` (`Entree::Titre`, 34 px, non
+  sélectionnables) quand l'état change. Chaque ligne (`Entree::Manette(i)`,
+  hauteur 66) : nom sur toute la largeur (vert si connectée), puis ligne 2
+  état + batterie en % (`CONNECTEE - 82 %`, **uniquement si connectée** :
+  BlueZ garde la dernière valeur en cache après déconnexion, `batterie_visible`)
+  et **jauge de batterie** à gauche (24 px, rouge ≤ 20 %), action courte
+  **alignée à droite** (`Déconnecter` / `Synchroniser` — plus de `Connecter`
+  pour une manette déjà appairée : elle se reconnecte seule à l'allumage par
+  le bouton PS, demandé le 30/12/2026). Première ligne `RECHERCHER UNE
+  MANETTE` / `ARRETER LA RECHERCHE` : lance le helper `gpad --bt-scan
+  --manual` (scan sans timeout) qui **associe toutes les manettes trouvées**
+  — appairage `NoInputNoOutput` + `trust` + connexion, priorité/reconnexion
+  d'une manette déjà appairée — et continue jusqu'à `A` sur `ARRETER LA
+  RECHERCHE` ou la fermeture de la page/overlay (jamais borné à 10 s, jamais
+  arrêté à la première manette : `Session::associes` évite de retraiter les
+  manettes déjà associées pendant la session). La page suit le fichier d'état
+  toutes les 120 ms (`rafraichir_scan_manettes` : message + ligne d'étape sur
+  la manette, `ENTREE::ManettesRecherche`/`ManettesMessage`) et relit
+  l'inventaire aux phases `Trouve`/`Connecte` pour afficher chaque manette
+  associée en vert. Filtre strict BlueZ inchangé (jamais téléphone/casque/
+  souris/clavier).
+- **Page `MANETTE`** : titre + état/batterie ; action primaire explicite
+  seulement si utile (`Synchroniser` = appairage `NoInputNoOutput` + `trust` +
+  connexion pour une manette inconnue, `Déconnecter` si connectée) — une
+  manette **déjà appairée déconnectée** n'a plus de ligne `Connecter` : il
+  reste `OUBLIER L'APPAIRAGE` (`bluetoothctl remove`) avec **confirmation
+  armée** : premier `A` arme (`OUBLIER:<mac>`, ligne en rouge + hint, journal
+  `ARME OUBLIER <mac>`), second `A` exécute, `B` désarme ; aucune suppression
+  sans ce second appui. Étape en cours affichée (`EN COURS`), succès/erreur
+  clairs (`appairage impossible : Failed to pair…`, `bluetoothctl absent`,
+  `No default controller`, timeout BlueZ…) puis retour à l'état normal ;
+  l'inventaire est relu après chaque action, et une manette disparue (ex.
+  oubliée) ramène à la liste. Messages dynamiques passés par `maj_ascii()`
+  (capitales ASCII pour RETRO) puis `joli()` en MODERNE (table `ACCENTS`
+  étendue ; `connectees`/`appairees`/`trouvees`).
+- **Cycle de vie et verrou** : `arreter_manettes()` coupe le helper de
+  recherche (SIGTERM + attente + suppression de l'état), l'inventaire et
+  l'action en cours à la sortie de la page (B/L1/R1), sur `request_close`,
+  `cacher()` et en fin de boucle/session ; `rafraichir_manettes()` draine les
+  évènements et interroge le helper à chaque tour. Le helper `gpad --bt-scan
+  --manual` prend lui-même le verrou `flock` partagé (coupe un scan auto
+  vivant) : la page ne prend plus de verrou et ne tue le helper que pour
+  l'arrêter (jamais deux scans radio concurrents). Tous les `bluetoothctl`
+  portent `PR_SET_PDEATHSIG` (crate `gablue-pads`) : un gpad tué net ne laisse
+  aucun appairage orphelin. Journal : `PAGE MANETTES`, `PAGE MANETTE <mac>
+  (<nom>)`, `BT MANETTES inventaire n=… […]`, `BT MANETTES scan
+  auto-pairing pid=…`, `BT MANETTES scan phase=… nom=… trouves=…`, `BT
+  MANETTES stop scan`, `BT MANETTES scan fini…`, `ACTION mac=`, `etape …`,
+  `FIN mac=… ok=/erreur=`, `OUBLI mac=`, `ARME OUBLIER <mac>`, `MANETTE
+  disparue -> MANETTES`.
+- **Tests** : `cargo test` du crate `gablue-pads` (parsing/filtre/actions,
+  `action_pour` : appairée → `Aucune`) + `tests::manettes_libelles_tri_et_casse`
+  ici (libellés de scan, états, tri, batterie visible connectée seulement,
+  casse/joli, sélection/hauteur des entrées) ; banc headless gamescope + stub
+  `BLUETOOTHCTL` (association continue de deux manettes successives, arrêt,
+  inventaire filtré, Synchroniser/Déconnecter, oublier + ré-appairage,
+  SIGTERM/PDEATHSIG) : vérifié 30/12/2026 (helper manuel associe deux manettes
+  à la suite puis reste en phase `scan`).
 
 ## Page `OPTIONS RESEAU` (filaire / Wi-Fi, tâche du 30/12/2026)
 
-- **Entrée** : `OPTIONS RESEAU` sur l'accueil (toutes sessions) et dans le
-  **menu système** (à côté de `MANETTES BLUETOOTH`), avec chevron `>` de
-  sous-menu ; `MANETTES BLUETOOTH` en porte un aussi. `--focus reseau` ouvre
-  directement la page (banc). Pilotage manette : haut/bas, `A` agit sur la
-  ligne, `B` revient à l'accueil/menu système (curseur sur `OPTIONS RESEAU`),
-  `L1`/`R1` reviennent à l'accueil. Page hors cycle L1/R1, comme `MANETTES`.
-  Titre `OPTIONS RESEAU`, même chevron `>` que `MANETTES BLUETOOTH` et les
-  catégories. Les options réseau de glauncher ont été retirées à la même date.
+- **Entrée** : `OPTIONS RESEAU` sur l'accueil (toutes sessions, **en dernier**
+  après `OPTIONS DE CAPTURE`), retirée du **menu système** le 30/12/2026, avec
+  chevron `>` de sous-menu ; `MANETTES BLUETOOTH` en porte un aussi.
+  `--focus reseau` ouvre directement la page (banc). Pilotage manette :
+  haut/bas, `A` agit sur la ligne, `B` revient à l'accueil/menu système (curseur
+  sur `OPTIONS RESEAU`), `L1`/`R1` reviennent à l'accueil. Page hors cycle
+  L1/R1, comme `MANETTES`. Titre `OPTIONS RESEAU`, même chevron `>` que
+  `MANETTES BLUETOOTH` et les catégories. Les options réseau de glauncher ont
+  été retirées le 30/12/2026.
 - **Contenu** (`src/network.rs`, réutilise `nmcli`/NetworkManager sans démon
   ni root ; parsing testé sur les sorties réelles du poste, SSID échappés,
   dédoublonnage par signal, tri connecté d'abord puis signal) :
@@ -1468,12 +1492,23 @@ nettoyer à la main.
     demande**, une passe à l'ouverture ou sur `A` ; jamais en boucle ; libellé
     `SCAN EN COURS...` pendant la lecture) ;
   - ligne `RESEAU_MESSAGE` (état/étape/erreur, non sélectionnable) ;
-  - interfaces **filaires** (`FILAIRE <iface>`, 66 px) : état connecté/déconnecté,
-    IPv4 et action `Connecter`/`Déconnecter` (`nmcli device connect|disconnect`) ;
-  - réseaux **Wi-Fi** (`<SSID>`, 66 px) : connecté/déconnecté, signal %,
-    sécurité/ouvert, action `Déconnecter` / `Connecter` / `Connecter (mot de
-    passe)` ; `AUCUN RESEAU WIFI` / `AUCUNE INTERFACE RESEAU` sinon. Seuls
-    `ethernet` et `wifi` sont gardés (ni boucles, ni ponts, ni `tailscale0`).
+  - **sections explicites** `RESEAU FILAIRE` et `RESEAUX WI-FI` (`Entree::Titre`,
+    34 px, non sélectionnables) : le filaire et le Wi-Fi ne se confondent plus
+    dans une liste plate (refonte du 30/12/2026) ;
+  - interfaces **filaires** (`Filaire <iface>`, 66 px) : titre vert si connecté,
+    ligne 2 `connecté - <IPv4>` / `déconnecté`, action `Connecter`/`Déconnecter`
+    **alignée à droite de la 1re ligne** (échelle 2, couleur d'accent — elle
+    n'est plus noyée en bout de détail) ;
+  - réseaux **Wi-Fi** (`<SSID>`, 66 px) : titre vert si connecté, action
+    `Déconnecter` / `Connecter` / `Mot de passe` (libellé court, plus de
+    « Connecter (mot de passe) » tronqué) alignée à droite de la 1re ligne ;
+    ligne 2 = `connecté - <N>% - <sécurité>` ou `<N>% - <sécurité>` (sécurité
+    `WPA2/WPA3`, `ouvert`), **jauge de signal 4 barres** à droite (aucun texte
+    coupé en bout de ligne) ; `AUCUN RESEAU WIFI` / `AUCUNE INTERFACE RESEAU`
+    sinon. Seuls `ethernet` et `wifi` sont gardés (ni boucles, ni ponts, ni
+    `tailscale0`). **Liste longue** : `Page::Reseau` est défilante
+    (`reg_top`/`ajuster_defilement`) avec barre de défilement à droite, comme
+    `MANETTES` ; la sélection suit la ligne malgré l'insertion des sections.
   - Wi-Fi déjà connu : `nmcli connection up id <SSID>` (secret dans le profil
     NetworkManager) ; ouvert inconnu ou déjà connu : `device wifi connect` sans
     mot de passe ; connecté : `device disconnect <iface>`.
@@ -1507,5 +1542,6 @@ nettoyer à la main.
   `profils`, échappement `:`, tri, actions et erreurs `Error:` ;
   `instantane_reseau_reel` ignoré) + `clavier::tests::saisie_interne_capture_les_touches`,
   `accents_morts_composes_en_saisie`, `tests::reseau_libelles_et_selection`,
-  `categories_et_session` (entrée `OPTIONS RESEAU` accueil + menu système). Banc :
-  `--focus reseau` (commande `nmcli` réelle ou stub dans `PATH`).
+  `categories_et_session` (`OPTIONS RESEAU` dernier sur l'accueil, absent du
+  menu système comme les manettes). Banc : `--focus reseau` (commande `nmcli`
+  réelle ou stub dans `PATH`).

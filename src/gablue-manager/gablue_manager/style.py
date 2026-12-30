@@ -16,6 +16,7 @@ QLabel#subtitle { color: @dim@; font-size: 12px; }
 QLabel#footer { color: @dim@; font-size: 12px; }
 QLabel#hostName { font-size: 15px; font-weight: 600; }
 QLabel#hostDetail { color: @dim@; font-size: 12px; }
+QLabel#cardTitle { font-size: 14px; font-weight: 600; }
 QLabel#hostStatus { font-size: 12px; font-weight: 500; }
 QLabel#groupName { color: @dim@; font-size: 12px; font-weight: 600; }
 QCheckBox { font-size: 14px; font-weight: 600; spacing: 8px; }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Assistance à distance
+GenericName=Assistance à distance Gablue
+Comment=Partager l'écran avec un utilisateur distant via un lien temporaire, à accepter sur ce poste
+Exec=gablue-manager --assistance
+Icon=gablue-remote
+Categories=Network;
+Keywords=assistance;distant;remote;support;depannage;dépannage;gremote;cloudflare;tailscale;
+Terminal=false
+StartupNotify=true
+StartupWMClass=gablue-assistance

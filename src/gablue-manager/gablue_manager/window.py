@@ -43,6 +43,7 @@ from .dialogs.ryzen import RyzenDialog
 from .dialogs.secureboot import SecureBootDialog
 from .dialogs.services import ServicesDialog
 from .dialogs.tailscale import TailscaleDialog
+from .dialogs.terminal import TerminalHistoryDialog
 from .dialogs.share import ShareDialog
 from .dialogs.thermal import ThermalDialog
 from .dialogs.updates import AutoUpdatesDialog
@@ -369,6 +370,9 @@ class MainWindow(QMainWindow):
         self.local_config = LocalConfigMenu(content)
         self.local_config.apps_requested.connect(self.open_apps)
         self.local_config.kernel_requested.connect(self.open_settings)
+        self.local_config.terminal_history_requested.connect(
+            self.open_local_terminal_history
+        )
         self.local_config.updates_requested.connect(self.open_local_updates)
         self.local_config.services_requested.connect(self.open_local_services)
         self.local_config.variant_requested.connect(self.open_local_variant)
@@ -637,6 +641,9 @@ class MainWindow(QMainWindow):
         card.check_requested.connect(self.check_host_updates)
         card.settings_requested.connect(self.open_remote_settings)
         card.services_requested.connect(self.open_remote_services)
+        card.terminal_history_requested.connect(
+            self.open_remote_terminal_history
+        )
         card.clean_requested.connect(self.open_remote_clean)
         card.btrfs_requested.connect(self.open_remote_btrfs)
         card.thermal_requested.connect(self.open_remote_thermal)
@@ -2819,6 +2826,15 @@ class MainWindow(QMainWindow):
         if host is None:
             return
         ServicesDialog(self, host).exec()
+
+    def open_local_terminal_history(self) -> None:
+        TerminalHistoryDialog(self).exec()
+
+    def open_remote_terminal_history(self, host_id: str) -> None:
+        host = self._host(host_id)
+        if host is None:
+            return
+        TerminalHistoryDialog(self, host).exec()
 
     def open_local_updates(self) -> None:
         AutoUpdatesDialog(self).exec()

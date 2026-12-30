@@ -194,7 +194,7 @@ class CaptureDialog(QDialog):
         layout.setContentsMargins(16, 12, 16, 12)
         layout.setSpacing(6)
         titre_label = QLabel(titre, frame)
-        titre_label.setObjectName("title")
+        titre_label.setObjectName("cardTitle")
         layout.addWidget(titre_label)
         root.addWidget(frame)
         return layout

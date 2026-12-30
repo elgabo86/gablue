@@ -911,16 +911,6 @@ fn libelle_scan_manettes(en_cours: bool) -> &'static str {
     }
 }
 
-/// Durée du scan manuel de la page MANETTES (secondes), surchargeable au banc
-/// par `GPAD_BT_SCAN_SECS` (même variable que le scan auto, bornée 1..60).
-fn duree_scan_manettes() -> u64 {
-    std::env::var("GPAD_BT_SCAN_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| (1..=60).contains(v))
-        .unwrap_or(10)
-}
-
 /// Libellé de la ligne de scan Wi-Fi de la page RESEAU.
 fn libelle_scan_reseau(en_cours: bool) -> &'static str {
     if en_cours {
@@ -951,6 +941,13 @@ fn trier_appareils(appareils: &mut [gablue_pads::Appareil]) {
             a.mac.clone(),
         )
     });
+}
+
+/// Batterie affichable : seulement si la manette est **connectée**. BlueZ
+/// garde la dernière valeur en cache après déconnexion (pas une mesure live) ;
+/// l'afficher sur une manette débranchée mentait (relevé le 30/12/2026).
+fn batterie_visible(appareil: &gablue_pads::Appareil) -> Option<u8> {
+    appareil.connecte.then_some(appareil.batterie).flatten()
 }
 
 /// État lisible d'une manette Bluetooth (sans accents pour la bitmap RETRO ;
@@ -1074,11 +1071,12 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     items.push(Entree::Action("CLAVIER VIRTUEL"));
     // appairage Bluetooth manuel : page dédiée, choix explicite des manettes
     items.push(Entree::Action("MANETTES BLUETOOTH"));
-    // réseau filaire / Wi-Fi : même page dédiée que les manettes Bluetooth
-    items.push(Entree::Action("OPTIONS RESEAU"));
     items.extend([
         Entree::SousMenu("OPTIONS D'AFFICHAGE", Cat::Affichage),
         Entree::SousMenu("OPTIONS DE CAPTURE", Cat::Capture),
+        // réseau filaire / Wi-Fi : même page dédiée que les manettes
+        // Bluetooth, en dernier sur l'accueil (demandé le 30/12/2026)
+        Entree::Action("OPTIONS RESEAU"),
     ]);
     items
 }
@@ -1243,9 +1241,6 @@ fn menu_systeme(
         Entree::Action("MISE EN VEILLE"),
         Entree::Action(if console { "MODE BUREAU" } else { "MODE JEU" }),
         Entree::Action("TOUT FERMER"),
-        Entree::Action("MANETTES BLUETOOTH"),
-        Entree::Action("OPTIONS RESEAU"),
-        Entree::Action("RECHERCHER UNE MANETTE"),
     ];
     if manette_bt {
         v.push(Entree::Action("DECONNECTER LA MANETTE"));
@@ -1907,11 +1902,17 @@ struct App {
     manettes_items: Vec<Entree>,
     /// inventaire filtré aux manettes (connectées, appairées, repérées)
     manettes_appareils: Vec<gablue_pads::Appareil>,
-    /// scan Bluetooth borné en cours (poignée pour l'arrêter à la demande)
-    manettes_scan: Option<gablue_pads::Scan>,
+    /// recherche + association continue en cours (helper `--bt-scan --manual`)
     manettes_scan_en_cours: bool,
-    /// verrou `flock` du scan partagé avec le helper auto (pas de scans concurrents)
-    manettes_scan_verrou: Option<std::fs::File>,
+    /// PID du helper de la page MANETTES (`None` hors recherche)
+    manettes_scan_pid: Option<u32>,
+    /// dernier état publié par le helper de la page MANETTES
+    manettes_scan_etat: Option<btscan::EtatScan>,
+    /// lancement du helper de la page MANETTES : délai de grâce avant de le
+    /// dire mort s'il n'écrit encore aucun état
+    manettes_scan_demarre: Instant,
+    /// dernière lecture (throttlée) du fichier d'état du helper
+    manettes_scan_vu: Instant,
     /// inventaire BlueZ en cours (annulable à la sortie de la page)
     manettes_inventaire: Option<gablue_pads::Travail>,
     /// action BlueZ en cours (appairage/connexion/déconnexion/oubli)
@@ -2519,9 +2520,11 @@ impl App {
             scan_demarre: Instant::now(),
             manettes_items: Vec::new(),
             manettes_appareils: Vec::new(),
-            manettes_scan: None,
             manettes_scan_en_cours: false,
-            manettes_scan_verrou: None,
+            manettes_scan_pid: None,
+            manettes_scan_etat: None,
+            manettes_scan_demarre: Instant::now(),
+            manettes_scan_vu: Instant::now(),
             manettes_inventaire: None,
             manettes_action: None,
             manettes_occupe: None,
@@ -3356,7 +3359,16 @@ impl App {
                 if self.manettes_message.is_some() {
                     items.push(Entree::ManettesMessage);
                 }
-                items.push(Entree::ManettePrimaire);
+                // déjà appairée : pas de ligne « Connecter » (l'allumer au
+                // bouton PS la reconnecte seule) ; reste l'oubli de l'appairage
+                if self.manette_courante().is_some_and(|a| {
+                    !matches!(
+                        gablue_pads::action_pour(a),
+                        gablue_pads::Action::Aucune
+                    )
+                }) {
+                    items.push(Entree::ManettePrimaire);
+                }
                 if self
                     .manette_courante()
                     .is_some_and(|a| a.apparie || a.connecte)
@@ -3375,7 +3387,25 @@ impl App {
                 if self.manettes_appareils.is_empty() && !self.manettes_scan_en_cours {
                     items.push(Entree::ManettesVide);
                 }
-                for i in 0..self.manettes_appareils.len() {
+                // sections par état (l'inventaire est déjà trié connectées,
+                // appairées, puis nom) : même lecture que le réseau
+                let mut groupe = 0u8;
+                for (i, appareil) in self.manettes_appareils.iter().enumerate() {
+                    let g = if appareil.connecte {
+                        1
+                    } else if appareil.apparie {
+                        2
+                    } else {
+                        3
+                    };
+                    if g != groupe {
+                        items.push(Entree::Titre(match g {
+                            1 => "MANETTES CONNECTEES",
+                            2 => "MANETTES APPAIREES",
+                            _ => "AUTRES MANETTES",
+                        }));
+                        groupe = g;
+                    }
                     items.push(Entree::Manette(i));
                 }
             }
@@ -3484,9 +3514,10 @@ impl App {
     /// page, à la fermeture du menu et en fin de session (aucun `bluetoothctl`
     /// ne doit survivre à l'écran qui l'a lancé).
     fn arreter_manettes(&mut self) {
-        let avait_scan = self.manettes_scan.is_some();
-        if let Some(scan) = self.manettes_scan.take() {
-            scan.arreter();
+        if let Some(pid) = self.manettes_scan_pid.take() {
+            btscan::arreter(pid);
+            btscan::attendre_mort(pid, Duration::from_millis(800));
+            let _ = std::fs::remove_file(btscan::chemin_etat());
         }
         if let Some(travail) = self.manettes_inventaire.take() {
             travail.arreter();
@@ -3495,10 +3526,8 @@ impl App {
             travail.arreter();
         }
         self.manettes_scan_en_cours = false;
+        self.manettes_scan_etat = None;
         self.manettes_occupe = None;
-        if !avait_scan {
-            self.manettes_scan_verrou = None;
-        }
     }
 
     fn quitter_manettes_si_besoin(&mut self, ancienne: Page, nouvelle: Page) {
@@ -3509,19 +3538,15 @@ impl App {
         }
     }
 
-    /// Lance la recherche à la demande (bornée), après avoir coupé un éventuel
-    /// scan auto/manuel du helper et pris le même verrou `flock` que lui.
+    /// Lance la recherche + association continue : helper `gpad --bt-scan
+    /// --manual` (scan sans timeout, appairage/confiance/connexion de chaque
+    /// manette trouvée, sans s'arrêter à la première) jusqu'à l'arrêt manuel
+    /// ou la fermeture de la page. Coupe un éventuel scan auto/manuel avant.
     fn demarrer_scan_manettes(&mut self) {
         if self.manettes_scan_en_cours {
             return;
         }
         self.rafraichir_manettes();
-        if self.manettes_scan.is_some() || self.manettes_scan_verrou.is_some() {
-            self.manettes_message = Some(("SCAN DEJA EN COURS".to_string(), true));
-            self.maj_manettes_items();
-            self.dirty = true;
-            return;
-        }
         if let Err(e) = gablue_pads::verifier_outil() {
             self.manettes_message = Some((maj_ascii(&format!("bluetooth : {e}")), true));
             self.maj_manettes_items();
@@ -3543,52 +3568,77 @@ impl App {
                 btscan::attendre_mort(etat.pid, Duration::from_millis(800));
             }
         }
-        match btscan::verrou_scan(&chemin) {
-            Ok(f) => self.manettes_scan_verrou = Some(f),
+        let _ = std::fs::remove_file(&chemin);
+        if let Some(prev) = self.manettes_inventaire.take() {
+            prev.arreter();
+        }
+        let exe = std::env::current_exe().unwrap_or_else(|_| "/usr/bin/gpad".into());
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args([
+            "--bt-scan",
+            "--manual",
+            "--state",
+            &chemin.to_string_lossy(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(enfant) => {
+                let pid = enfant.id();
+                drop(enfant);
+                self.manettes_scan_pid = Some(pid);
+                self.manettes_scan_etat = Some(btscan::EtatScan {
+                    pid,
+                    mode: "manual".to_string(),
+                    phase: btscan::Phase::Scan,
+                    ..Default::default()
+                });
+                self.manettes_scan_demarre = Instant::now();
+                self.manettes_scan_vu = Instant::now();
+                self.manettes_scan_en_cours = true;
+                self.manettes_occupe = None;
+                self.manettes_message = None;
+                self.maj_manettes_items();
+                self.status = "RECHERCHE MANETTES".to_string();
+                self.dirty = true;
+                println!("BT MANETTES scan auto-pairing pid={pid} etat={}", chemin.display());
+            }
             Err(e) => {
                 self.manettes_message = Some((maj_ascii(&format!("bluetooth : {e}")), true));
                 self.maj_manettes_items();
                 self.dirty = true;
-                println!("BT MANETTES scan refuse: {e}");
-                return;
+                println!("BT MANETTES scan impossible: {e}");
             }
         }
-        if let Some(prev) = self.manettes_inventaire.take() {
-            prev.arreter();
-        }
-        let duree = duree_scan_manettes();
-        let tx = self.manettes_tx.clone();
-        let scan = gablue_pads::scanner_async(duree, move |ev| {
-            let _ = tx.send(ev);
-        });
-        self.manettes_scan = Some(scan);
-        self.manettes_scan_en_cours = true;
-        self.manettes_message = None;
-        self.maj_manettes_items();
-        self.status = "RECHERCHE MANETTES".to_string();
-        self.dirty = true;
-        println!("BT MANETTES scan duree={duree}");
     }
 
-    /// Arrête le scan à la demande sans quitter la page ; le `bluetoothctl`
-    /// enfant reçoit SIGTERM et son fil relâche le verrou à sa sortie.
+    /// Arrête la recherche et l'association à la demande sans quitter la page ;
+    /// le helper et son `bluetoothctl` reçoivent SIGTERM.
     fn arreter_scan_manettes(&mut self, message: bool) {
-        let avait_handle = self.manettes_scan.is_some();
-        let etait_actif = self.manettes_scan_en_cours;
-        if let Some(scan) = self.manettes_scan.take() {
-            scan.arreter();
+        let etait_actif = self.manettes_scan_en_cours || self.manettes_scan_pid.is_some();
+        if let Some(pid) = self.manettes_scan_pid.take() {
+            btscan::arreter(pid);
+            btscan::attendre_mort(pid, Duration::from_millis(800));
+            let _ = std::fs::remove_file(btscan::chemin_etat());
         }
         self.manettes_scan_en_cours = false;
-        if !avait_handle {
-            self.manettes_scan_verrou = None;
-        }
-        if message && (etait_actif || avait_handle) {
+        self.manettes_scan_etat = None;
+        self.manettes_occupe = None;
+        if message && etait_actif {
             self.manettes_message = Some(("RECHERCHE ARRETEE".to_string(), false));
         }
         self.maj_manettes_items();
         self.status = "SCAN ARRETE".to_string();
         self.dirty = true;
-        if etait_actif || avait_handle {
+        if etait_actif {
             println!("BT MANETTES stop scan");
         }
     }
@@ -3605,7 +3655,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.manettes_scan_en_cours || self.manettes_scan.is_some() {
+        if self.manettes_scan_en_cours || self.manettes_scan_pid.is_some() {
             self.arreter_scan_manettes(false);
         }
         if let Some(prev) = self.manettes_inventaire.take() {
@@ -3657,7 +3707,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        if self.manettes_scan_en_cours || self.manettes_scan.is_some() {
+        if self.manettes_scan_en_cours || self.manettes_scan_pid.is_some() {
             self.arreter_scan_manettes(false);
         }
         if let Some(prev) = self.manettes_inventaire.take() {
@@ -3679,8 +3729,114 @@ impl App {
 
     /// Traite les évènements des fils Bluetooth (scan, inventaire, actions).
     fn rafraichir_manettes(&mut self) {
+        self.rafraichir_scan_manettes();
         while let Ok(ev) = self.manettes_rx.try_recv() {
             self.traiter_evenement_manettes(ev);
+        }
+    }
+
+    /// Suit le fichier d'état du helper `--bt-scan --manual` lancé par la page
+    /// MANETTES : affiche l'étape (trouvée, appairage, connexion, connectée)
+    /// et relit l'inventaire pour montrer les manettes associées au fil de
+    /// l'eau. Le helper ne s'arrête pas après la première : la recherche
+    /// continue jusqu'au bouton Arrêter ou à la sortie de la page.
+    fn rafraichir_scan_manettes(&mut self) {
+        if !self.manettes_scan_en_cours {
+            return;
+        }
+        let Some(pid) = self.manettes_scan_pid else { return; };
+        if self.manettes_scan_vu.elapsed() < Duration::from_millis(120) {
+            return;
+        }
+        self.manettes_scan_vu = Instant::now();
+        let chemin = btscan::chemin_etat();
+        let etat = btscan::EtatScan::lire_depuis(&chemin);
+        if let Some(e) = etat {
+            if e.pid != 0 && e.pid != pid {
+                return;
+            }
+            let change = self.manettes_scan_etat.as_ref() != Some(&e);
+            if change {
+                println!(
+                    "BT MANETTES scan phase={} nom={} trouves={}",
+                    e.phase.cle(),
+                    e.nom,
+                    e.trouves
+                );
+                self.manettes_scan_etat = Some(e.clone());
+                let (occupe, message) = match e.phase {
+                    btscan::Phase::Scan | btscan::Phase::Pause => (None, None),
+                    btscan::Phase::Trouve => {
+                        let nom = if e.nom.is_empty() { e.mac.clone() } else { e.nom.clone() };
+                        (
+                            Some((e.mac.clone(), "TROUVEE".to_string())),
+                            Some((maj_ascii(&format!("trouvee : {nom}")), false)),
+                        )
+                    }
+                    btscan::Phase::Appairage => (
+                        Some((e.mac.clone(), "APPAIRAGE...".to_string())),
+                        Some((maj_ascii(&format!(
+                            "appairage : {}",
+                            if e.nom.is_empty() { &e.mac } else { &e.nom }
+                        )), false)),
+                    ),
+                    btscan::Phase::Connexion => (
+                        Some((e.mac.clone(), "CONNEXION...".to_string())),
+                        Some((maj_ascii(&format!(
+                            "connexion : {}",
+                            if e.nom.is_empty() { &e.mac } else { &e.nom }
+                        )), false)),
+                    ),
+                    btscan::Phase::Connecte => (
+                        Some((e.mac.clone(), "CONNECTEE".to_string())),
+                        Some((maj_ascii(&btscan::libelle_etat(&e)), false)),
+                    ),
+                    btscan::Phase::Erreur => (
+                        None,
+                        Some((maj_ascii(&btscan::libelle_etat(&e)), true)),
+                    ),
+                    btscan::Phase::Arrete => (None, None),
+                };
+                self.manettes_occupe = occupe;
+                self.manettes_message = message;
+                if matches!(
+                    e.phase,
+                    btscan::Phase::Trouve | btscan::Phase::Connecte
+                ) {
+                    self.lancer_inventaire_manettes();
+                }
+                self.maj_manettes_items();
+                self.dirty = true;
+            }
+            if e.pid > 1 && !btscan::process_vivant(e.pid) {
+                let raison = if e.phase == btscan::Phase::Erreur && !e.message.is_empty() {
+                    e.message.clone()
+                } else {
+                    "recherche bluetooth arretee".to_string()
+                };
+                self.manettes_scan_pid = None;
+                self.manettes_scan_en_cours = false;
+                self.manettes_scan_etat = None;
+                self.manettes_occupe = None;
+                self.manettes_message = Some((maj_ascii(&format!("recherche : {raison}")), true));
+                self.maj_manettes_items();
+                self.dirty = true;
+                println!("BT MANETTES scan fini: {raison}");
+                self.lancer_inventaire_manettes();
+            }
+            return;
+        }
+        if !btscan::process_vivant(pid) && self.manettes_scan_demarre.elapsed() > Duration::from_millis(500)
+        {
+            self.manettes_scan_pid = None;
+            self.manettes_scan_en_cours = false;
+            self.manettes_scan_etat = None;
+            self.manettes_occupe = None;
+            self.manettes_message = Some(("RECHERCHE IMPOSSIBLE".to_string(), true));
+            self.maj_manettes_items();
+            self.dirty = true;
+            println!("BT MANETTES scan fini sans etat");
+            self.lancer_inventaire_manettes();
         }
     }
 
@@ -3716,10 +3872,7 @@ impl App {
                 self.dirty = true;
             }
             gablue_pads::Evenement::ScanTermine(resultat) => {
-                self.manettes_scan = None;
                 self.manettes_scan_en_cours = false;
-                // le fil du scan a rendu la main : le verrou peut être rendu
-                self.manettes_scan_verrou = None;
                 if !sur_page {
                     return;
                 }
@@ -3860,10 +4013,16 @@ impl App {
             items.push(Entree::ReseauMessage);
         }
         if let Some(instantane) = &self.reseau_instantane {
-            for i in 0..instantane.filaires.len() {
-                items.push(Entree::Filaire(i));
+            // sections explicites : le filaire et le Wi-Fi ne partagent plus
+            // une liste plate où ils se confondaient (constaté le 30/12/2026)
+            if !instantane.filaires.is_empty() {
+                items.push(Entree::Titre("RESEAU FILAIRE"));
+                for i in 0..instantane.filaires.len() {
+                    items.push(Entree::Filaire(i));
+                }
             }
             if instantane.wifi.is_some() {
+                items.push(Entree::Titre("RESEAUX WI-FI"));
                 for i in 0..instantane.reseaux.len() {
                     items.push(Entree::Wifi(i));
                 }
@@ -8138,25 +8297,68 @@ impl App {
                 }
                 Entree::Manette(idx) => {
                     if let Some(a) = self.manettes_appareils.get(idx) {
-                        cv.text_fit(px0 + pad + 36, y, &a.nom, 3, color, inner - 36);
+                        let ttf = self.police.is_some();
+                        // nom sur toute la largeur (les noms de manette sont
+                        // longs) ; action courte à droite de la 2e ligne
+                        let c_titre = if a.connecte { cc_ok } else { color };
+                        cv.text_fit(px0 + pad + 36, y, &a.nom, 3, c_titre, inner - 36);
                         let occupe = self
                             .manettes_occupe
                             .as_ref()
                             .filter(|(m, _)| m == &a.mac);
+                        let action = occupe.is_none().then(|| {
+                            let act = gablue_pads::action_pour(a);
+                            (act != gablue_pads::Action::Aucune).then(|| {
+                                texte_reseau(ttf, gablue_pads::libelle_action(act))
+                            })
+                        }).flatten();
+                        // jauge de batterie à gauche du détail (largeur 24 + ergot)
+                        let mut decal = 0;
+                        if let Some(b) = batterie_visible(a) {
+                            let c_fond = if sel { 0x30000000 } else { 0x30ffffff };
+                            let c_fill = if b <= 20 { cc_warn } else { cc_ok };
+                            cv.rrect(px0 + pad + 36, y + 36, 24, 10, 2, c_fond);
+                            let largeur = ((24 * b as i32) / 100).max(2);
+                            cv.rrect(px0 + pad + 36, y + 36, largeur, 10, 2, c_fill);
+                            cv.rrect(px0 + pad + 61, y + 39, 3, 4, 1, c_fond);
+                            decal = 36;
+                        }
+                        let w_action = action
+                            .as_ref()
+                            .map(|act| cv.largeur(act, 2) + 16)
+                            .unwrap_or(0);
+                        let max_detail = (inner - 36 - decal - w_action).max(80);
                         let (detail, c_detail) = if let Some((_, etape)) = occupe {
                             (etape.clone(), cc_ok)
                         } else {
                             let mut d = maj_ascii(etat_appareil(a));
-                            if let Some(b) = a.batterie {
-                                d.push_str(&format!(" - BATTERIE {b}%"));
+                            if let Some(b) = batterie_visible(a) {
+                                d.push_str(&format!(" - {b} %"));
                             }
-                            let action =
-                                gablue_pads::libelle_action(gablue_pads::action_pour(a));
-                            d.push_str(&format!(" - {}", maj_ascii(action)));
-                            let c = if a.connecte { cc_ok } else { cc_dim };
-                            (d, c)
+                            (
+                                d,
+                                if a.connecte { cc_ok } else { cc_dim },
+                            )
                         };
-                        cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
+                        cv.text_fit(
+                            px0 + pad + 36 + decal,
+                            y + 34,
+                            &detail,
+                            2,
+                            c_detail,
+                            max_detail,
+                        );
+                        if let Some(act) = action {
+                            let c_action = if sel { cc_txt } else { th.accent };
+                            self.valeur_droite(
+                                &mut cv,
+                                px0 + pad + inner,
+                                y + 34,
+                                &act,
+                                2,
+                                c_action,
+                            );
+                        }
                     } else {
                         cv.text_fit(
                             px0 + pad + 36,
@@ -8172,7 +8374,7 @@ impl App {
                     if let Some(a) = self.manette_courante() {
                         cv.text_reduit(px0 + pad + 36, y, &a.nom, 3, 2, color, inner - 36);
                         let mut d = maj_ascii(etat_appareil(a));
-                        if let Some(b) = a.batterie {
+                        if let Some(b) = batterie_visible(a) {
                             d.push_str(&format!(" - BATTERIE {b}%"));
                         }
                         cv.text_fit(px0 + pad + 36, y + 34, &d, 2, cc_dim, inner - 36);
@@ -8239,31 +8441,41 @@ impl App {
                         .as_ref()
                         .and_then(|instantane| instantane.filaires.get(idx))
                     {
-                        let titre = texte_reseau(
-                            self.police.is_some(),
-                            &format!("FILAIRE {}", interface.device),
-                        );
-                        cv.text_fit(px0 + pad + 36, y, &titre, 3, color, inner - 36);
+                        let ttf = self.police.is_some();
                         let occupe = self
                             .reseau_occupe
                             .as_ref()
                             .filter(|(cible, _)| cible == &interface.device);
-                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
-                            (texte_reseau(self.police.is_some(), etape), cc_ok)
-                        } else {
-                            let etat = if interface.connecte {
-                                format!("connecté - {}", interface.adresse())
-                            } else {
-                                "déconnecté".to_string()
-                            };
-                            let action = network::libelle_action_filaire(
-                                network::action_filaire(interface),
-                            );
-                            let d = format!("{etat} - {action}");
-                            (
-                                texte_reseau(self.police.is_some(), &d),
-                                if interface.connecte { cc_ok } else { cc_dim },
+                        // action courte et alignée à droite de la 1re ligne :
+                        // elle ne se retrouve plus tronquée en bout de détail
+                        let action = occupe.is_none().then(|| {
+                            texte_reseau(
+                                ttf,
+                                network::libelle_action_filaire(
+                                    network::action_filaire(interface),
+                                ),
                             )
+                        });
+                        let max_titre = match &action {
+                            Some(a) => inner - 36 - cv.largeur(a, 2) - 16,
+                            None => inner - 36,
+                        };
+                        let titre = texte_reseau(ttf, &format!("Filaire {}", interface.device));
+                        let c_titre = if interface.connecte { cc_ok } else { color };
+                        cv.text_fit(px0 + pad + 36, y, &titre, 3, c_titre, max_titre.max(80));
+                        if let Some(a) = action {
+                            let c_action = if sel { cc_txt } else { th.accent };
+                            self.valeur_droite(&mut cv, px0 + pad + inner, y + 4, &a, 2, c_action);
+                        }
+                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
+                            (texte_reseau(ttf, etape), cc_ok)
+                        } else if interface.connecte {
+                            (
+                                texte_reseau(ttf, &format!("connecté - {}", interface.adresse())),
+                                cc_ok,
+                            )
+                        } else {
+                            (texte_reseau(ttf, "déconnecté"), cc_dim)
                         };
                         cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
                     } else {
@@ -8283,39 +8495,75 @@ impl App {
                         .as_ref()
                         .and_then(|instantane| instantane.reseaux.get(idx))
                     {
-                        cv.text_fit(px0 + pad + 36, y, &reseau.ssid, 3, color, inner - 36);
+                        let ttf = self.police.is_some();
                         let occupe = self
                             .reseau_occupe
                             .as_ref()
                             .filter(|(cible, _)| cible == &reseau.ssid);
-                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
-                            (texte_reseau(self.police.is_some(), etape), cc_ok)
+                        let action = occupe.is_none().then(|| {
+                            texte_reseau(
+                                ttf,
+                                network::libelle_action_wifi(network::action_wifi(reseau)),
+                            )
+                        });
+                        let max_titre = match &action {
+                            Some(a) => inner - 36 - cv.largeur(a, 2) - 16,
+                            None => inner - 36,
+                        };
+                        let c_titre = if reseau.connecte { cc_ok } else { color };
+                        cv.text_fit(
+                            px0 + pad + 36,
+                            y,
+                            &reseau.ssid,
+                            3,
+                            c_titre,
+                            max_titre.max(80),
+                        );
+                        if let Some(a) = action {
+                            let c_action = if sel { cc_txt } else { th.accent };
+                            self.valeur_droite(&mut cv, px0 + pad + inner, y + 4, &a, 2, c_action);
+                        }
+                        // jauge de signal à droite de la 2e ligne (4 barres)
+                        let actives = ((reseau.signal as i32 * 4 + 50) / 100).clamp(1, 4);
+                        let (c_barre, c_off) = if sel {
+                            (cc_txt, 0x30000000)
                         } else {
-                            let etat = if reseau.connecte {
-                                "connecté"
-                            } else {
-                                "déconnecté"
-                            };
+                            (if reseau.connecte { cc_ok } else { th.dim }, 0x30ffffff)
+                        };
+                        let x_barres = px0 + pad + inner - 29;
+                        for b in 0..4i32 {
+                            let hb = 5 + b * 3;
+                            let c = if b < actives { c_barre } else { c_off };
+                            cv.rrect(x_barres + b * 8, y + 47 - hb, 5, hb, 1, c);
+                        }
+                        let (detail, c_detail) = if let Some((_, etape)) = occupe {
+                            (texte_reseau(ttf, etape), cc_ok)
+                        } else {
                             let securite = if reseau.securite.is_empty()
                                 || reseau.securite == "--"
                             {
                                 "ouvert".to_string()
                             } else {
-                                reseau.securite.clone()
+                                reseau.securite.replace(' ', "/")
                             };
-                            let action = network::libelle_action_wifi(
-                                network::action_wifi(reseau),
-                            );
-                            let d = format!(
-                                "{etat} - {}% - {securite} - {action}",
-                                reseau.signal
-                            );
+                            let d = if reseau.connecte {
+                                format!("connecté - {}% - {securite}", reseau.signal)
+                            } else {
+                                format!("{}% - {securite}", reseau.signal)
+                            };
                             (
-                                texte_reseau(self.police.is_some(), &d),
+                                texte_reseau(ttf, &d),
                                 if reseau.connecte { cc_ok } else { cc_dim },
                             )
                         };
-                        cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
+                        cv.text_fit(
+                            px0 + pad + 36,
+                            y + 34,
+                            &detail,
+                            2,
+                            c_detail,
+                            inner - 36 - 38,
+                        );
                     } else {
                         cv.text_fit(
                             px0 + pad + 36,
@@ -10351,7 +10599,7 @@ const SIGLES: [&str; 13] = [
 
 /// Mots accentués (le source est en capitales ASCII, la TTF sait afficher les
 /// accents ; sans ça « FENETRE » et « DUREE » restent fautifs en français).
-const ACCENTS: [(&str, &str); 43] = [
+const ACCENTS: [(&str, &str); 45] = [
     ("fenetre", "fenêtre"),
     ("fenetres", "Fenêtres"),
     ("duree", "durée"),
@@ -10375,7 +10623,9 @@ const ACCENTS: [(&str, &str); 43] = [
     ("youtube", "YouTube"),
     ("retro", "Retro"),
     ("connectee", "connectée"),
+    ("connectees", "connectées"),
     ("appairee", "appairée"),
+    ("appairees", "appairées"),
     ("deconnectee", "déconnectée"),
     ("trouvee", "trouvée"),
     ("arretee", "arrêtée"),
@@ -12828,15 +13078,23 @@ mod tests {
         assert!(!menu_console.contains(&Entree::Action("MODE JEU")));
         assert!(menu_console.contains(&Entree::Action("DECONNECTER LA MANETTE")));
         assert!(menu_console.contains(&Entree::Action("TOUT FERMER")));
-        assert!(menu_console.contains(&Entree::Action("RECHERCHER UNE MANETTE")));
-        assert!(menu_bureau.contains(&Entree::Action("RECHERCHER UNE MANETTE")));
-        assert!(menu_bureau.contains(&Entree::Action("MANETTES BLUETOOTH")));
+        // le menu système ne porte NI les manettes Bluetooth/bluetooth ni le
+        // réseau (retirés le 30/12/2026) : ce sont des pages de l'accueil
+        for absent in [
+            Entree::Action("RECHERCHER UNE MANETTE"),
+            Entree::Action("MANETTES BLUETOOTH"),
+            Entree::Action("OPTIONS RESEAU"),
+        ] {
+            assert!(!menu_console.contains(&absent), "{absent:?} hors menu système");
+            assert!(!menu_bureau.contains(&absent), "{absent:?} hors menu système");
+        }
         assert!(accueil.contains(&Entree::Action("MANETTES BLUETOOTH")));
-        // la page RESEAU remplace les options réseau de glauncher : même
-        // double accès que les manettes Bluetooth (accueil + menu système)
-        assert!(menu_bureau.contains(&Entree::Action("OPTIONS RESEAU")));
-        assert!(menu_console.contains(&Entree::Action("OPTIONS RESEAU")));
         assert!(accueil.contains(&Entree::Action("OPTIONS RESEAU")));
+        // options réseau en dernier sur l'accueil (après les catégories)
+        assert_eq!(
+            accueil.last(),
+            Some(&Entree::Action("OPTIONS RESEAU")),
+        );
     }
 
     /// Page RESEAU : libellés de scan, sélection et hauteurs des lignes.
@@ -12880,11 +13138,15 @@ mod tests {
             ..base.clone()
         };
         assert_eq!(etat_appareil(&appaire), "APPAIREE");
+        // batterie BlueZ en cache sur une manette débranchée : jamais affichée
+        assert_eq!(batterie_visible(&base), None);
+        assert_eq!(batterie_visible(&appaire), None);
         let connecte = gablue_pads::Appareil {
             connecte: true,
             ..appaire.clone()
         };
         assert_eq!(etat_appareil(&connecte), "CONNECTEE");
+        assert_eq!(batterie_visible(&connecte), Some(80));
 
         let mut liste = vec![
             gablue_pads::Appareil {

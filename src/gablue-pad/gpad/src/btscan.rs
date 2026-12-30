@@ -1,10 +1,11 @@
 //! Scan Bluetooth et appairage automatique des manettes.
 //!
 //! Le même code sert au **mode jeu** (choix automatique tant qu'aucune manette
-//! n'est connectée) et au **menu système** (`RECHERCHER UNE MANETTE`, scan
-//! manuel sans timeout). Il tourne dans un processus court, lancé par
-//! `gpad-trigger` (auto) ou par le menu `gpad` (manuel), et publie son état
-//! dans un fichier `clé=valeur` relu par l'interface.
+//! n'est connectée) et à la **page MANETTES** de l'overlay (recherche
+//! `--manual` sans timeout : associe toutes les manettes trouvées jusqu'à
+//! l'arrêt manuel ou la fermeture de la page). Il tourne dans un processus
+//! court, lancé par `gpad-trigger` (auto) ou par `gpad` (manuel), et publie son
+//! état dans un fichier `clé=valeur` relu par l'interface.
 //!
 //! BlueZ seulement (`bluetoothctl`), aucun démon supplémentaire. Filtrer
 //! strictement : une manette est reconnue par l'icône BlueZ `input-gaming`,
@@ -146,28 +147,6 @@ fn chemin_verrou(chemin_etat: &Path) -> PathBuf {
     let mut nom = chemin_etat.as_os_str().to_os_string();
     nom.push(".lock");
     PathBuf::from(nom)
-}
-
-/// Prend le verrou exclusif du scan Bluetooth pour un scan lancé hors helper
-/// (page Manettes de l'overlay) : empêche un scan auto (TK-15) de tourner en
-/// même temps. Le `flock` tombe quand le fichier rendu est relâché.
-pub fn verrou_scan(chemin_etat: &Path) -> Result<fs::File, String> {
-    let verrou = chemin_verrou(chemin_etat);
-    if let Some(parent) = verrou.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let fichier = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .open(&verrou)
-        .map_err(|e| format!("verrou {verrou:?} : {e}"))?;
-    let rc = unsafe { libc::flock(fichier.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        Ok(fichier)
-    } else {
-        Err("un scan Bluetooth est déjà en cours".to_string())
-    }
 }
 
 fn sanitiser(valeur: &str) -> String {
@@ -323,6 +302,9 @@ struct Session {
     vus: HashMap<String, String>,
     echecs: HashMap<String, Instant>,
     deja_tentes: HashMap<String, Instant>,
+    /// Manettes déjà appairées/connectées pendant ce scan manuel : on les
+    /// ignore ensuite pour continuer à associer les autres.
+    associes: HashSet<String>,
 }
 
 impl Session {
@@ -349,6 +331,7 @@ impl Session {
     }
 
     fn succes(&mut self, mac: &str, nom: &str) -> Passe {
+        self.associes.insert(mac.to_string());
         self.etat.mac = mac.to_string();
         self.etat.nom = nom.to_string();
         self.etat.message.clear();
@@ -527,6 +510,12 @@ impl Session {
         loop {
             if let Some(p) = self.appairer_en_attente(&mut attente) {
                 if matches!(p, Passe::Connecte) {
+                    if self.manuel {
+                        // recherche continue : associe les autres manettes
+                        std::thread::sleep(Duration::from_millis(900));
+                        self.ecrire(Phase::Scan);
+                        continue;
+                    }
                     Self::arreter_scan(enfant);
                 }
                 return p;
@@ -548,7 +537,10 @@ impl Session {
                         }
                         // Première rencontre : on note, mais l'appairage
                         // attend la grâce (priorité à une manette appairée).
-                        if self.ignores.contains(&mac) || self.cooldown(&mac) {
+                        if self.associes.contains(&mac)
+                            || self.ignores.contains(&mac)
+                            || self.cooldown(&mac)
+                        {
                             continue;
                         }
                         if self.deja_tentes.contains_key(&mac) {
@@ -586,6 +578,11 @@ impl Session {
                             self.deja_tentes.insert(mac.clone(), Instant::now());
                             let p = self.reconnecter(&mac, &nom_final, &infos);
                             if matches!(p, Passe::Connecte) {
+                                if self.manuel {
+                                    std::thread::sleep(Duration::from_millis(900));
+                                    self.ecrire(Phase::Scan);
+                                    continue;
+                                }
                                 Self::arreter_scan(enfant);
                                 return p;
                             }
@@ -660,6 +657,7 @@ pub fn executer_scan(manuel: bool, chemin: &Path) -> i32 {
         vus: HashMap::new(),
         echecs: HashMap::new(),
         deja_tentes: HashMap::new(),
+        associes: HashSet::new(),
     };
     let _ = executer(&["power", "on"]);
     loop {
@@ -694,6 +692,8 @@ pub fn executer_scan(manuel: bool, chemin: &Path) -> i32 {
                 // arrêté par gpad (manuel) ou gpad-trigger (auto, dès que le
                 // node evdev apparaît). En auto seul, filet : si aucune manette
                 // evdev n'apparaît en 5 s, on rend la main pour retenter.
+                // En manuel, `une_passe` ne rend jamais Connecte : la
+                // recherche continue pour les autres manettes.
                 session.etat.phase = Phase::Connecte;
                 let _ = session.etat.ecrire_dans(&session.chemin);
                 if !session.manuel {

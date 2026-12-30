@@ -21,7 +21,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QVBoxLayout,
@@ -198,9 +198,9 @@ class ShareDialog(QDialog):
         root_layout.addWidget(note)
 
         card = QFrame(self)
-        card.setObjectName("card")
+        card.setObjectName("hostCard")
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(18, 16, 18, 16)
+        card_layout.setContentsMargins(16, 12, 16, 12)
         card_layout.setSpacing(8)
 
         self.state = QLabel("", card)
@@ -217,7 +217,7 @@ class ShareDialog(QDialog):
             "Tailscale : le tailnet seulement, sans annonce locale.\n"
             "Les deux : la connexion la plus rapide l'emporte."
         )
-        self.visibility.currentIndexChanged.connect(self._apply_visibility)
+        self.visibility.currentIndexChanged.connect(self._update_apply)
         visibilite.addWidget(self.visibility, 1)
         card_layout.addLayout(visibilite)
 
@@ -233,7 +233,8 @@ class ShareDialog(QDialog):
             "· Au démarrage du poste : idem, plus « linger » — le service "
             "tourne dès le boot, sans ouvrir de session."
         )
-        self.permanent.currentIndexChanged.connect(self._apply_mode)
+        self.permanent.currentIndexChanged.connect(self._update_apply)
+        self.permanent.setEnabled(self.installed)
         demarrage.addWidget(self.permanent, 1)
         card_layout.addLayout(demarrage)
 
@@ -246,14 +247,26 @@ class ShareDialog(QDialog):
         root_layout.addWidget(card, 1)
 
         buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        self.hint_label = QLabel(self)
+        self.hint_label.setObjectName("hostStatus")
+        buttons.addWidget(self.hint_label)
         buttons.addStretch(1)
         self.open_app = QPushButton("Ouvrir Gablue Share", self)
-        self.open_app.setObjectName("primary")
+        self.open_app.setObjectName("ghost")
+        self.open_app.setCursor(Qt.PointingHandCursor)
         self.open_app.clicked.connect(self._open_app)
         buttons.addWidget(self.open_app)
-        close = QPushButton("Fermer", self)
-        close.clicked.connect(self.accept)
-        buttons.addWidget(close)
+        self.close_button = QPushButton("Fermer", self)
+        self.close_button.setObjectName("ghost")
+        self.close_button.setCursor(Qt.PointingHandCursor)
+        self.close_button.clicked.connect(self.reject)
+        buttons.addWidget(self.close_button)
+        self.apply_button = QPushButton("Appliquer", self)
+        self.apply_button.setObjectName("accent")
+        self.apply_button.setCursor(Qt.PointingHandCursor)
+        self.apply_button.clicked.connect(self.apply_changes)
+        buttons.addWidget(self.apply_button)
         root_layout.addLayout(buttons)
 
         if not self.installed:
@@ -262,31 +275,36 @@ class ShareDialog(QDialog):
             self.state.setText(
                 "Gablue Share n'est pas installé sur ce poste : rien à régler."
             )
-        self.visibility.setEnabled(bool(_document()))
+        self.visibility.setEnabled(self.installed and bool(_document()))
         self.visibility.setToolTip(
             self.visibility.toolTip()
             + ("\nLancez Gablue Share une fois pour créer le fichier de partages."
                if not _document() else "")
         )
+        self.initial = {"mode": None, "visibility": None}
         self._refresh()
         fit_dialog_height(self, 620)
 
     # --- état -----------------------------------------------------------
     def _refresh(self) -> None:
         if not self.installed:
+            self._update_apply()
             return
         enabled = _systemctl("is-enabled", UNIT).returncode == 0
         active = _systemctl("is-active", UNIT).returncode == 0
+        mode = _mode()
+        visibility = _visibility()
         self.permanent.blockSignals(True)
-        index = self.permanent.findData(_mode())
+        index = self.permanent.findData(mode)
         if index >= 0:
             self.permanent.setCurrentIndex(index)
         self.permanent.blockSignals(False)
         self.visibility.blockSignals(True)
-        index = self.visibility.findData(_visibility())
+        index = self.visibility.findData(visibility)
         if index >= 0:
             self.visibility.setCurrentIndex(index)
         self.visibility.blockSignals(False)
+        self.initial = {"mode": mode, "visibility": visibility}
         count = _shares()
         accord = "s" if count > 1 else ""
         dossiers = f"{count} dossier{accord} partagé{accord}"
@@ -299,27 +317,85 @@ class ShareDialog(QDialog):
             "both": "réseau local et tailnet",
             "lan": "réseau local",
             "tailscale": "tailnet",
-        }[_visibility()]
+        }[visibility]
         self.state.setText(f"Service : {service} · {dossiers} · visible sur le {ou}.")
+        self._update_apply()
+
+    def changed(self) -> dict[str, str]:
+        """Réglages dont la liste déroulante diffère de l'état courant."""
+        if not self.installed:
+            return {}
+        changes = {}
+        if self.permanent.isEnabled():
+            mode = self.permanent.currentData()
+            if mode and mode != self.initial.get("mode"):
+                changes["mode"] = mode
+        if self.visibility.isEnabled():
+            visibility = self.visibility.currentData()
+            if visibility and visibility != self.initial.get("visibility"):
+                changes["visibility"] = visibility
+        return changes
+
+    def _update_apply(self, *_args) -> None:
+        changed = self.changed()
+        self.apply_button.setEnabled(bool(changed))
+        if not changed:
+            self.hint_label.setText("Aucun changement.")
+            return
+        count = len(changed)
+        self.hint_label.setText(
+            f"{count} réglage{'s' if count > 1 else ''} à appliquer"
+        )
 
     # --- actions --------------------------------------------------------
-    def _apply_mode(self, _index: int) -> None:
-        mode = self.permanent.currentData()
-        if not mode:
+    def apply_changes(self) -> None:
+        changes = self.changed()
+        if not changes:
             return
-        ok, message = _set_mode(mode)
-        if not ok:
-            QMessageBox.warning(self, "Partage local", message or "Opération impossible.")
+        details = []
+        if "visibility" in changes:
+            details.append(
+                f"• Visibilité : {VISIBILITIES[changes['visibility']]}"
+            )
+        if "mode" in changes:
+            details.append(f"• Démarrage : {MODES[changes['mode']]}")
+        if QMessageBox.question(
+            self, "Partage local",
+            "Appliquer ces réglages ?\n\n" + "\n".join(details),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        ok = True
+        if "mode" in changes:
+            applied, message = _set_mode(changes["mode"])
+            if not applied:
+                ok = False
+                QMessageBox.warning(
+                    self, "Partage local", message or "Opération impossible."
+                )
+        if "visibility" in changes:
+            applied, message = _write_visibility(changes["visibility"])
+            if not applied:
+                ok = False
+                QMessageBox.warning(
+                    self, "Partage local", message or "Écriture impossible."
+                )
         self._refresh()
+        if ok:
+            self.accept()
 
-    def _apply_visibility(self, _index: int) -> None:
-        value = self.visibility.currentData()
-        if not value:
-            return
-        ok, message = _write_visibility(value)
-        if not ok:
-            QMessageBox.warning(self, "Partage local", message or "Écriture impossible.")
-        self._refresh()
+    def reject(self) -> None:
+        # Fermer avec des choix modifiés ne doit pas les jeter en silence :
+        # l'application se fait uniquement par « Appliquer ».
+        if self.changed():
+            answer = QMessageBox.question(
+                self, "Réglages non appliqués",
+                "Fermer sans appliquer les réglages modifiés ?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+        super().reject()
 
     def _open_app(self) -> None:
         binary = _binary("gablue-share")

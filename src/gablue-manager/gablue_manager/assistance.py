@@ -1,6 +1,7 @@
 """Mode assistance à distance à la demande (TK-17).
 
-Lancé par Gablue Manager (`--assistance`) ou par l'icône de barre d'état :
+Lancé depuis l'entrée .desktop `gablue-assistance.desktop` ou par Gablue
+Manager (`--assistance`) :
 - ouvre directement la fenêtre d'assistance (choix du relais, sans popup) ;
 - démarre `gremote --serve --assistance` sur 127.0.0.1 (ou l'adresse
   Tailscale/LAN si Cloudflare est indisponible) et un tunnel Cloudflare quick
@@ -687,22 +688,151 @@ def _descendants(pid: int) -> list[int]:
 class _Banner:
     """Bandeau toujours-au-dessus en haut de chaque écran, avec bouton Arrêter.
 
-    Wayland interdit à un client de positionner une fenêtre normale : un petit
-    widget `Tool` était centré par KWin au milieu de l'écran. On utilise donc
-    une fenêtre plein écran transparente, le bandeau est placé en haut par le
-    layout et le masque (`setMask`) limite la fenêtre visible et cliquable au
-    seul bandeau — le reste du bureau reste cliquable.
+    Wayland interdit à un client de positionner une fenêtre normale : le
+    bandeau passe par **layer-shell** (`org.kde.layershell`, `layer-shell-qt`
+    présent avec KWin). Une simple fenêtre plein écran s'était révélée
+    néfaste : dès qu'elle prenait le focus (clic sur le bandeau), KWin la
+    considérait comme fenêtre plein écran active et Plasma activait « Ne pas
+    déranger », ce qui masquait les notifications (« notification cachée pour
+    ne pas déranger », constaté le 30/12/2026). Une surface layer-shell de la
+    taille exacte du bandeau, sans interactivité clavier, ne prend jamais le
+    focus et ne bloque que sa propre zone ; le repli sans layer-shell garde
+    l'ancienne fenêtre plein écran masquée.
     """
 
+    _QML = """
+import QtQuick
+import QtQuick.Window
+import org.kde.layershell as LS
+
+Window {
+    id: win
+    visible: false
+    width: bannerWidth
+    height: 46
+    color: "transparent"
+    flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    property var bannerScreen: null
+    property int bannerWidth: 700
+    property int bannerMarginLeft: 10
+    property string bannerText: ""
+    property string bannerColor: "#e01b24"
+    LS.Window.layer: LS.Window.LayerOverlay
+    LS.Window.anchors: LS.Window.AnchorTop | LS.Window.AnchorLeft
+    LS.Window.margins: Qt.margins(bannerMarginLeft, 12, 0, 0)
+    LS.Window.exclusionZone: 0
+    LS.Window.keyboardInteractivity: LS.Window.KeyboardInteractivityNone
+    LS.Window.activateOnShow: false
+    LS.Window.scope: "gablue-assistance"
+    LS.Window.screen: bannerScreen
+    Rectangle {
+        anchors.fill: parent
+        radius: 8
+        color: win.bannerColor
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 14
+            anchors.right: button.left
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            text: win.bannerText
+            color: "#ffffff"
+            font.bold: true
+            font.pixelSize: 15
+            elide: Text.ElideRight
+        }
+        Rectangle {
+            id: button
+            anchors.right: parent.right
+            anchors.rightMargin: 10
+            anchors.verticalCenter: parent.verticalCenter
+            width: 84
+            height: 30
+            radius: 6
+            color: "#ffffff"
+            Text {
+                anchors.centerIn: parent
+                text: "Arrêter"
+                color: "#1a1a1a"
+                font.bold: true
+                font.pixelSize: 13
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: assistBanner.stop()
+            }
+        }
+    }
+    Component.onCompleted: win.visible = true
+}
+"""
+
     @staticmethod
-    def create(app, text: str, stop_callback, color: str = "#e01b24"):
+    def _create_layer_shell(app, text: str, stop_callback, color: str):
+        from PySide6.QtCore import QObject, QUrl, Slot
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtQml import QQmlApplicationEngine, QQmlComponent
+
+        class _Bridge(QObject):
+            @Slot()
+            def stop(self):
+                stop_callback()
+
+        banners = []
+        try:
+            engine = QQmlApplicationEngine(app)
+            bridge = _Bridge()
+            engine._assist_bridge = bridge  # garde la référence Python
+            engine.rootContext().setContextProperty("assistBanner", bridge)
+            component = QQmlComponent(engine)
+            component.setData(_Banner._QML.encode("utf-8"), QUrl("qrc:/assist-banner.qml"))
+            engine._assist_component = component  # le composant doit vivre
+            if component.status() != QQmlComponent.Status.Ready:
+                return []
+            for screen in QGuiApplication.screens():
+                width = min(760, max(360, screen.geometry().width() - 40))
+                window = component.createWithInitialProperties({
+                    "bannerScreen": screen,
+                    "bannerWidth": width,
+                    "bannerMarginLeft": max(0, (screen.geometry().width() - width) // 2),
+                    "bannerText": text,
+                    "bannerColor": color,
+                })
+                if window is None:
+                    for created in banners:
+                        created.close()
+                    return []
+                window.setVisible(True)
+                banners.append(window)
+            kept = getattr(app, "_assist_banner_engines", None)
+            if kept is None:
+                kept = []
+                app._assist_banner_engines = kept
+            kept.append(engine)
+            return banners
+        except Exception:
+            for created in banners:
+                try:
+                    created.close()
+                except Exception:
+                    pass
+            return []
+
+    @staticmethod
+    def _create_widgets(app, text: str, stop_callback, color: str = "#e01b24"):
+        """Repli si layer-shell/QML manque : fenêtre plein écran masquée."""
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtGui import QGuiApplication, QRegion
         from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
         banners = []
         for screen in QGuiApplication.screens():
-            widget = QWidget(None, Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool)
+            widget = QWidget(
+                None,
+                Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint | Qt.Tool
+                | Qt.WindowDoesNotAcceptFocus,
+            )
             widget.setAttribute(Qt.WA_TranslucentBackground, True)
             widget.setAttribute(Qt.WA_ShowWithoutActivating, True)
             try:
@@ -746,6 +876,13 @@ class _Banner:
             widget._assist_bar = bar  # garde la référence pour les tests
             banners.append(widget)
         return banners
+
+    @staticmethod
+    def create(app, text: str, stop_callback, color: str = "#e01b24"):
+        banners = _Banner._create_layer_shell(app, text, stop_callback, color)
+        if banners:
+            return banners
+        return _Banner._create_widgets(app, text, stop_callback, color)
 
 
 class _ConsentOverlay:
@@ -1928,7 +2065,7 @@ def run_assistance() -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("gablue-manager")
     app.setApplicationDisplayName("Gablue Manager")
-    app.setDesktopFileName("gablue-manager")
+    app.setDesktopFileName("gablue-assistance")
 
     controller = AssistanceApp(app)
     signal.signal(signal.SIGTERM, controller.request_signal_stop)

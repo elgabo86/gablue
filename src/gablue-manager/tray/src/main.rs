@@ -310,23 +310,6 @@ impl Tray {
         spawn_manager(&self.manager);
     }
 
-    /// Lance le mode assistance à distance (confirmation dans le processus
-    /// dédié, nouvelle session pour que l'icône puisse l'arrêter proprement).
-    fn start_assistance(&self) {
-        if let Ok(mut child) = Command::new(&self.manager)
-            .arg("--assistance")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
-        {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-    }
-
     /// Arrêt d'une session distante : le CLI Python relit l'état partagé
     /// (PID + starttime) et tue le groupe comme Gablue Manager. Éphémère.
     fn stop_remote(&self, pid: i32) {
@@ -490,12 +473,6 @@ impl Icone for Tray {
         items.push(StandardItem {
             label: "Ouvrir Gablue Manager".into(),
             activate: Box::new(|tray: &mut Self| tray.open_manager()),
-            ..Default::default()
-        }
-        .into());
-        items.push(StandardItem {
-            label: "Autoriser l'assistance à distance…".into(),
-            activate: Box::new(|tray: &mut Self| tray.start_assistance()),
             ..Default::default()
         }
         .into());

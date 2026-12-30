@@ -66,10 +66,8 @@ class WifiPowersaveDialog(QDialog):
         self.check.toggled.connect(self._update_apply)
         frame_layout.addWidget(self.check)
         detail = QLabel(
-            "Coupée, l'antenne reste éveillée : latence stable (quelques "
-            "millisecondes au lieu de pics à 100-200 ms), ce qui nettoie le "
-            "bureau distant et les jeux en réseau. Coût : un peu plus de "
-            "consommation, négligeable sur secteur.",
+            "Garde l'antenne éveillée : latence stable (bureau distant, jeux "
+            "en réseau). Consomme un peu plus.",
             frame,
         )
         detail.setObjectName("hostDetail")

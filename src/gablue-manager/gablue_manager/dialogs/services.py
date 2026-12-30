@@ -4,7 +4,7 @@ Une seule page réunit l'**état** des services Gablue (même récap que la
 section « Services » de « Matériel et système », source unique
 `services_recap_from`) et leurs **actions** existantes : bascules Docker,
 DisplayLink, Gshine, OpenCode, options de la manette Gablue, pilotes/options
-(Vulkan low-latency, Wi-Fi Broadcom wl, historique atuin), et actions directes
+(Vulkan low-latency, Wi-Fi Broadcom wl), et actions directes
 Serveur SSH / Annonce locale, Tailscale et Partage local (dialogues existants).
 
 En local, tout passe par les helpers `/usr/libexec` en `sudo -n` ; sur un poste
@@ -51,10 +51,6 @@ CHOICE_LABELS = {
         "Wi-Fi Broadcom wl",
         "Pilote propriétaire pour vieux MacBooks.",
     ),
-    "atuin": (
-        "Historique atuin",
-        "Historique commun à vos terminaux. Ctrl-R pour l'ouvrir.",
-    ),
     "gshine": (
         "Gshine",
         "Streaming de jeux local dans le navigateur (port 8090) ; démarre "
@@ -85,6 +81,15 @@ CHOICE_LABELS = {
         "sans redémarrage Bluetooth ; elle reste jouable en USB. Désactivé : "
         "aucune lecture/écriture de la manette ni demande d'appairage.",
     ),
+    "sshd": (
+        "Serveur SSH",
+        "Accepte les connexions SSH entrantes (bureau distant, fichiers, "
+        "terminal).",
+    ),
+    "avahi": (
+        "Annonce locale (Avahi)",
+        "Publie ce poste en SSH sur le réseau local (mDNS).",
+    ),
 }
 
 # Mot affiché dans la confirmation, selon l'état de la case.
@@ -93,7 +98,6 @@ CHOICE_STATE = {
     "docker": {True: "activé", False: "désactivé"},
     "low_latency": {True: "activée", False: "désactivée"},
     "broadcom_wl": {True: "activé", False: "désactivé"},
-    "atuin": {True: "activée", False: "désactivée — historique conservé"},
     "gshine": {True: "activé", False: "désactivé"},
     "opencode": {True: "activé", False: "désactivé"},
     "pad_menu": {True: "le menu : activé", False: "le menu : désactivé"},
@@ -106,6 +110,8 @@ CHOICE_STATE = {
     "pad_usb": {
         True: "l'appairage USB : activé", False: "l'appairage USB : désactivé",
     },
+    "sshd": {True: "activé", False: "désactivé"},
+    "avahi": {True: "annoncé", False: "non annoncé"},
 }
 
 # Valeur recommandée pour la machine : les réglages de confort Gablue allumés.
@@ -121,7 +127,7 @@ class ServicesDialog(QDialog):
     """Page Services : état des services + réglages/actions, local ou distant."""
 
     ROWS = (
-        "displaylink", "docker", "low_latency", "broadcom_wl", "atuin",
+        "displaylink", "docker", "low_latency", "broadcom_wl",
         "gshine", "opencode", "pad_menu", "pad_shortcuts", "pad_inhibit",
         "pad_usb",
     )
@@ -146,10 +152,10 @@ class ServicesDialog(QDialog):
 
         note = QLabel(
             f"Actions et réglages de {address_text(self.host)}, par SSH. "
-            "Vulkan et atuin prennent effet à sa nouvelle session."
+            "Vulkan prend effet à sa nouvelle session."
             if remote else
-            "Actions et réglages de cette machine. Vulkan et atuin "
-            "prennent effet à la nouvelle session.",
+            "Actions et réglages de cette machine. Vulkan prend effet à la "
+            "nouvelle session.",
             self,
         )
         note.setObjectName("subtitle")
@@ -170,20 +176,29 @@ class ServicesDialog(QDialog):
         self.direct_box = QWidget(self.rows_widget)
         self.direct_layout = QVBoxLayout(self.direct_box)
         self.direct_layout.setContentsMargins(0, 0, 0, 0)
-        self.direct_layout.setSpacing(6)
+        self.direct_layout.setSpacing(8)
         self.rows_layout.addWidget(self.direct_box)
+        self.frames: dict[str, QFrame] = {}
+        self.checks: dict[str, QCheckBox] = {}
+        self.recommendations: dict[str, QLabel] = {}
         self._action_widgets: dict[str, QWidget] = {}
         self._action_buttons: dict[str, QPushButton] = {}
-        self._add_action_row("ssh", "Serveur SSH", self._toggle_ssh)
-        self._add_action_row("avahi", "Annonce locale (Avahi)",
-                             self._toggle_avahi)
+        # Serveur SSH et Annonce locale sont des cases comme les autres
+        # réglages (un seul « Appliquer »), posées dans « Actions » avec les
+        # dialogues d'accès (Tailscale, Partage local).
+        self._add_row("sshd", self.direct_layout, self.direct_box)
+        self._add_row("avahi", self.direct_layout, self.direct_box)
         self._add_action_row(
-            "tailscale", "Tailscale", self._open_tailscale,
+            "tailscale", "Tailscale",
+            "Réseau privé Tailscale et lien de ce poste.",
+            self._open_tailscale,
             text="Configurer…", tooltip="Ouvrir le dialogue Tailscale de ce poste",
         )
         if not self.host:
             self._add_action_row(
-                "share", "Partage local", self._open_share,
+                "share", "Partage local",
+                "Partage de dossiers sur le réseau local et le tailnet.",
+                self._open_share,
                 text="Configurer…", tooltip="Ouvrir le dialogue Partage local",
             )
 
@@ -201,9 +216,6 @@ class ServicesDialog(QDialog):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidget(self.rows_widget)
         root_layout.addWidget(self.scroll, 1)
-        self.frames: dict[str, QFrame] = {}
-        self.checks: dict[str, QCheckBox] = {}
-        self.recommendations: dict[str, QLabel] = {}
         for key in self.ROWS:
             self._add_row(key)
 
@@ -247,31 +259,43 @@ class ServicesDialog(QDialog):
         )
 
     def _add_action_row(
-        self, key: str, label: str, handler, text: str = "",
-        tooltip: str = "",
+        self, key: str, label: str, description: str, handler,
+        text: str = "", tooltip: str = "",
     ) -> None:
-        row = QWidget(self.direct_box)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        name = QLabel(label, row)
-        name.setObjectName("specValue")
-        layout.addWidget(name)
-        layout.addStretch(1)
-        button = QPushButton(text, row)
+        """Même carte que « Réglages et pilotes » : titre + description à
+        gauche, bouton à droite (les lignes nues détonnaient, 30/12/2026)."""
+        frame = QFrame(self.direct_box)
+        frame.setObjectName("hostCard")
+        layout = QHBoxLayout(frame)
+        layout.setContentsMargins(16, 10, 12, 10)
+        layout.setSpacing(12)
+        texts = QVBoxLayout()
+        texts.setContentsMargins(0, 0, 0, 0)
+        texts.setSpacing(2)
+        name = QLabel(label, frame)
+        name.setObjectName("cardTitle")
+        texts.addWidget(name)
+        detail = QLabel(description, frame)
+        detail.setObjectName("hostDetail")
+        detail.setWordWrap(True)
+        texts.addWidget(detail)
+        layout.addLayout(texts, 1)
+        button = QPushButton(text, frame)
         button.setObjectName("ghost")
         button.setCursor(Qt.PointingHandCursor)
+        button.setMinimumWidth(124)
         if tooltip:
             button.setToolTip(tooltip)
         button.clicked.connect(handler)
-        layout.addWidget(button)
-        self.direct_layout.addWidget(row)
-        self._action_widgets[key] = row
+        layout.addWidget(button, 0, Qt.AlignVCenter)
+        self.direct_layout.addWidget(frame)
+        self._action_widgets[key] = frame
         self._action_buttons[key] = button
 
-    def _add_row(self, key: str) -> None:
+    def _add_row(self, key: str, target_layout: QVBoxLayout | None = None,
+                 parent: QWidget | None = None) -> None:
         label, description = CHOICE_LABELS[key]
-        frame = QFrame(self)
+        frame = QFrame(parent or self)
         frame.setObjectName("hostCard")
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -299,7 +323,7 @@ class ServicesDialog(QDialog):
         layout.addStretch(1)
 
         self.frames[key] = frame
-        self.rows_layout.addWidget(frame)
+        (target_layout or self.rows_layout).addWidget(frame)
 
     # -- état ---------------------------------------------------------------
     def _read_state(self) -> dict:
@@ -326,30 +350,6 @@ class ServicesDialog(QDialog):
             "avahi_daemon": bool(raw.get("avahi_daemon")),
         }
 
-    def _refresh_actions(self) -> None:
-        """Boutons d'action directs : libellé et disponibilité seulement.
-
-        Aucun état n'est affiché ici : les points colorés et « activé ·
-        tourne » vivent sur la page du poste (« Matériel et système »).
-        """
-        rows = {row.get("key"): row for row in self.state.get("rows") or []}
-        caps = self.state.get("caps") or {}
-        active = bool((rows.get("ssh") or {}).get("active"))
-        self._action_buttons["ssh"].setText(
-            "Désactiver" if active else "Activer"
-        )
-        published = bool(caps.get("avahi_published"))
-        avahi_button = self._action_buttons["avahi"]
-        avahi_button.setText("Ne plus annoncer" if published else "Annoncer")
-        daemon = bool(self.state.get("avahi_daemon"))
-        avahi_button.setEnabled(daemon)
-        avahi_button.setToolTip(
-            "Le service d'annonce locale (avahi-daemon) n'est pas actif sur "
-            "ce poste."
-            if not daemon else
-            "Publier ou retirer l'annonce SSH en mDNS"
-        )
-
     def refresh(self) -> None:
         self.state = self._read_state()
         helpers = bool(self.state.get("ok"))
@@ -359,9 +359,15 @@ class ServicesDialog(QDialog):
         gshine = bool(self.state.get("gshine"))
         opencode = bool(self.state.get("opencode"))
         opencode_bin = bool(self.state.get("opencode_bin"))
-        choices = self.state.get("choices") or {}
+        rows = {row.get("key"): row for row in self.state.get("rows") or []}
+        caps = self.state.get("caps") or {}
+        daemon = bool(self.state.get("avahi_daemon"))
+        ssh_active = bool((rows.get("ssh") or {}).get("active"))
+        avahi_published = bool(caps.get("avahi_published"))
+        choices = dict(self.state.get("choices") or {})
+        choices["sshd"] = ssh_active
+        choices["avahi"] = avahi_published
         self.initial = dict(choices)
-        self._refresh_actions()
         # Docker n'existe que sur une variante DX : ailleurs, la case n'est pas
         # affichée du tout (pas de paquet, pas de service).
         self.frames["docker"].setVisible(docker_available(variant))
@@ -376,12 +382,19 @@ class ServicesDialog(QDialog):
             is_pad_usb = key == "pad_usb"
             is_gshine = key == "gshine"
             is_opencode = key == "opencode"
+            is_avahi = key == "avahi"
             check.setEnabled(
                 helpers and (not is_pad or pad)
                 and (not is_pad_usb or pad_usb)
                 and (not is_gshine or gshine)
                 and (not is_opencode or (opencode and opencode_bin))
+                and (not is_avahi or daemon)
             )
+            if is_avahi and helpers and not daemon:
+                check.setToolTip(
+                    "Le service d'annonce locale (avahi-daemon) n'est pas "
+                    "actif sur ce poste."
+                )
             if is_pad and helpers and not pad:
                 check.setToolTip(
                     "Helper absent de cette image — reconstruction requise."
@@ -453,66 +466,6 @@ class ServicesDialog(QDialog):
             self.hint_label.setText("Aucun changement.")
 
     # -- actions directes (page Services) -----------------------------------
-    def _row(self, key: str) -> dict:
-        for row in self.state.get("rows") or []:
-            if row.get("key") == key:
-                return row
-        return {}
-
-    def _toggle_ssh(self) -> None:
-        active = bool(self._row("ssh").get("active"))
-        if active:
-            text = (
-                "Couper le serveur SSH de ce poste ?\n\n"
-                "Les connexions entrantes seront refusées : bureau distant, "
-                "fichiers et terminal depuis un autre poste cesseront de "
-                "fonctionner."
-            )
-        else:
-            text = (
-                "Activer le serveur SSH de ce poste ?\n\n"
-                "Ce poste acceptera les connexions SSH entrantes (avec la clé "
-                "publique de l'autre poste) et pourra servir de cible au "
-                "bureau distant et au partage de fichiers."
-            )
-        if QMessageBox.question(
-            self, "Serveur SSH", text,
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        ) != QMessageBox.Yes:
-            return
-        if self._apply_script({"sshd": not active}):
-            self.accept()
-
-    def _toggle_avahi(self) -> None:
-        if not self.state.get("avahi_daemon"):
-            QMessageBox.information(
-                self, "Annonce locale",
-                "Le service d'annonce locale n'est pas actif sur ce poste : "
-                "l'annonce ne servirait à rien.",
-            )
-            return
-        published = bool((self.state.get("caps") or {}).get("avahi_published"))
-        if published:
-            text = (
-                "Ne plus annoncer ce poste en SSH sur le réseau local ?\n\n"
-                "La recherche automatique depuis les autres postes ne le "
-                "trouvera plus ; l'accès SSH reste possible en saisissant "
-                "l'adresse à la main."
-            )
-        else:
-            text = (
-                "Annoncer ce poste en SSH sur le réseau local ?\n\n"
-                "Les autres postes du même réseau verront son nom d'hôte, son "
-                "adresse IP et le port 22. Aucun compte ni clé n'est publié."
-            )
-        if QMessageBox.question(
-            self, "Annonce locale", text,
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        ) != QMessageBox.Yes:
-            return
-        if self._apply_script({"avahi": not published}):
-            self.accept()
-
     def _open_tailscale(self) -> None:
         TailscaleDialog(self, self.host or None).exec()
         self.refresh()
@@ -563,7 +516,7 @@ class ServicesDialog(QDialog):
         answer = QMessageBox.question(
             self, "Services",
             f"Appliquer ces réglages ?\n\n{details}\n\n"
-            "Vulkan et atuin : nouvelle session.",
+            "Vulkan : nouvelle session.",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:

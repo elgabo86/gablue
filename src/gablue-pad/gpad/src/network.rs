@@ -526,7 +526,7 @@ pub fn libelle_action_wifi(action: ActionWifi) -> &'static str {
     match action {
         ActionWifi::Deconnecter => "Déconnecter",
         ActionWifi::Connecter => "Connecter",
-        ActionWifi::ConnecterAvecMotDePasse => "Connecter (mot de passe)",
+        ActionWifi::ConnecterAvecMotDePasse => "Mot de passe",
     }
 }
 
