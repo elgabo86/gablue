@@ -128,7 +128,19 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   (plafond 256 Ko, jamais silencieux) et affiche « Tu contrôles le poste de X »
   d'après le `hello`. Elle est embarquée dans le binaire par `include_str!`
   (`src/gshine/web/assistance.html`) ; le mode classique (sans `--assistance`)
-  garde la capture immédiate et l'auth `token`.
+  garde la capture immédiate et l'auth `token`. **Contexte sécurisé
+  (30/12/2026)** : `VideoDecoder` (WebCodecs) n'existe qu'en HTTPS ou sur
+  `localhost` — vérifié dans Zen 1.28b/Firefox 162 : `http://<IP>` donne
+  `isSecureContext=false` et `VideoDecoder` `undefined` (même chose sur
+  Chromium 159), donc le message « Chromium requis » était faux. Les liens
+  directs LAN/Tailscale sont servis en **HTTPS auto-signé** (`--tls` ou
+  `GREMOTE_ASSISTANCE_TLS=1` sur `gremote-streamd`, certificat par IP dans
+  `~/.cache/opencode/gshine/assist-{cert,key}-<ip>.pem`, SAN IP du bind +
+  localhost, avertissement navigateur à accepter) ; la page vérifie
+  `isSecureContext`/`VideoDecoder` avant `POST /api/assistance/request` et
+  affiche « Lien non sécurisé : WebCodecs exige HTTPS (ou localhost). » ou
+  « Ce navigateur n'expose pas WebCodecs (VideoDecoder). » ; `app.js` et la
+  page disent la même chose au lieu de « Chromium requis ».
 - **Transfert de fichiers (TK-19)** : canal **HTTP séparé** du WebSocket
   vidéo/entrée (jamais de gel du flux) : `GET /api/files/check?path=`,
   `POST /api/files/upload?path=&overwrite=`, `GET /api/files/download?path=`,

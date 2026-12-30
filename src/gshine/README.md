@@ -218,7 +218,7 @@ n'est jamais journalisé).
 
 - Transport unique **WS binaire + WebCodecs** (plus de WebRTC/STUN/TURN) :
   LAN direct ou accès extérieur via tunnel Cloudflare HTTPS/WSS / reverse
-  proxy TLS ; le navigateur doit supporter WebCodecs (Chromium).
+  proxy TLS ; le navigateur doit supporter WebCodecs en contexte sécurisé (HTTPS ou localhost : Chromium, Firefox/Zen).
 - Encodage **H.264 matériel VAAPI** (`vah264enc` via GStreamer, jusqu'à
   10 Mbit/s en qualité Haute/Auto, `target-usage=1` pour privilégier la
   qualité à débit égal, 30/60 fps, image clé toutes les 5 s, CBR sans
