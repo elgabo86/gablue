@@ -178,7 +178,7 @@
  	buf[0] = 0xf5;
  	buf[1] = 0x01;
  
-@@ -213,184 +270,194 @@
+@@ -213,184 +270,169 @@
  	return ret;
  }
  
@@ -206,7 +206,24 @@
  		      strerror(errno));
 +		return ret;
 +	}
-+
+ 
+-	return ret;
+-}
+-
+-static int set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
+-					CablePairingType type)
+-{
+-	if (type == CABLE_PAIRING_SIXAXIS)
+-		return sixaxis_set_central_bdaddr(fd, bdaddr);
+-	else if (type == CABLE_PAIRING_DS4)
+-		return ds4_set_central_bdaddr(fd, bdaddr);
+-	return -1;
+-}
+-
+-static bool is_auth_pending(struct authentication_closure *closure)
+-{
+-	GHashTableIter iter;
+-	gpointer value;
 +	/* Commit de l'appairage, comme la PS4 l'envoie : requis par certains
 +	 * clones DS4 (bluez#2678). Best-effort sur une vraie DS4. */
 +	memset(buf, 0, sizeof(buf));
@@ -214,16 +231,27 @@
 +	buf[1] = 0x02;
 +	if (ioctl(fd, HIDIOCSFEATURE(17), buf) < 0)
 +		DBG("sixaxis: DS4 pairing commit ignored (%s)", strerror(errno));
-+
+ 
+-	g_hash_table_iter_init(&iter, pending_auths);
+-	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+-		struct authentication_closure *c = value;
+-		if (c == closure)
+-			return true;
+-	}
+-	return false;
 +	return ret;
-+}
-+
+ }
+ 
+-static gboolean auth_closure_destroy_idle(gpointer user_data)
 +static int dualsense_set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
 +						const uint8_t *key)
-+{
+ {
+-	struct authentication_destroy_closure *destroy = user_data;
 +	uint8_t buf[27];
 +	int ret;
-+
+ 
+-	auth_closure_destroy(destroy->closure, destroy->remove_device);
+-	g_free(destroy);
 +	memset(buf, 0, sizeof(buf));
 +	buf[0] = 0x0A;
 +	bacpy((bdaddr_t *) (buf + 1), bdaddr);
@@ -234,61 +262,13 @@
 +		error("sixaxis: failed to write DualSense central address (%s)",
 +		      strerror(errno));
  
- 	return ret;
- }
- 
- static int set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
--					CablePairingType type)
-+			const uint8_t *key, CablePairingType type)
- {
- 	if (type == CABLE_PAIRING_SIXAXIS)
--		return sixaxis_set_central_bdaddr(fd, bdaddr);
-+		return sixaxis_set_central_bdaddr(fd, bdaddr, key);
- 	else if (type == CABLE_PAIRING_DS4)
--		return ds4_set_central_bdaddr(fd, bdaddr);
-+		return ds4_set_central_bdaddr(fd, bdaddr, key);
-+	else if (type == CABLE_PAIRING_DUALSENSE)
-+		return dualsense_set_central_bdaddr(fd, bdaddr, key);
- 	return -1;
- }
- 
--static bool is_auth_pending(struct authentication_closure *closure)
-+static int dualsense_set_bluetooth_state(int fd, bool state)
- {
--	GHashTableIter iter;
--	gpointer value;
--
--	g_hash_table_iter_init(&iter, pending_auths);
--	while (g_hash_table_iter_next(&iter, NULL, &value)) {
--		struct authentication_closure *c = value;
--		if (c == closure)
--			return true;
--	}
--	return false;
--}
-+	uint8_t buf[48];
-+	int ret;
- 
--static gboolean auth_closure_destroy_idle(gpointer user_data)
--{
--	struct authentication_destroy_closure *destroy = user_data;
-+	memset(buf, 0, sizeof(buf));
-+	buf[0] = 0x08;
-+	buf[1] = state ? 1 : 2;
- 
--	auth_closure_destroy(destroy->closure, destroy->remove_device);
--	g_free(destroy);
-+	ret = ioctl(fd, HIDIOCSFEATURE(sizeof(buf)), buf);
-+	if (ret < 0)
-+		error("sixaxis: failed to set DualSense Bluetooth state (%s)",
-+		      strerror(errno));
- 
 -	return false;
 +	return ret;
  }
  
 -static void agent_auth_cb(DBusError *derr, void *user_data)
-+static int set_bluetooth_state(int fd, CablePairingType type, bool state)
++static int set_central_bdaddr(int fd, const bdaddr_t *bdaddr,
++			const uint8_t *key, CablePairingType type)
  {
 -	struct authentication_closure *closure = user_data;
 -	struct authentication_destroy_closure *destroy;
@@ -347,8 +327,12 @@
 -	destroy->closure = closure;
 -	destroy->remove_device = remove_device;
 -	g_idle_add(auth_closure_destroy_idle, destroy);
-+	if (type == CABLE_PAIRING_DUALSENSE)
-+		return dualsense_set_bluetooth_state(fd, state);
++	if (type == CABLE_PAIRING_SIXAXIS)
++		return sixaxis_set_central_bdaddr(fd, bdaddr, key);
++	else if (type == CABLE_PAIRING_DS4)
++		return ds4_set_central_bdaddr(fd, bdaddr, key);
++	else if (type == CABLE_PAIRING_DUALSENSE)
++		return dualsense_set_central_bdaddr(fd, bdaddr, key);
 +	return -1;
  }
  
@@ -475,10 +459,9 @@
 +	server_set_cable_pairing(adapter_bdaddr, true);
  
 -	return true;
-+	if (cp->type == CABLE_PAIRING_DUALSENSE) {
-+		DBG("sixaxis: enabling Bluetooth connection on the DualSense");
-+		set_bluetooth_state(fd, cp->type, true);
-+	}
++	/* Pas de rapport 0x08=1 (« pair over Bluetooth ») ici : avec une vraie
++	 * clé préchargée, il remettrait la manette en mode appairage au
++	 * débranchement au lieu de la reconnecter d'un appui PS. */
 +
 +	info("sixaxis: %s ready for cable pairing (%s)", device_addr, sysfs_path);
 +
@@ -486,7 +469,7 @@
  }
  
  static const struct cable_pairing *
-@@ -429,13 +496,20 @@
+@@ -429,13 +471,20 @@
  	const struct cable_pairing *cp;
  	int fd;
  
@@ -508,7 +491,7 @@
  		g_free(sysfs_path);
  		return;
  	}
-@@ -463,19 +537,9 @@
+@@ -463,19 +512,9 @@
  
  static void device_removed(struct udev_device *udevice)
  {
@@ -531,7 +514,7 @@
  }
  
  static gboolean monitor_watch(GIOChannel *source, GIOCondition condition,
-@@ -524,27 +588,13 @@
+@@ -524,27 +563,13 @@
  	watch_id = g_io_add_watch(channel, G_IO_IN, monitor_watch, NULL);
  	g_io_channel_unref(channel);
  

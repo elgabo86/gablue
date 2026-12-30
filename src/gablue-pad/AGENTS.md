@@ -237,11 +237,11 @@ l'image par l'étape `bluez-build` — voir `files/scripts/AGENTS.md`) :
     (`0x0A` DualSense, `0x13` DS4), stockée dans `info` et chargée dans le
     noyau avec toutes les clés déjà stockées (`MGMT_OP_LOAD_LINK_KEYS`, via
     `btd_adapter_load_link_key`, pour ne pas couper les autres appareils) ;
-    l'appareil est marqué `Paired/Bonded` dans BlueZ, puis l'état Bluetooth
-    DualSense est activé (`0x08=1`). La première connexion au débranchement +
-    **un seul appui PS** utilise cette clé, sans mode appairage ni clignotement
-    prolongé (vécu 30/12/2026 : la clé zéro obligeait à entrer en mode
-    appairage) ;
+    l'appareil est marqué `Paired/Bonded` dans BlueZ. **Ne pas envoyer
+    `0x08=1`** (« pair over Bluetooth ») : il remet la DualSense en mode
+    appairage au débranchement au lieu de la reconnecter d'un appui PS (vécu
+    30/12/2026 ; `0x08=2` = unpair). La première connexion au débranchement +
+    **un seul appui PS** utilise la clé préchargée, comme l'Option A validée ;
 - côté BlueZ : `process_auth_queue` accepte sans agent un device
   `CablePairing` et `device_confirm_passkey` confirme automatiquement ; le
   serveur input abaisse son niveau de sécurité comme pour le cable pairing
