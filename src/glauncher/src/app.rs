@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use iced::advanced::text::Wrapping;
+use iced::advanced::graphics::text::{
+    cosmic_text, font_system, measure, to_attributes, to_shaping,
+};
+use iced::advanced::text::{LineHeight, Shaping, Wrapping};
 use iced::futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use iced::futures::sink::SinkExt;
 use iced::futures::{Stream, StreamExt};
@@ -17,9 +20,9 @@ use iced::widget::{
     Column, Id, Row, column, container, image, mouse_area, row, scrollable, stack, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Padding, Point,
-    Radians, Rectangle, Renderer, Shadow, Size, Subscription, Task, Theme, Vector, border, font,
-    gradient, keyboard, mouse, window,
+    Alignment, Background, Border, Color, ContentFit, Element, Fill, Font, Length, Padding, Pixels,
+    Point, Radians, Rectangle, Renderer, Shadow, Size, Subscription, Task, Theme, Vector, border,
+    font, gradient, keyboard, mouse, window,
 };
 
 use crate::assets;
@@ -193,6 +196,11 @@ const CARD_INSET: f32 = 9.0;
 const ART_RATIO: f32 = 1.5;
 /// Écart entre la cover et son titre.
 const TITLE_GAP: f32 = 6.0;
+/// Part minimale de la taille de base qu'un titre de grille peut descendre
+/// pour tenir sur une ligne avant d'être tronqué (prix : encore lisible).
+const TITLE_FIT_MIN: f32 = 0.80;
+/// Plancher absolu de l'ajustement, même sur une petite case.
+const TITLE_FIT_FLOOR: f32 = 15.0;
 
 /// Taille du titre sous une vignette de grille : proportionnelle à la largeur
 /// de la case (donc aux crans de zoom et à la fenêtre 720p/1080p), bornée pour
@@ -214,6 +222,110 @@ fn card_caption(cell: f32) -> f32 {
 /// vignette grossit autour de lui).
 fn caption_middle(cell: f32) -> f32 {
     TITLE_GAP + (card_caption(cell) - TITLE_GAP) * 0.5
+}
+
+/// Largeur naturelle d'un titre dans la police des titres, mesurée avec le
+/// même façonnage et le même système de polices qu'iced (et mémorisée par
+/// `(texte, taille)` : un rendu reconstruit toutes les vignettes).
+fn largeur_titre(texte: &str, taille: f32) -> f32 {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Vec<(u32, f32)>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let bits = taille.to_bits();
+    if let Ok(c) = cache.lock() {
+        if let Some(entrees) = c.get(texte) {
+            if let Some((_, largeur)) = entrees.iter().find(|(b, _)| *b == bits) {
+                return *largeur;
+            }
+        }
+    }
+
+    let largeur = {
+        let mut guard = font_system().write().unwrap_or_else(|e| e.into_inner());
+        let fs = guard.raw();
+        let mut buffer = cosmic_text::Buffer::new(
+            fs,
+            cosmic_text::Metrics::new(taille, taille * 1.3),
+        );
+        buffer.set_size(fs, Some(f32::INFINITY), Some(taille * 2.0));
+        buffer.set_text(
+            fs,
+            texte,
+            &to_attributes(TITLE_FONT),
+            to_shaping(Shaping::Auto, texte),
+            None,
+        );
+        measure(&buffer).0.width
+    };
+
+    if let Ok(mut c) = cache.lock() {
+        c.entry(texte.to_string())
+            .or_default()
+            .push((bits, largeur));
+    }
+    largeur
+}
+
+/// Titre de vignette sur une ligne : taille de base si le nom tient, sinon
+/// réduction proportionnelle jusqu'au plancher [`TITLE_FIT_MIN`], et ellipse
+/// au caractère près seulement si ça ne suffit pas. Le résultat est mémorisé
+/// par `(nom, taille de base, largeur)`.
+fn ajuster_titre(nom: &str, taille_base: f32, largeur: f32) -> (String, f32) {
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Vec<(u32, u32, String, f32)>>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let b1 = taille_base.to_bits();
+    let b2 = largeur.to_bits();
+    if let Ok(c) = cache.lock() {
+        if let Some(entrees) = c.get(nom) {
+            if let Some((_, _, texte, taille)) =
+                entrees.iter().find(|(x, y, _, _)| *x == b1 && *y == b2)
+            {
+                return (texte.clone(), *taille);
+            }
+        }
+    }
+
+    let resultat = ajuster_titre_mesure(nom, taille_base, largeur, &largeur_titre);
+    if let Ok(mut c) = cache.lock() {
+        c.entry(nom.to_string()).or_default().push((
+            b1,
+            b2,
+            resultat.0.clone(),
+            resultat.1,
+        ));
+    }
+    resultat
+}
+
+/// Partie pure de [`ajuster_titre`] (la mesure est injectée : testable sans
+/// polices système).
+fn ajuster_titre_mesure(
+    nom: &str,
+    taille_base: f32,
+    largeur: f32,
+    mesure: &impl Fn(&str, f32) -> f32,
+) -> (String, f32) {
+    let nature = mesure(nom, taille_base);
+    if nature <= largeur + 0.01 {
+        return (nom.to_string(), taille_base);
+    }
+    let taille_min = (taille_base * TITLE_FIT_MIN)
+        .max(TITLE_FIT_FLOOR)
+        .min(taille_base);
+    let cible = (taille_base * largeur / nature.max(1.0)).max(taille_min);
+    if mesure(nom, cible) <= largeur + 0.01 {
+        return (nom.to_string(), cible);
+    }
+    // Plus long préfixe qui tient avec une ellipse à la taille retenue.
+    for (fin, _) in nom.char_indices().rev() {
+        let mut essai = String::with_capacity(fin + '…'.len_utf8());
+        essai.push_str(&nom[..fin]);
+        essai.push('…');
+        if mesure(&essai, cible) <= largeur + 0.01 {
+            return (essai, cible);
+        }
+    }
+    ("…".to_string(), cible)
 }
 
 /// En mosaïque, les vignettes sont plus petites que `cell_size` (densité façon
@@ -3017,21 +3129,13 @@ impl App {
         let Some(game) = self.games.get(self.selected) else {
             return false;
         };
-        game.name.chars().count() > self.title_budget()
+        let (cell, _, _) = self.metrics();
+        largeur_titre(&game.name, card_title_size(cell)) > self.largeur_titre_case(cell) + 0.5
     }
 
-    /// Nombre de caractères qui tiennent dans une vignette. Volontairement
-    /// **pessimiste** (0,62 em par caractère, marges déduites) : mieux vaut
-    /// animer un titre qui tenait (le `Marquee` le centre alors, sans
-    /// défilement) que laisser figé un titre qui déborde en pixels.
-    fn title_budget(&self) -> usize {
-        let (cell, _, _) = self.metrics();
-        let size = card_title_size(cell);
-        let available = (cell - 2.0 * self.cell_inset() - 2.0 * PADDING).max(40.0);
-        // 0,64 em par caractère : un peu plus large que l'ancien 0,62 parce
-        // que le titre est désormais en gras (une coupure trop généreuse vaut
-        // mieux qu'un débordement sur la vignette voisine)
-        (available / (size * 0.64)) as usize
+    /// Largeur utile d'un titre dans une case de grille (marges comprises).
+    fn largeur_titre_case(&self, cell: f32) -> f32 {
+        (cell - 2.0 * self.cell_inset() - 2.0 * PADDING).max(40.0)
     }
 
     /// Le jeu de la page ouverte, s'il y en a une.
@@ -13448,11 +13552,17 @@ impl App {
         // autres restent tronqués avec une ellipse. Taille, graisse et couleur
         // sont communes aux deux états, la sélection se distingue par son
         // blanc plus pur (et son cadre) sans jamais être moins lisible.
-        let title_size = card_title_size(cell);
+        let title_base = card_title_size(cell);
+        // Hauteur de ligne fixe sur la taille de base : un titre réduit pour
+        // tenir reste centré dans la bande réservée (cosmic_text centre le
+        // glyphe dans la hauteur de ligne), donc rien ne bouge d'une rangée à
+        // l'autre.
+        let line_height = LineHeight::Absolute(Pixels(title_base * 1.3));
         let title: Element<'_, Message> = if selected {
             marquee::Marquee::new(
                 text(game.name.as_str())
-                    .size(title_size)
+                    .size(title_base)
+                    .line_height(line_height)
                     .font(TITLE_FONT)
                     .color(TITLE_SELECTED)
                     .wrapping(Wrapping::None)
@@ -13461,8 +13571,14 @@ impl App {
             .elapsed(self.title_elapsed)
             .into()
         } else {
-            text(short(&game.name, self.title_budget()))
+            let (titre_texte, title_size) = ajuster_titre(
+                &game.name,
+                title_base,
+                self.largeur_titre_case(cell),
+            );
+            text(titre_texte)
                 .size(title_size)
+                .line_height(line_height)
                 .font(TITLE_FONT)
                 .color(TITLE_IDLE)
                 .wrapping(Wrapping::None)
@@ -15894,6 +16010,26 @@ mod tests {
         // les deux états restent distincts mais clairs (titre non sélectionné
         // bien au-dessus de l'ancien MUTED)
         assert!(f32::from(TITLE_IDLE.r) > 0.75 && f32::from(TITLE_IDLE.r) < f32::from(TITLE_SELECTED.r));
+    }
+
+    #[test]
+    fn titre_ajuste_par_mesure_reelle() {
+        // Police simulée : 10 px par caractère à 20 px, proportionnelle.
+        let mesure = |s: &str, taille: f32| s.chars().count() as f32 * 10.0 * (taille / 20.0);
+        // tient à la taille de base : rien ne change
+        let (texte, taille) = ajuster_titre_mesure("Castle of Illusion", 20.0, 180.0, &mesure);
+        assert_eq!((texte.as_str(), taille), ("Castle of Illusion", 20.0));
+        // dépasse un peu : rétrécit juste ce qu'il faut, sans ellipse
+        let (texte, taille) = ajuster_titre_mesure("Castle of Illusion", 20.0, 162.0, &mesure);
+        assert_eq!(texte, "Castle of Illusion");
+        assert!((taille - 18.0).abs() < 0.01, "{taille}");
+        // beaucoup trop long : plancher respecté puis ellipse au plus juste
+        let (texte, taille) =
+            ajuster_titre_mesure("Un titre beaucoup trop long", 20.0, 100.0, &mesure);
+        assert!((taille - 16.0).abs() < 0.01, "{taille}");
+        assert!(mesure(&texte, taille) <= 100.01, "{texte}");
+        assert!(texte.ends_with('…'));
+        assert!(texte.chars().count() > 1, "pas une ellipse seule");
     }
 
     #[test]

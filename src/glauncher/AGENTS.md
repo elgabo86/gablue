@@ -1850,13 +1850,22 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   réservée sous la cover suit la police (`card_caption(cell)` = `TITLE_GAP`
   6 px + `ceil(taille × 1,3)`), utilisée par `row_height`, `rects_in`,
   `caption_middle` (respiration/zoom/cadre canvas) et les `Pose` de la carte :
-  aucun débordement sur la rangée suivante, aucun saut au zoom/survol. Les
-  noms longs restent sur une ligne : le jeu sélectionné défile (`Marquee`,
-  `Wrapping::None`), les autres sont tronqués avec ellipse par `short` sur un
-  budget `title_budget` à 0,64 em par caractère (gras) ; le sous-titre du
-  sample sans cover garde son nom au-dessus de la vignette. La vue liste
-  applique les mêmes couleurs et la même graisse (sans refonte), la mosaïque
-  n'a toujours pas de titre. Vérifié sur captures réelles headless (gamescope
+  aucun débordement sur la rangée suivante, aucun saut au zoom/survol. **Titres
+  ajustés à leur largeur réelle** (30/12/2026, constat « Castle of Illusion »
+  coupé en « Castle of Illu… ») : plus de budget de caractères pessimiste
+  (`0,64 em`), la largeur du nom est mesurée avec le façonnage et le système de
+  polices d'iced (`largeur_titre`, `cosmic_text`, résultat mémorisé par
+  `(texte, taille)`) ; un titre non sélectionné reste à sa taille de base s'il
+  tient, sinon il rétrécit proportionnellement jusqu'à `TITLE_FIT_MIN` (0,80,
+  plancher absolu 15 px), et **seulement ensuite** est tronqué avec une ellipse
+  au plus long préfixe qui tient (`ajuster_titre`, résultat mémorisé). La
+  hauteur de ligne reste celle de la taille de base (`LineHeight::Absolute`) :
+  un titre réduit reste centré dans la bande réservée, sans décalage de rangée.
+  Le jeu sélectionné garde le défilement `Marquee` à la taille de base, et
+  `title_scrolls` décide avec la même mesure réelle. Le sous-titre du sample
+  sans cover garde son nom au-dessus de la vignette. La vue liste applique les
+  mêmes couleurs et la même graisse (sans refonte), la mosaïque n'a toujours
+  pas de titre. Vérifié sur captures réelles headless (gamescope
   + `test-reel.py`, 1280×720 et 1920×1080, avec cover, icône et placeholder,
   avant/après) ; test pur `titres_grille_proportionnels_et_hauteur_reservee`.
 - **Titre trop long = défilement continu** : la vignette sélectionnée affiche
