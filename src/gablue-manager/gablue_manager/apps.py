@@ -223,7 +223,19 @@ def state(app: App, versions: dict[str, str] | None = None,
     image = find_appimage(app, directory)
     if versions is None:
         versions = integrated_versions()
-    version = versions.get(str(image), "") if image is not None else ""
+    version = ""
+    if image is not None:
+        if str(image) in versions:
+            version = versions[str(image)]
+        else:
+            # GearLever rapporte /home/<user>/… alors que Path.home() rend
+            # /var/home/<user>/… (composefs : /home est un lien vers /var) :
+            # le chemin exact diffère, le nom de fichier non (vécu 30/12/2026,
+            # Lichii sans version → « 1 non vérifiée »).
+            for path, value in versions.items():
+                if Path(path).name == image.name:
+                    version = value
+                    break
     script = _which(app.script)
     # `_which` rend le nom nu quand le binaire manque : pour le script de
     # suppression, on veut savoir s'il EXISTE (sinon retrait à moitié).

@@ -2625,6 +2625,16 @@ class AppsTest(unittest.TestCase):
                                             "1.2"}, directory,
                 )["installed"]
             )
+            # GearLever rend /home/… et Path.home() /var/home/… : la version
+            # doit être retrouvée par le nom du fichier, pas par le chemin.
+            self.assertEqual(
+                apps.state(
+                    self.by_key["lichii"],
+                    {"/home/autre/AppImages/lichii.appimage": "build-797"},
+                    directory,
+                )["version"],
+                "build-797",
+            )
 
     def test_install_argv(self):
         self.assertEqual(
