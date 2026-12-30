@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from ..constants import COLOR_OFFLINE, COLOR_ONLINE
 from ..local import (
     docker_available, parse_gablue_progress, parse_services_probe,
     remote_helpers_nopasswd, services_probe_script, services_state_local,
@@ -146,11 +145,11 @@ class ServicesDialog(QDialog):
         root_layout.addWidget(heading)
 
         note = QLabel(
-            f"État et réglages de {address_text(self.host)}, par SSH. "
+            f"Actions et réglages de {address_text(self.host)}, par SSH. "
             "Vulkan et atuin prennent effet à sa nouvelle session."
             if remote else
-            "État des services et réglages de cette machine. Vulkan et "
-            "atuin prennent effet à la nouvelle session.",
+            "Actions et réglages de cette machine. Vulkan et atuin "
+            "prennent effet à la nouvelle session.",
             self,
         )
         note.setObjectName("subtitle")
@@ -162,20 +161,34 @@ class ServicesDialog(QDialog):
         self.rows_layout.setContentsMargins(0, 0, 0, 0)
         self.rows_layout.setSpacing(8)
 
-        # Section 1 : l'état de chaque service, identique au récap de
-        # « Matériel et système » (même fonction d'analyse).
-        self.status_title = QLabel("État des services", self.rows_widget)
-        self.status_title.setObjectName("specLabel")
-        self.rows_layout.addWidget(self.status_title)
-        self.status_box = QWidget(self.rows_widget)
-        self.status_layout = QVBoxLayout(self.status_box)
-        self.status_layout.setContentsMargins(0, 0, 0, 0)
-        self.status_layout.setSpacing(2)
-        self.rows_layout.addWidget(self.status_box)
-        self._status_lines: list[QWidget] = []
+        # Section 1 : actions directes. L'état des services (points colorés,
+        # « activé · tourne ») reste sur la page du poste, section « Matériel
+        # et système » : il n'est pas répété ici.
+        self.direct_title = QLabel("Actions", self.rows_widget)
+        self.direct_title.setObjectName("specLabel")
+        self.rows_layout.addWidget(self.direct_title)
+        self.direct_box = QWidget(self.rows_widget)
+        self.direct_layout = QVBoxLayout(self.direct_box)
+        self.direct_layout.setContentsMargins(0, 0, 0, 0)
+        self.direct_layout.setSpacing(6)
+        self.rows_layout.addWidget(self.direct_box)
+        self._action_widgets: dict[str, QWidget] = {}
+        self._action_buttons: dict[str, QPushButton] = {}
+        self._add_action_row("ssh", "Serveur SSH", self._toggle_ssh)
+        self._add_action_row("avahi", "Annonce locale (Avahi)",
+                             self._toggle_avahi)
+        self._add_action_row(
+            "tailscale", "Tailscale", self._open_tailscale,
+            text="Configurer…", tooltip="Ouvrir le dialogue Tailscale de ce poste",
+        )
+        if not self.host:
+            self._add_action_row(
+                "share", "Partage local", self._open_share,
+                text="Configurer…", tooltip="Ouvrir le dialogue Partage local",
+            )
 
-        # Section 2 : les actions existantes (cases à cocher, un seul
-        # « Appliquer » groupé).
+        # Section 2 : les réglages (cases à cocher, un seul « Appliquer »
+        # groupé).
         self.actions_title = QLabel("Réglages et pilotes", self.rows_widget)
         self.actions_title.setObjectName("specLabel")
         self.rows_layout.addWidget(self.actions_title)
@@ -232,6 +245,29 @@ class ServicesDialog(QDialog):
         self.resize(
             700, min(self.sizeHint().height() - slack, available - 40)
         )
+
+    def _add_action_row(
+        self, key: str, label: str, handler, text: str = "",
+        tooltip: str = "",
+    ) -> None:
+        row = QWidget(self.direct_box)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        name = QLabel(label, row)
+        name.setObjectName("specValue")
+        layout.addWidget(name)
+        layout.addStretch(1)
+        button = QPushButton(text, row)
+        button.setObjectName("ghost")
+        button.setCursor(Qt.PointingHandCursor)
+        if tooltip:
+            button.setToolTip(tooltip)
+        button.clicked.connect(handler)
+        layout.addWidget(button)
+        self.direct_layout.addWidget(row)
+        self._action_widgets[key] = row
+        self._action_buttons[key] = button
 
     def _add_row(self, key: str) -> None:
         label, description = CHOICE_LABELS[key]
@@ -290,80 +326,29 @@ class ServicesDialog(QDialog):
             "avahi_daemon": bool(raw.get("avahi_daemon")),
         }
 
-    def _refresh_status(self) -> None:
-        """Lignes « État des services » : même état que le récap du panneau."""
-        for line in self._status_lines:
-            self.status_layout.removeWidget(line)
-            line.deleteLater()
-        self._status_lines.clear()
-        rows = self.state.get("rows") or []
+    def _refresh_actions(self) -> None:
+        """Boutons d'action directs : libellé et disponibilité seulement.
+
+        Aucun état n'est affiché ici : les points colorés et « activé ·
+        tourne » vivent sur la page du poste (« Matériel et système »).
+        """
+        rows = {row.get("key"): row for row in self.state.get("rows") or []}
         caps = self.state.get("caps") or {}
-        for row in rows:
-            line = QWidget(self.status_box)
-            line_layout = QHBoxLayout(line)
-            line_layout.setContentsMargins(0, 0, 0, 0)
-            line_layout.setSpacing(6)
-            active = bool(row.get("active"))
-            enabled = bool(row.get("enabled"))
-            color = (
-                COLOR_ONLINE if active
-                else ("#e5a50a" if enabled else COLOR_OFFLINE)
-            )
-            dot = QLabel("●", line)
-            dot.setStyleSheet(f"color: {color};")
-            name = QLabel(str(row.get("label") or ""), line)
-            name.setObjectName("specValue")
-            detail = QLabel(str(row.get("state") or ""), line)
-            detail.setObjectName("specLabel")
-            line_layout.addWidget(dot)
-            line_layout.addWidget(name)
-            line_layout.addWidget(detail)
-            line_layout.addStretch(1)
-            key = row.get("key")
-            if key == "ssh":
-                button = QPushButton(
-                    "Désactiver" if active else "Activer", line
-                )
-                button.setObjectName("ghost")
-                button.setCursor(Qt.PointingHandCursor)
-                button.clicked.connect(self._toggle_ssh)
-                line_layout.addWidget(button)
-            elif key == "avahi":
-                published = bool(caps.get("avahi_published"))
-                button = QPushButton(
-                    "Ne plus annoncer" if published else "Annoncer", line
-                )
-                button.setObjectName("ghost")
-                button.setCursor(Qt.PointingHandCursor)
-                daemon = bool(self.state.get("avahi_daemon"))
-                button.setEnabled(daemon)
-                button.setToolTip(
-                    "Le service d'annonce locale (avahi-daemon) n'est pas "
-                    "actif sur ce poste."
-                    if not daemon else
-                    "Publier ou retirer l'annonce SSH en mDNS"
-                )
-                button.clicked.connect(self._toggle_avahi)
-                line_layout.addWidget(button)
-            elif key == "tailscale":
-                button = QPushButton("Configurer…", line)
-                button.setObjectName("ghost")
-                button.setCursor(Qt.PointingHandCursor)
-                button.setToolTip("Ouvrir le dialogue Tailscale de ce poste")
-                button.clicked.connect(self._open_tailscale)
-                line_layout.addWidget(button)
-            elif key == "share" and not self.host:
-                button = QPushButton("Configurer…", line)
-                button.setObjectName("ghost")
-                button.setCursor(Qt.PointingHandCursor)
-                button.setToolTip("Ouvrir le dialogue Partage local")
-                button.clicked.connect(self._open_share)
-                line_layout.addWidget(button)
-            line.setFixedHeight(max(detail.sizeHint().height(), 22))
-            self.status_layout.addWidget(line)
-            self._status_lines.append(line)
-        self.status_title.setVisible(bool(rows))
-        self.status_box.setVisible(bool(rows))
+        active = bool((rows.get("ssh") or {}).get("active"))
+        self._action_buttons["ssh"].setText(
+            "Désactiver" if active else "Activer"
+        )
+        published = bool(caps.get("avahi_published"))
+        avahi_button = self._action_buttons["avahi"]
+        avahi_button.setText("Ne plus annoncer" if published else "Annoncer")
+        daemon = bool(self.state.get("avahi_daemon"))
+        avahi_button.setEnabled(daemon)
+        avahi_button.setToolTip(
+            "Le service d'annonce locale (avahi-daemon) n'est pas actif sur "
+            "ce poste."
+            if not daemon else
+            "Publier ou retirer l'annonce SSH en mDNS"
+        )
 
     def refresh(self) -> None:
         self.state = self._read_state()
@@ -376,7 +361,7 @@ class ServicesDialog(QDialog):
         opencode_bin = bool(self.state.get("opencode_bin"))
         choices = self.state.get("choices") or {}
         self.initial = dict(choices)
-        self._refresh_status()
+        self._refresh_actions()
         # Docker n'existe que sur une variante DX : ailleurs, la case n'est pas
         # affichée du tout (pas de paquet, pas de service).
         self.frames["docker"].setVisible(docker_available(variant))
