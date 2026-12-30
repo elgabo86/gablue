@@ -1,0 +1,69 @@
+#!/usr/bin/bash
+
+# Compilation du module kernel hid-playstation patché Gablue
+# (ignore les rapports micro-opus Bluetooth 0x31, voir
+# src/hid-playstation-kmod/NOTICE). Le module est installé sous
+# /lib/modules/<ver>/extra/ : depmod le préfère au module in-tree
+# kernel/drivers/hid/hid-playstation.ko (vérifié dans le script).
+
+set -eoux pipefail
+
+# =============================================================================
+# SECTION 1 : DÉTECTION DE LA VERSION DU KERNEL
+# =============================================================================
+
+KVER=$(ls /usr/src/kernels/ | head -1)
+echo "Kernel version: ${KVER}"
+
+# =============================================================================
+# SECTION 2 : COMPILATION DU MODULE
+# =============================================================================
+
+MAKE_ARGS=()
+if grep -qx 'CONFIG_CC_IS_CLANG=y' "/usr/src/kernels/${KVER}/.config" 2>/dev/null; then
+    MAKE_ARGS+=(LLVM=1)
+fi
+
+make -C "/usr/src/kernels/${KVER}" M=/src/hid-playstation-kmod "${MAKE_ARGS[@]}" modules
+
+# =============================================================================
+# SECTION 3 : INSTALLATION
+# =============================================================================
+
+mkdir -p "/lib/modules/${KVER}/extra"
+cp /src/hid-playstation-kmod/hid-playstation.ko "/lib/modules/${KVER}/extra/"
+
+# =============================================================================
+# SECTION 4 : SIGNATURE SECURE BOOT
+# =============================================================================
+
+SB_KEY="/run/secrets/gablue-kmod-key"
+SB_CERT="/etc/pki/akmods/certs/gablue-kmod.der"
+
+if [ -f "${SB_KEY}" ]; then
+    /usr/src/kernels/"${KVER}"/scripts/sign-file sha256 \
+        "${SB_KEY}" "${SB_CERT}" \
+        "/lib/modules/${KVER}/extra/hid-playstation.ko"
+    echo "Module signed for Secure Boot"
+else
+    echo "WARNING: Secure Boot key not available, module is UNSIGNED"
+    echo "Secure Boot users must sign manually or disable SB"
+fi
+
+# =============================================================================
+# SECTION 5 : FINALISATION
+# =============================================================================
+
+depmod "${KVER}"
+
+# Garde-fou : si depmod résolvait le module in-tree au lieu de celui d'extra,
+# le correctif serait silencieusement inactif.
+modprobe -S "${KVER}" --show-depends hid-playstation | grep -q "/extra/hid-playstation.ko" \
+    || { echo "ERREUR: modprobe ne résout pas /lib/modules/${KVER}/extra/hid-playstation.ko"; exit 1; }
+
+# Rien ne lit ces sources après la copie du .ko : le module est autonome sous
+# /lib/modules/<ver>/extra. On retire tout le dossier.
+rm -rf /src/hid-playstation-kmod
+rmdir /src 2>/dev/null || true
+
+echo "Module hid-playstation patché compilé et installé avec succès"

@@ -105,6 +105,11 @@ systemctl enable gablue-pad-wake.service
 # du compte et sert sa socket). Actif en permanence, mais sans coût au repos —
 # c'est lui qui démarre le replay automatique quand un .lgp/.wgp se lance.
 systemctl --global enable gpad-rec.service
+# Audio DualSense Bluetooth : activé à la demande par dualsense-neo.path
+# (présence du noeud HID BT 0005:054C:0CE6) ; le service s'arrête seul à la
+# déconnexion (--exit-on-disconnect). Néant sans manette. Dépend du module
+# hid-playstation patché pour le micro BT.
+systemctl --global enable dualsense-neo.path
 # Autologin : plasmalogin démarre son greeter, puis demande sa fin pour ouvrir
 # la session autologin — le serveur d'affichage du greeter survit et garde
 # /dev/tty1 (bug amont sddm#1844, PR #1969 non reprise par le fork) : sans ce

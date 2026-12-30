@@ -1,0 +1,13 @@
+# Activation à la demande : ne démarre dualsense-neo.service que lorsqu'une
+# DualSense est présente en Bluetooth (noeud HID uhid 0005:054C:0CE6.*, pas
+# l'interface USB). Le service tourne avec --exit-on-disconnect et s'arrête
+# seul quand la manette disparaît ; sans manette BT, aucun processus résident.
+[Unit]
+Description=Activation audio DualSense Bluetooth (manette présente)
+
+[Path]
+PathExistsGlob=/sys/bus/hid/devices/0005:054C:0CE6.*
+Unit=dualsense-neo.service
+
+[Install]
+WantedBy=default.target

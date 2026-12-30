@@ -1,0 +1,112 @@
+# dualsense-neo — audio DualSense en Bluetooth
+
+Driver audio en espace utilisateur (Rust, workspace `dualsense-neo` amont
+v0.1.0, MIT/Apache-2.0, provenance et patchs → `NOTICE`) : quand la manette
+`054C:0CE6` est connectée en Bluetooth, expose dans PipeWire :
+
+| Nœud | Usage |
+|---|---|
+| `DualSense (Bluetooth)` (Audio/Sink) | haut-parleur interne, ou jack 3.5 mm suivi automatiquement |
+| `DualSense Microphone (Bluetooth)` (Audio/Source) | micro interne ; ne diffuse que si le micro n'est pas muet |
+
+Le **path unit** `dualsense-neo.path` (utilisateur, activé globalement)
+déclenche `dualsense-neo.service` quand une DualSense BT est présente
+(`/sys/bus/hid/devices/0005:054C:0CE6.*`, uhid Bluetooth seulement) ; le
+service lance `dualsense-neo daemon --target auto --no-haptics --buffer-ms 50
+--exit-on-disconnect` (haptique non exposé : seuls haut-parleur + micro) et
+s'arrête seul à la déconnexion. Sans manette, **aucun processus résident**.
+
+Ressources mesurées (30/12/2026, manette BT connectée, RTKit actif) :
+- daemon superviseur : ~4,9 Mo RSS, 2 threads, ~0 % CPU (sondage 500 ms) ;
+- processus sink : ~11–12 Mo RSS, 6 threads, ~0,5–0,6 % CPU en lecture comme
+  au repos (writer cadencé à 93,75 Hz ; Opus encode/décode) ;
+- micro : décodé et remonté seulement quand un client capture ET que le micro
+  n'est pas muet ; haptique désactivé (`--no-haptics`, pas de ring dédié).
+Sans manette, seuls le path unit systemd (aucun processus) et le module
+kernel patché (~30 Ko de code en plus du driver in-tree remplacé) restent.
+
+## USB vs Bluetooth
+
+- **USB** : rien à faire côté driver, le kernel expose une carte son UAC1
+  (`DualSense wireless controller (PS5)`) avec les profils UCM2. La règle
+  WirePlumber `files/system/all/usr/share/wireplumber/wireplumber.conf.d/60-dualsense.conf`
+  sélectionne `Default (Mic, Speaker)` (ou Headphones) au lieu du profil
+  `Direct` 4 canaux, priorité 2000 par défaut dans alsa-ucm-conf.
+- **Bluetooth + câble USB (charge)** : le sink/source BT porte
+  `priority.session=1500`, au-dessus de la carte USB UCM (1100) → PipeWire
+  garde le Bluetooth par défaut ; le câble ne sert qu'à charger. La carte USB
+  reste visible dans la liste KDE (choix explicite possible).
+- **Micro USB** : le bouton mute physique est géré par `hid-playstation`
+  (bouton → `POWER_SAVE_CONTROL.MIC_MUTE` + LED) ; la capture USB passe par
+  ALSA, le bouton coupe réellement le micro (vérifié 30/12/2026 : bit mute à 1
+  → RMS 0, retour à 0 → son). **Gablue inverse la LED** (patch kernel,
+  `src/hid-playstation-kmod/NOTICE`) : LED allumée = micro actif, LED éteinte =
+  micro muet ; état initial à la connexion : LED éteinte, micro muet. Vaut
+  aussi pour le micro Bluetooth (le bit `MIC_MUTE` du rapport `0x31` reste
+  cohérent : 1 = muet = LED éteinte).
+
+## Micro Bluetooth et dépendance kernel OBLIGATOIRE
+
+Le micro BT voyage dans le **même rapport HID `0x31`** que la manette (bit 1
+de l'octet 1). Le `hid-playstation` in-tree ne distingue pas cette variante et
+parse les trames micro comme un état manette → **entrées fantômes** (~100/s)
+qui déclenchent les combos gpad/Steam, et clignotement du mute à ~50 Hz.
+D'où le module patché `src/hid-playstation-kmod/` (installé en
+`/lib/modules/<ver>/extra/hid-playstation.ko`, voir son `NOTICE` et
+`files/scripts/AGENTS.md`). Ne jamais exposer/activer le micro BT sans ce
+module : constaté sur cette machine le 30/12/2026 (applications lancées en
+rafale, test arrêté).
+
+Côté driver, le mute/LED micro restent au kernel : `control::routing_audio()`
+ne touche ni `POWER_SAVE_CONTROL` ni `MIC_MUTE_LED` ; le writer lit
+`Status.mic_muted` (status[1] bit 2 du rapport `0x31` BT) et n'émet le masque
+micro `0xFF` (bit 0 de la sous-trame `0x11`) que si une application capture et
+que le bouton n'est pas muet.
+
+## Applet son KDE et latence
+
+- **Volume meters PlasmaPA-VolumeMeter (KDE 6.8+)** : ouvrir l'applet crée des
+  captures `stream.monitor=true` à `node.rate=1/25` sur toutes les sources,
+  moniteurs de sinks compris. Sans protection, PipeWire rattache notre graphe
+  virtuel (sans driver matériel) au premier driver actif (HDMI/ALSA) : le sink
+  n'est plus ordonnancé, le son coupe et VacuumTube s'arrête tant que l'applet
+  est ouvert. Fix : `node.group="pipewire.dummy"` sur le sink et la source
+  (`graph.rs`) → notre graphe reste sur Dummy-Driver avec son quantum 480.
+  Ne pas retirer : testé 30/12/2026, toutes captures 25 Hz confondues
+  (0 underrun).
+- **Latence** : `--buffer-ms` (défaut amont 150 ms) réglé à **50 ms** dans le
+  service et le script de test ; 50 ms tient sans underrun avec RTKit
+  (40 ms = 1 underrun en 10 s). Remonter si craquements, le journal
+  dualsense-neo affiche `ring-underruns`/`rebuffers`/`stalls`.
+
+## Build et installation (image Gablue)
+
+- Étape jetée `dualsense-neo-build` (Containerfile) → `build-dualsense-neo` :
+  `cargo build --release --locked`, binaire `/out/dualsense-neo` copié en
+  `/usr/bin/dualsense-neo`. Dépendances de build : `clang18-devel` +
+  `LIBCLANG_PATH=/usr/lib64/llvm18/lib` (bindgen 0.69.5 casse avec clang 23 de
+  f45, `spa_pod_builder` opaque), `pipewire-devel`, `opus-devel`, `cmake`.
+  Runtime : `pipewire-libs` et `opus` déjà dans l'image.
+- Unité utilisateur : `files/system/all/usr/lib/systemd/user/dualsense-neo.service`,
+  activée par `systemctl --global enable` dans `files/scripts/systemd`.
+- Accès hidraw : règle udev existante `ublue-os-udev-rules`
+  (`71-sony-controllers.rules`, `KERNELS=="*054C:0CE6*"`, `TAG+="uaccess"`)
+  — pas de règle Gablue en double.
+
+## Tests (banc)
+
+Bip 440 Hz à faible amplitude (amplitude 2000, sink à 30 % pour rester
+discret), capture micro BT en parallèle (`parecord` sur la source `ds-mic`
+pendant que `dualsense-neo sink` tourne), avec le module patché chargé :
+
+- boucle haut-parleur → micro : le micro capte le bip, RMS continue ;
+- bouton mute (BT, vérifié 30/12/2026) : bit `MIC_MUTE` du rapport `0x31`
+  (octet status bit 2) à 1 → capture en pause, WAV muet (RMS 0) ; second
+  appui → bit 0 → capture reprise. Avec l'inversion Gablue du kernel, la LED
+  du bouton allumée = micro actif (bit 0) et LED éteinte = micro muet (bit 1) ;
+- module patché : aucune entrée fantôme, status stable (plus de clignotement
+  à ~50 Hz), micro continu.
+
+Limites : DualSense `054C:0CE6` seulement (Edge `0DF2` non testée) ; haptiques
+désactivées dans le service ; le haut-parleur est mono et petit (le jack 3.5 mm
+est la voie Hi-Fi).

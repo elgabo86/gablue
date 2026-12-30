@@ -1,0 +1,65 @@
+[package]
+name = "dualsense-neo-pipewire"
+description = "Stream audio to a DualSense over Bluetooth: PipeWire sink, mic source, haptics, and the supervising daemon"
+keywords = ["dualsense", "pipewire", "audio", "bluetooth", "controller"]
+categories = ["multimedia::audio", "hardware-support"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "dualsense-neo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hound = "3"
+libc = "0.2"
+opus = "0.3"
+pipewire = { version = "0.8", features = ["v0_3_49"] }
+zbus = "5"
+dualsense-neo = { path = "../dualsense-neo", version = "0.1.0" }
+dualsense-neo-audio = { path = "../dualsense-neo-audio", version = "0.1.0" }
+rtrb = "0.3.4"
+
+# `cargo deb` packaging. Non-target asset paths are relative to this crate dir,
+# so `../../` reaches the workspace root. Installs a systemd *user* service
+# (PipeWire is per-session), so it is not auto-enabled; the user runs
+# `systemctl --user enable --now dualsense-neo`.
+[package.metadata.deb]
+name = "dualsense-neo"
+maintainer = "forger <forger@forger.pl>"
+copyright = "2026, forger <forger@forger.pl>"
+section = "sound"
+priority = "optional"
+# $auto computes shared-lib deps from *symbols*, which cannot see that
+# Buffer::requested() reads a pw_buffer struct field added in PipeWire 0.3.49
+# (the pipewire crate's v0_3_49 feature) - it derives only >= 0.3.34 from the
+# linked symbols. State the real floor explicitly.
+depends = "$auto, pipewire (>= 0.3.49)"
+recommends = "pipewire-pulse"
+extended-description = """\
+Streams audio to a Sony DualSense over Bluetooth, where the controller is \
+HID-only and mainline Linux does not support audio. The systemd user service \
+presents the pad as three PipeWire nodes: a speaker/headset sink (follows the \
+3.5 mm jack), a haptics sink driving the grip voice-coils, and a microphone \
+source that runs only while a client captures.
+
+This is a user service: after install, enable it in your session with \
+`systemctl --user enable --now dualsense-neo`."""
+maintainer-scripts = "../../packaging/deb"
+assets = [
+    ["target/release/dualsense-neo", "usr/bin/", "755"],
+    ["../../packaging/dualsense-neo.service", "usr/lib/systemd/user/dualsense-neo.service", "644"],
+    ["../../packaging/70-dualsense-bt.rules", "usr/lib/udev/rules.d/70-dualsense-bt.rules", "644"],
+    ["../../README.md", "usr/share/doc/dualsense-neo/README.md", "644"],
+    ["../../packaging/README.md", "usr/share/doc/dualsense-neo/INSTALL.md", "644"],
+    ["../../SPEC.md", "usr/share/doc/dualsense-neo/SPEC.md", "644"],
+    ["../../LICENSE-MIT", "usr/share/doc/dualsense-neo/LICENSE-MIT", "644"],
+    ["../../LICENSE-APACHE", "usr/share/doc/dualsense-neo/LICENSE-APACHE", "644"],
+]

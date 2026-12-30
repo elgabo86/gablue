@@ -1,0 +1,27 @@
+#!/usr/bin/bash
+
+# Compilation du driver audio DualSense Bluetooth (workspace Rust dualsense-neo)
+# dans l'étape jetée "dualsense-neo-build". Le binaire est déposé dans /out :
+# l'étape finale le copie par COPY --from, la toolchain Rust n'entre jamais
+# dans l'image.
+
+set -eoux pipefail
+
+# Dépendances de compilation, uniquement dans cette étape (jetée après).
+# - pipewire-devel / opus-devel : en-têtes et symboles de link (les libs
+#   runtime pipewire-libs et opus sont déjà dans l'image finale).
+# - clang18-devel + LIBCLANG_PATH : bindgen 0.69.5 (libspa-sys) rend
+#   spa_pod_builder opaque avec le clang 23 de Fedora 45 (« no field data…
+#   available field _address » dans libspa) ; clang 18 du dépôt fedora
+#   fonctionne (vérifié le 30/12/2026).
+dnf5 -y install cargo rust gcc clang18-devel pkgconf-pkg-config \
+    pipewire-devel opus-devel cmake
+
+export LIBCLANG_PATH=/usr/lib64/llvm18/lib
+
+# --locked : Cargo.lock est dans le dépôt, la résolution ne bouge pas.
+cargo build --release --locked --manifest-path /build/Cargo.toml
+
+install -Dm755 /build/target/release/dualsense-neo /out/dualsense-neo
+
+echo "dualsense-neo compilé : $(stat -c %s /out/dualsense-neo) octets"

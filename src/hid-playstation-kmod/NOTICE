@@ -1,0 +1,35 @@
+Module kernel hid-playstation patché Gablue
+===========================================
+
+Provenance (Linux stable v7.3.9, dépôt gregkh/linux) :
+- drivers/hid/hid-playstation.c
+  sha256 48a08dddf8d276a611195311a29cd4f113a949a1f5431ecc84b0396b106ec896
+- drivers/hid/hid-ids.h
+  sha256 a83edb7ddbd4ba129bcb0a16fc4588bb5c5cc9cb22483794b670169eea3f004b
+
+Licence : GPL-2.0-or-later (en-tête SPDX des fichiers d'origine conservé).
+
+Modification Gablue (30/12/2026) :
+Dans dualsense_parse_report(), branche Bluetooth du rapport 0x31, ignorer les
+variantes dont le bit 1 de l'octet 1 est positionné (micro Opus 48 kHz mono
+du flux audio Bluetooth, hors portée du driver kernel). Sans ce filtre,
+hid-playstation lit ces trames (~100/s) comme un état manette : sticks et
+boutons aléatoires (entrées fantômes qui déclenchent les combos gpad/Steam),
+et le bit bouton micro aléatoire fait clignoter le mute/LED à ~50 Hz. Les
+trames micro restent lisibles en espace utilisateur via hidraw
+(dualsense-neo).
+
+Modification Gablue (30/12/2026) — inversion LED/micro du bouton mute :
+le firmware d'origine allume la LED quand le micro est coupé. Gablue inverse
+la correspondance dans dualsense_output_worker() : LED allumée = micro actif
+(POWER_SAVE_CONTROL.MIC_MUTE effacé), LED éteinte = micro coupé (MIC_MUTE
+positionné). dualsense_reset_leds() force l'état initial à la connexion (LED
+éteinte + MIC_MUTE), pour que le premier appui allume la LED et active le
+micro. Le bit MUTE du rapport d'entrée et la LED restent cohérents entre eux
+(bit 1 = muet = LED éteinte), donc dualsense-neo n'a pas de changement à faire
+et continue de gater sur !Status.mic_muted. Comme le module pilote le mute
+matériel, le comportement vaut aussi pour le micro USB (carte ALSA).
+
+Le module remplace le module in-tree via /lib/modules/<ver>/extra/ (depmod le
+résout avant kernel/drivers/hid/). À la mise à jour du kernel OGC, reprendre le
+source de la version correspondante et y reporter le même contrôle.

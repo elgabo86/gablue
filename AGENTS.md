@@ -73,6 +73,13 @@ Le projet construit 6 variantes distinctes :
 │   ├── ds2xbox/                           # Sources C du convertisseur DualSense → Xbox
 │   │   ├── ds2xbox.c                      # Programme principal (evdev, uinput)
 │   │   └── Makefile                       # Compilation
+│   ├── dualsense-neo/                     # Driver audio DualSense Bluetooth (Rust, sink HP/jack + source micro)
+│   │   ├── AGENTS.md                      # Contrat, patchs Gablue (mute kernel, priorité BT)
+│   │   └── NOTICE                         # Provenance, commit, licences
+│   ├── hid-playstation-kmod/              # Module kernel hid-playstation patché (micro BT DualSense)
+│   │   ├── hid-playstation.c              # Source stable v7.3.9 + filtre des rapports micro BT 0x31
+│   │   ├── Makefile                       # Compilation kernel (Kbuild)
+│   │   └── NOTICE                         # Provenance, SHA256, modification Gablue
 │   ├── gablue-pad/                        # Overlay manette + appairage USB/Bluetooth (BlueZ patché)
 │   │   ├── gpad/                          # Overlay Wayland (Rust, layer-shell, shm)
 │   │   ├── trigger/                       # Déclencheur Home / combos / menu système (C)
@@ -319,6 +326,7 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | Partage de fichiers (GUI `gablue-share` + démon Rust `gablue-shared`) | `src/gablue-share/AGENTS.md` | modifier `src/gablue-share/` |
 | Installateur APK (paquet `gablue_apk_installer`) | `src/gablue-apk-installer/AGENTS.md` | modifier `src/gablue-apk-installer/` |
 | Firmware DualSense / Edge (`gablue-dualsense`) | `src/gablue-dualsense/AGENTS.md` | modifier `dualsense-ctl.c`, le script `/usr/bin/gablue-dualsense` ou la détection de famille |
+| Audio DualSense (`dualsense-neo` BT, `hid-playstation-kmod` BT, WirePlumber USB) | `src/dualsense-neo/AGENTS.md` | modifier l'audio de la DualSense, son service, la règle WirePlumber ou le module `hid-playstation` |
 | lgplaunch (modules Bash `lib/`) | `src/lgplaunch/AGENTS.md` | modifier `src/lgplaunch/` |
 | RetroPlayer (dépôt séparé : source, zxtune, image OCI) | `elgabo86/retroplayer` (`AGENTS.md` là-bas) | modifier RetroPlayer côté Gablue : `Containerfile-gablue`, `bump-image-digests.yml`, `.desktop`/icône |
 | Gshine (streaming de jeux local, capture PipeWire/H.264, tunnel, `.desktop`) | `src/gshine/AGENTS.md` | modifier `src/gshine/` ou son intégration image |

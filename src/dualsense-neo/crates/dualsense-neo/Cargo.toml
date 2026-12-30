@@ -1,0 +1,17 @@
+[package]
+name = "dualsense-neo"
+description = "Core protocol for the DualSense over Bluetooth HID: hidraw transport, CRC, and the 0x31 control plane"
+keywords = ["dualsense", "playstation", "hid", "bluetooth", "controller"]
+categories = ["hardware-support", "os::linux-apis"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow = "1"
+crc32fast = "1"
+libc = "0.2.189"

@@ -1,0 +1,17 @@
+[package]
+name = "dualsense-neo-audio"
+description = "DualSense Bluetooth audio channel: Opus codec and the 0x32-0x39 output-report framing"
+keywords = ["dualsense", "opus", "audio", "bluetooth", "hid"]
+categories = ["multimedia::audio", "hardware-support"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow = "1"
+opus = "0.3"
+dualsense-neo = { path = "../dualsense-neo", version = "0.1.0" }

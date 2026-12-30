@@ -146,6 +146,21 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     /ctx/build-gshine
 
+# Étape intermédiaire : driver audio DualSense Bluetooth (Rust, workspace
+# dualsense-neo). Même schéma que les autres étapes Rust : la toolchain et les
+# en-têtes pipewire/opus restent ici, l'image finale ne reçoit que le binaire.
+FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS dualsense-neo-build
+ENV CARGO_HOME=/cargo
+COPY src/dualsense-neo/Cargo.toml /build/Cargo.toml
+COPY src/dualsense-neo/Cargo.lock /build/Cargo.lock
+COPY src/dualsense-neo/crates /build/crates
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=cache,dst=/cargo \
+    --mount=type=cache,dst=/build/target \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    /ctx/build-dualsense-neo
+
 # Étape intermédiaire : vgmstream-cli, décodeur des sets `.txtp`/`.fsb`/`.bfstm`
 # de joshw.info que zxtune ne lit pas. Pas de paquet Fedora : compilation depuis
 # une archive épinglée (empreinte vérifiée dans le script).
@@ -225,6 +240,7 @@ COPY src/lgplaunch /src/lgplaunch
 COPY src/composefs-fix /src/composefs-fix
 COPY src/cpuid-fault /src/cpuid-fault
 COPY src/artitux-kmod /src/artitux-kmod
+COPY src/hid-playstation-kmod /src/hid-playstation-kmod
 
 # Copie des fichiers Homebrew pré-construits (tarball /usr/share/homebrew.tar.zst,
 # services brew-setup/update/upgrade, preset, intégration shell — contenu identique à l'ancien RPM ublue-brew)
@@ -285,6 +301,17 @@ RUN --mount=type=secret,id=gablue-kmod-key \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/artitux-kmod && \
+    /ctx/cleanup
+
+# Compilation du module hid-playstation patché Gablue (ignore les rapports
+# micro Bluetooth 0x31 que le driver in-tree parse comme un état manette :
+# entrées fantômes). Installé en extra/, prioritaire sur le module in-tree.
+RUN --mount=type=secret,id=gablue-kmod-key \
+    --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/hid-playstation-kmod && \
     /ctx/cleanup
 
 # Installation Mesa Terra
@@ -367,6 +394,11 @@ COPY --from=gshine-build /out/gremote-streamd /usr/bin/gremote-streamd
 COPY --from=gshine-build /out/gremote-client /usr/bin/gremote-client
 COPY src/gshine/web /usr/share/gshine/web
 COPY --chmod=755 src/gshine/tunnel.sh /usr/share/gshine/tunnel.sh
+
+# Driver audio DualSense Bluetooth (sink haut-parleur/jack + source micro),
+# étape dualsense-neo-build. Le service utilisateur et la règle WirePlumber
+# USB arrivent avec files/system/all.
+COPY --from=dualsense-neo-build /out/dualsense-neo /usr/bin/dualsense-neo
 
 # vgmstream-cli : décodeur des conteneurs PS1/PS2/PS3/Switch/Wii U
 # (`.txtp`, `.fsb`, `.bfstm`, `.btsnd`…) que zxtune ne lit pas. Les libs

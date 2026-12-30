@@ -1,0 +1,42 @@
+# Driver audio DualSense Bluetooth (haut-parleur / jack / micro) — service
+# UTILISATEUR : PipeWire est par session, les nœuds Audio/Sink et Audio/Source
+# doivent être créés dans le graphe du compte connecté.
+#
+# Ne fait rien tant que la DualSense n'est pas connectée en Bluetooth (le
+# démon attend le nœud hidraw 0005:054C:0CE6). Le micro n'est activé que
+# lorsqu'une application capture la source et que le bouton mute matériel
+# (géré par hid-playstation) n'est pas muet.
+#
+# Le câble USB branché en même temps ne sert qu'à charger : le sink/source
+# Bluetooth est à priority.session=1500, au-dessus de la carte ALSA USB UCM
+# (1100), donc PipeWire garde le Bluetooth par défaut.
+
+[Unit]
+Description=Audio DualSense Bluetooth (haut-parleur, jack, micro)
+# Déclenché par dualsense-neo.path (présence de la manette BT) — pas de
+# WantedBy ici : sans manette, le service ne tourne pas du tout.
+Wants=pipewire.service
+After=pipewire.service
+
+[Service]
+Type=simple
+# --buffer-ms 50 : latence réduite (défaut amont 150) — 50 ms tient sans
+# underrun avec RTKit et les volume meters de l'applet KDE (vérifié 30/12/2026) ;
+# remonter si craquements (journal : ring-underruns).
+# --exit-on-disconnect : rend la main quand la manette disparaît, pour que le
+# path unit puisse relancer le service à la reconnexion.
+ExecStart=/usr/bin/dualsense-neo daemon --target auto --no-haptics --buffer-ms 50 --exit-on-disconnect
+Restart=on-failure
+RestartSec=2
+
+# Ordonnancement temps réel : succès via RTKit dans la session, sinon retombe
+# sur l'ordonnanceur normal sans échouer.
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+
+# Durcissement : démon audio, il n'a besoin que de /dev/hidraw et de la socket
+# PipeWire de l'utilisateur.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true

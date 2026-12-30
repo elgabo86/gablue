@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dualsense-neo",
+    "crates/dualsense-neo-audio",
+    "crates/dualsense-neo-pipewire",
+]
+
+# Shared metadata inherited by every crate via `field.workspace = true`.
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/forgerpl/dualsense-neo"
+authors = ["forger <forger@forger.pl>"]
+
+[profile.release]
+# The write loop is deadline-driven at ~100 Hz. Debug builds are fine for
+# correctness, but any pacing measurement should be taken on a release build.
+opt-level = 2

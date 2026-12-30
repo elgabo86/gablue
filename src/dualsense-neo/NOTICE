@@ -1,0 +1,27 @@
+dualsense-neo (driver audio DualSense Bluetooth) — copie Gablue
+================================================================
+
+Source amont : https://github.com/forgerpl/dualsense-neo
+Commit : 8af78981115167affec777a134070fce7e90ab3d (tag v0.1.0)
+Licence : MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE conservés)
+
+Modifications Gablue (30/12/2026) :
+- Le mute micro matériel et sa LED appartiennent au kernel hid-playstation
+  (bouton physique) : plus de 0x31 de routage qui écrase POWER_SAVE_CONTROL /
+  MIC_MUTE_LED ; nouveau control::routing_audio() (routage + volumes seuls,
+  mic_volume au maximum). Le driver suit l'état matériel lu dans le rapport
+  d'entrée 0x31 (status[1] bit 2) et n'active le bit micro 0 de la sous-trame
+  0x11 (masque 0xFF) que si une application capture ET que le micro n'est pas
+  muet. Sans bouton appuyé, le micro ne diffuse pas.
+- Sink et source exposés avec priority.session=1500 : quand la DualSense est
+  aussi branchée en USB (carte ALSA UCM à 1100), PipeWire garde le Bluetooth
+  par défaut (le câble ne sert qu'à charger).
+- Sink et source placés dans node.group="pipewire.dummy" : sans groupe, le
+  graphe virtuel (sans driver matériel) est rattaché par PipeWire au premier
+  driver actif (HDMI/ALSA) dès que l'applet son de KDE crée ses volume meters
+  PlasmaPA-VolumeMeter à 25 Hz ; le sink cessait alors d'être ordonnancé (le
+  son coupait, VacuumTube s'arrêtait) tant que l'applet restait ouvert.
+  Dans le groupe de Dummy-Driver, notre graphe garde son propre driver
+  (vérifié 30/12/2026, applet ouvert et captures 25 Hz de toutes les sources).
+- Le reste du code amont (crates/, Cargo.lock) est inchangé ; SPEC.md et
+  README.md amont sont conservés tels quels pour la référence du protocole.
