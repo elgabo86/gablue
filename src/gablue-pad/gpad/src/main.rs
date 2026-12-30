@@ -385,6 +385,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Largeur d'un texte **sans** la casse de phrase de `joli` : pour les
+    /// textes dynamiques (noms d'appareils, sorties HDMI…) dont la casse
+    /// d'origine doit être conservée en MODERNE.
+    fn largeur_brut(&self, s: &str, scale: i32) -> i32 {
+        match self.police {
+            Some(f) => {
+                let px = 9.0 * scale as f32;
+                s.chars()
+                    .map(|c| f.metrics(c, px).advance_width)
+                    .sum::<f32>()
+                    .ceil() as i32
+            }
+            None => s.chars().count() as i32 * 6 * scale,
+        }
+    }
+
     /// Texte tronqué (« … » remplacé par un point) pour tenir dans `max_w`.
     fn text_fit(&mut self, x: i32, y: i32, s: &str, scale: i32, color: u32, max_w: i32) {
         if self.largeur(s, scale) <= max_w {
@@ -427,6 +443,61 @@ impl<'a> Canvas<'a> {
             scale -= 1;
         }
         self.text_fit(x, y, s, scale, color, max_w);
+    }
+
+    /// Comme [`Canvas::text_fit`], mais **sans** `joli` : la casse et les
+    /// accents de `texte_dynamique` sont rendus tels quels (un modèle
+    /// « VX2718-2KPC » ou un SSID en capitales ne sont pas abaissés).
+    fn text_fit_brut(&mut self, x: i32, y: i32, s: &str, scale: i32, color: u32, max_w: i32) {
+        if self.largeur_brut(s, scale) <= max_w {
+            self.text_brut(x, y, s, scale, color);
+            return;
+        }
+        let ttf = self.police.is_some();
+        let (point, suffixe) = if ttf {
+            (self.largeur_brut("…", scale), "…")
+        } else {
+            (3 * 6 * scale, "...")
+        };
+        let mut out = String::new();
+        let mut w = 0;
+        for ch in s.chars() {
+            let mut tmp = [0u8; 4];
+            let cw = self.largeur_brut(ch.encode_utf8(&mut tmp), scale);
+            if w + cw + point > max_w {
+                break;
+            }
+            out.push(ch);
+            w += cw;
+        }
+        // MODERNE : couper de préférence sur le dernier mot entier, pour ne
+        // pas laisser une syllabe orpheline (« … (PS5) Inte… »)
+        if ttf {
+            if let Some(pos) = out.rfind(' ') {
+                if pos * 2 > out.len() && pos > 0 {
+                    out.truncate(pos);
+                }
+            }
+        }
+        out.push_str(suffixe);
+        self.text_brut(x, y, &out, scale, color);
+    }
+
+    fn text_reduit_brut(
+        &mut self,
+        x: i32,
+        y: i32,
+        s: &str,
+        scale_max: i32,
+        scale_min: i32,
+        color: u32,
+        max_w: i32,
+    ) {
+        let mut scale = scale_max.max(scale_min);
+        while scale > scale_min && self.largeur_brut(s, scale) > max_w {
+            scale -= 1;
+        }
+        self.text_fit_brut(x, y, s, scale, color, max_w);
     }
 
     /// Texte : bitmap 5×7 (RETRO) ou police vectorielle (MODERNE).
@@ -627,6 +698,14 @@ struct Theme {
     barre_haut: i32,
     /// ombre portée (0 = pas d'ombre)
     ombre: u32,
+    /// cartes des pages dédiées (audio) : fond, bord, tuile d'icône et
+    /// pastilles d'état/action
+    carte_haut: u32,
+    carte_bas: u32,
+    carte_bord: u32,
+    carte_icone: u32,
+    carte_icone_actif: u32,
+    pastille_action_txt: u32,
 }
 
 impl Theme {
@@ -688,7 +767,101 @@ fn theme_retro() -> Theme {
         barre: 0,
         barre_haut: 0,
         ombre: argb_p(0x88, 0, 0, 0),
+        carte_haut: argb(0xff, 0x1c, 0x26, 0x31),
+        carte_bas: argb(0xff, 0x15, 0x1d, 0x26),
+        carte_bord: argb(0xff, 0x2b, 0x38, 0x47),
+        carte_icone: argb(0xff, 0x24, 0x30, 0x3e),
+        carte_icone_actif: argb(0xff, 0x1b, 0x3c, 0x2e),
+        pastille_action_txt: argb(0xff, 0x06, 0x12, 0x1e),
     }
+}
+
+/// Genre d'appareil d'une ligne audio (choisit le pictogramme de la tuile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GenreAudio {
+    Sortie,
+    Hdmi,
+    Entree,
+    Appli,
+    Manette,
+}
+
+/// Sortie/entrée audio appartenant à une manette Sony (DualShock 4 ou
+/// DualSense, USB ou Bluetooth) : on cherche dans le nom pactl, la
+/// description et le device — jamais le libellé/le moniteur, où un téléviseur
+/// « Sony » ferait une fausse manette.
+fn audio_est_manette(noms: &[&str]) -> bool {
+    const MOTS: [&str; 5] = ["dualsense", "dualshock", "ds4", "playstation", "dualsense-neo"];
+    noms.iter().any(|nom| {
+        let n = nom.to_lowercase();
+        MOTS.iter().any(|mot| n.contains(mot))
+    })
+}
+
+/// Arc de cercle point par point (tracé de 2 px) : ondes du haut-parleur,
+/// anse du micro. `a0`/`a1` en radians, 0 = droite, π/2 = bas.
+fn dessiner_arc(cv: &mut Canvas, cx: i32, cy: i32, r: i32, a0: f32, a1: f32, ep: i32, color: u32) {
+    let pas = 0.08f32;
+    let mut a = a0;
+    while a <= a1 {
+        let px = cx + (a.cos() * r as f32).round() as i32;
+        let py = cy + (a.sin() * r as f32).round() as i32;
+        cv.rrect(px - ep / 2, py - ep / 2, ep, ep, ep / 2, color);
+        a += pas;
+    }
+}
+
+/// Haut-parleur + ondes, dans une boîte de 24 px.
+fn dessiner_haut_parleur(cv: &mut Canvas, gx: i32, gy: i32, c: u32) {
+    cv.rrect(gx + 1, gy + 8, 6, 8, 1, c);
+    cv.rect(gx + 6, gy + 7, 3, 10, c);
+    cv.rect(gx + 9, gy + 5, 3, 14, c);
+    cv.rect(gx + 12, gy + 2, 3, 20, c);
+    dessiner_arc(cv, gx + 14, gy + 12, 5, -0.8, 0.8, 2, c);
+    dessiner_arc(cv, gx + 14, gy + 12, 9, -0.7, 0.7, 2, c);
+}
+
+/// Écran (sortie HDMI/DP), dans une boîte de 24 px ; l'écran est évidé dans
+/// la couleur de la tuile.
+fn dessiner_ecran(cv: &mut Canvas, gx: i32, gy: i32, c: u32, fond: u32) {
+    cv.rrect(gx + 1, gy + 3, 22, 15, 3, c);
+    cv.rect(gx + 3, gy + 5, 18, 11, fond);
+    cv.rect(gx + 10, gy + 18, 4, 3, c);
+    cv.rrect(gx + 6, gy + 21, 12, 2, 1, c);
+}
+
+/// Micro sur pied, dans une boîte de 24 px.
+fn dessiner_micro(cv: &mut Canvas, gx: i32, gy: i32, c: u32) {
+    cv.rrect(gx + 8, gy + 1, 8, 14, 4, c);
+    dessiner_arc(cv, gx + 12, gy + 10, 7, 0.0, std::f32::consts::PI, 2, c);
+    cv.rect(gx + 11, gy + 17, 2, 4, c);
+    cv.rrect(gx + 7, gy + 21, 10, 2, 1, c);
+}
+
+/// Double croche (flux d'une application), dans une boîte de 24 px.
+fn dessiner_note(cv: &mut Canvas, gx: i32, gy: i32, c: u32) {
+    cv.rrect(gx + 1, gy + 15, 9, 7, 3, c);
+    cv.rrect(gx + 13, gy + 15, 9, 7, 3, c);
+    cv.rect(gx + 8, gy + 2, 2, 15, c);
+    cv.rect(gx + 20, gy + 2, 2, 15, c);
+    cv.rrect(gx + 8, gy + 2, 14, 3, 1, c);
+}
+
+/// Manette (sortie/micro d'une DualShock 4 ou DualSense), dans une boîte de
+/// 24 px : corps arrondi, deux poignées, croix et boutons évidés dans la
+/// couleur de la tuile.
+fn dessiner_manette(cv: &mut Canvas, gx: i32, gy: i32, c: u32, fond: u32) {
+    cv.rrect(gx + 1, gy + 6, 22, 11, 5, c);
+    cv.rrect(gx + 1, gy + 11, 8, 9, 4, c);
+    cv.rrect(gx + 15, gy + 11, 8, 9, 4, c);
+    // croix directionnelle (gauche)
+    cv.rect(gx + 5, gy + 10, 6, 2, fond);
+    cv.rect(gx + 7, gy + 8, 2, 6, fond);
+    // boutons (droite) : losange de 4 points
+    cv.rrect(gx + 17, gy + 8, 2, 2, 1, fond);
+    cv.rrect(gx + 15, gy + 10, 2, 2, 1, fond);
+    cv.rrect(gx + 19, gy + 10, 2, 2, 1, fond);
+    cv.rrect(gx + 17, gy + 12, 2, 2, 1, fond);
 }
 
 /// Clés de style (ce qu'on écrit dans le fichier de config) et libellés (ce
@@ -860,6 +1033,21 @@ enum Entree {
     Wifi(usize),
     /// aucune interface ou aucun réseau (non sélectionnable)
     ReseauVide,
+    // --- page AUDIO : sorties, entrées et routage par application (pactl) ---
+    /// sortie audio (index dans `audio_instantane.sorties`)
+    AudioSortie(usize),
+    /// entrée audio (index dans `audio_instantane.entrees`)
+    AudioEntree(usize),
+    /// application qui émet du son (index dans `audio_groupes`)
+    AudioAppli(usize),
+    /// message d'étape, de succès ou d'erreur audio (non sélectionnable)
+    AudioMessage,
+    /// application dont on choisit la sortie (titre, non sélectionnable)
+    AudioAppliTitre,
+    /// en-tête de section sur les pages audio (barre d'accent + filet)
+    AudioSection(&'static str),
+    /// section vide de la page audio (non sélectionnable)
+    AudioVide(&'static str),
 }
 
 /// Nom de session posé par `wayland-sessions/gablue-gaming.desktop`
@@ -920,9 +1108,10 @@ fn libelle_scan_reseau(en_cours: bool) -> &'static str {
     }
 }
 
-/// Texte dynamique réseau : tel quel en MODERNE (accents/casse naturels),
-/// capitales ASCII en RETRO (la bitmap n'a ni minuscules ni accents).
-fn texte_reseau(police_ttf: bool, s: &str) -> String {
+/// Texte dynamique (réseau, manettes, audio) : tel quel en MODERNE
+/// (accents/casse naturels), capitales ASCII en RETRO (la bitmap n'a ni
+/// minuscules ni accents).
+fn texte_dynamique(police_ttf: bool, s: &str) -> String {
     if police_ttf {
         s.to_string()
     } else {
@@ -1003,6 +1192,22 @@ fn maj_ascii(s: &str) -> String {
         .replace('ç', "C")
         .replace('œ', "OE")
         .replace('…', "...")
+        .replace('À', "A")
+        .replace('Â', "A")
+        .replace('Ä', "A")
+        .replace('É', "E")
+        .replace('È', "E")
+        .replace('Ê', "E")
+        .replace('Ë', "E")
+        .replace('Î', "I")
+        .replace('Ï', "I")
+        .replace('Ô', "O")
+        .replace('Ö', "O")
+        .replace('Ù', "U")
+        .replace('Û', "U")
+        .replace('Ü', "U")
+        .replace('Ç', "C")
+        .replace('Œ', "OE")
         .to_uppercase()
 }
 
@@ -1074,8 +1279,10 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     items.extend([
         Entree::SousMenu("OPTIONS D'AFFICHAGE", Cat::Affichage),
         Entree::SousMenu("OPTIONS DE CAPTURE", Cat::Capture),
-        // réseau filaire / Wi-Fi : même page dédiée que les manettes
-        // Bluetooth, en dernier sur l'accueil (demandé le 30/12/2026)
+        // audio (sorties, entrées, routage par application) et réseau :
+        // pages dédiées comme les manettes Bluetooth, en dernier sur
+        // l'accueil (demandé le 30/12/2026)
+        Entree::Action("OPTIONS AUDIO"),
         Entree::Action("OPTIONS RESEAU"),
     ]);
     items
@@ -1420,6 +1627,10 @@ enum Page {
     Manette,
     /// réseau filaire et Wi-Fi : scan à la demande, choix et connexion
     Reseau,
+    /// audio : sorties, entrées et applications qui émettent du son
+    Audio,
+    /// choix de la sortie d'une application (aller-retour depuis Audio)
+    AudioAppli,
 }
 
 /// Pages de premier niveau, dans l'ordre de L1/R1. Les sous-pages (une
@@ -1440,6 +1651,8 @@ impl Page {
                 | Page::Manettes
                 | Page::Manette
                 | Page::Reseau
+                | Page::Audio
+                | Page::AudioAppli
         )
     }
 }
@@ -1489,6 +1702,13 @@ impl Entree {
             Entree::Filaire(_) => "FILAIRE",
             Entree::Wifi(_) => "WIFI",
             Entree::ReseauVide => "AUCUN RESEAU",
+            Entree::AudioSortie(_) => "SORTIE AUDIO",
+            Entree::AudioEntree(_) => "ENTREE AUDIO",
+            Entree::AudioAppli(_) => "APPLICATION",
+            Entree::AudioMessage => "MESSAGE",
+            Entree::AudioAppliTitre => "SORTIE APPLICATION",
+            Entree::AudioSection(t) => t,
+            Entree::AudioVide(t) => t,
         }
     }
     /// ligne de réglage (curseur) plutôt qu'une action ponctuelle
@@ -1529,6 +1749,11 @@ impl Entree {
             Entree::ReseauMessage => 40,
             Entree::ReseauVide => 40,
             Entree::Filaire(_) | Entree::Wifi(_) => 66,
+            Entree::AudioMessage => 40,
+            Entree::AudioVide(_) => 40,
+            Entree::AudioAppliTitre => 84,
+            Entree::AudioSection(_) => 44,
+            Entree::AudioSortie(_) | Entree::AudioEntree(_) | Entree::AudioAppli(_) => 66,
             Entree::Volume
             | Entree::VolumeJeu
             | Entree::VolumeApp
@@ -1557,6 +1782,10 @@ impl Entree {
                 | Entree::ManetteTitre
                 | Entree::ReseauMessage
                 | Entree::ReseauVide
+                | Entree::AudioMessage
+                | Entree::AudioAppliTitre
+                | Entree::AudioSection(_)
+                | Entree::AudioVide(_)
         )
     }
 }
@@ -1942,6 +2171,17 @@ struct App {
     /// canal des évènements réseau (fils de fond → boucle principale)
     reseau_tx: std::sync::mpsc::Sender<network::Evenement>,
     reseau_rx: std::sync::mpsc::Receiver<network::Evenement>,
+    /* ---------- page AUDIO : sorties, entrées et applications ---------- */
+    /// lignes de la page AUDIO (ou du choix de sortie d'une application)
+    audio_items: Vec<Entree>,
+    /// dernière photographie audio (sorties, entrées, flux applicatifs)
+    audio_instantane: Option<audio::InstantaneAudio>,
+    /// applications regroupées par nom pour le routage
+    audio_groupes: Vec<audio::GroupeApplication>,
+    /// message d'étape, de succès ou d'erreur audio
+    audio_message: Option<(String, bool)>,
+    /// application dont on choisit la sortie (page AudioAppli)
+    audio_appli_nom: Option<String>,
     /// mode `--attente <fichier>` : overlay d'état du scan automatique (mode
     /// jeu sans manette), sans grab ni navigation.
     attente: bool,
@@ -2540,6 +2780,11 @@ impl App {
             reseau_invite: None,
             reseau_tx,
             reseau_rx,
+            audio_items: Vec::new(),
+            audio_instantane: None,
+            audio_groupes: Vec::new(),
+            audio_message: None,
+            audio_appli_nom: None,
             attente: false,
             attente_chemin: None,
             derniere_appli: None,
@@ -3065,6 +3310,7 @@ impl App {
             Page::Fenetres => &self.fen_items,
             Page::Manettes | Page::Manette => &self.manettes_items,
             Page::Reseau => &self.reseau_items,
+            Page::Audio | Page::AudioAppli => &self.audio_items,
         }
     }
 
@@ -4364,6 +4610,421 @@ impl App {
         }
     }
 
+    /* ---------- page AUDIO : sorties, entrées et applications (pactl) ---------- */
+
+    /// Reconstruit les lignes de la page AUDIO (ou du choix de sortie d'une
+    /// application). La sélection suit la même entrée quand elle existe
+    /// encore (l'insertion d'un message ne la déplace pas).
+    fn maj_audio_items(&mut self) {
+        let mut items = Vec::new();
+        if self.page == Page::AudioAppli {
+            items.push(Entree::AudioAppliTitre);
+            if self.audio_message.is_some() {
+                items.push(Entree::AudioMessage);
+            }
+            let sorties = self
+                .audio_instantane
+                .as_ref()
+                .map(|inst| inst.sorties.len())
+                .unwrap_or(0);
+            items.push(Entree::AudioSection("SORTIES"));
+            if sorties == 0 {
+                items.push(Entree::AudioVide("AUCUNE SORTIE AUDIO"));
+            }
+            for i in 0..sorties {
+                items.push(Entree::AudioSortie(i));
+            }
+        } else if self.audio_instantane.is_some() {
+            if self.audio_message.is_some() {
+                items.push(Entree::AudioMessage);
+            }
+            let (sorties, entrees) = {
+                let inst = self.audio_instantane.as_ref().unwrap();
+                (inst.sorties.len(), inst.entrees.len())
+            };
+            items.push(Entree::AudioSection("SORTIES"));
+            if sorties == 0 {
+                items.push(Entree::AudioVide("AUCUNE SORTIE AUDIO"));
+            }
+            for i in 0..sorties {
+                items.push(Entree::AudioSortie(i));
+            }
+            items.push(Entree::AudioSection("ENTRÉES"));
+            if entrees == 0 {
+                items.push(Entree::AudioVide("AUCUNE ENTREE AUDIO"));
+            }
+            for i in 0..entrees {
+                items.push(Entree::AudioEntree(i));
+            }
+            let groupes = self.audio_groupes.len();
+            items.push(Entree::AudioSection("APPLICATIONS"));
+            if groupes == 0 {
+                items.push(Entree::AudioVide("AUCUNE APPLICATION AUDIO"));
+            }
+            for i in 0..groupes {
+                items.push(Entree::AudioAppli(i));
+            }
+        } else {
+            if self.audio_message.is_some() {
+                items.push(Entree::AudioMessage);
+            }
+            items.push(Entree::AudioVide("AUDIO INDISPONIBLE"));
+        }
+        let ancien = self.audio_items.get(self.selected).copied();
+        self.audio_items = items;
+        if let Some(e) = ancien {
+            if let Some(pos) = self.audio_items.iter().position(|x| *x == e) {
+                self.selected = pos;
+            }
+        }
+        let n = self.audio_items.len();
+        if self.selected >= n {
+            self.selected = n.saturating_sub(1);
+        }
+        if n > 0 && !self.audio_items[self.selected].selectionnable() {
+            if let Some(i) = self.audio_items.iter().position(|e| e.selectionnable()) {
+                self.selected = i;
+            }
+        }
+    }
+
+    /// Ouvre la page OPTIONS AUDIO (accueil ou banc `--focus audio`).
+    fn entrer_audio(&mut self) {
+        self.arreter_audio();
+        self.page = Page::Audio;
+        self.pdep = None;
+        self.reg_top = 0;
+        self.selected = 0;
+        self.arme = None;
+        self.audio_instantane = None;
+        self.audio_groupes.clear();
+        self.audio_message = Some(("lecture de l'audio...".to_string(), false));
+        self.maj_audio_items();
+        self.rafraichir_audio();
+        self.selected = self.premier_action();
+        self.status = "OPTIONS AUDIO".to_string();
+        self.dirty = true;
+        println!("PAGE AUDIO");
+    }
+
+    fn arreter_audio(&mut self) {
+        self.audio_appli_nom = None;
+        self.audio_message = None;
+    }
+
+    fn quitter_audio_si_besoin(&mut self, ancienne: Page, nouvelle: Page) {
+        let dans = |p: Page| matches!(p, Page::Audio | Page::AudioAppli);
+        if dans(ancienne) && !dans(nouvelle) {
+            self.arreter_audio();
+            self.audio_items.clear();
+        }
+    }
+
+    /// Relit l'audio du poste (pactl, ~20 ms) et reconstruit la page si elle
+    /// est affichée. Appelé à l'entrée, après une action et une fois par
+    /// seconde tant que la page est visible (les flux applicatifs vont et
+    /// viennent pendant qu'on regarde la page).
+    fn rafraichir_audio(&mut self) {
+        let sur_page = matches!(self.page, Page::Audio | Page::AudioAppli);
+        match audio::lire_instantane() {
+            Ok(instantane) => {
+                let change = self.audio_instantane.as_ref() != Some(&instantane);
+                self.audio_instantane = Some(instantane);
+                self.audio_groupes = audio::grouper_applications(
+                    &self.audio_instantane.as_ref().unwrap().applications,
+                );
+                let mut reconstruire = change;
+                if self
+                    .audio_message
+                    .as_ref()
+                    .is_some_and(|(texte, _)| texte.starts_with("lecture de l'audio"))
+                {
+                    self.audio_message = None;
+                    reconstruire = true;
+                }
+                if self.page == Page::AudioAppli {
+                    let disparue = self.audio_appli_nom.as_ref().is_some_and(|nom| {
+                        !self.audio_groupes.iter().any(|g| &g.nom == nom)
+                    });
+                    if disparue {
+                        if let Some(nom) = self.audio_appli_nom.take() {
+                            self.page = Page::Audio;
+                            self.audio_message =
+                                Some((format!("application terminée : {nom}"), false));
+                            reconstruire = true;
+                            println!("AUDIO appli disparue {nom}");
+                        }
+                    }
+                }
+                if sur_page && reconstruire {
+                    self.maj_audio_items();
+                    self.dirty = true;
+                }
+                if change {
+                    if let Some(inst) = &self.audio_instantane {
+                        println!(
+                            "AUDIO ETAT sorties={} entrees={} applis={} defaut={}",
+                            inst.sorties.len(),
+                            inst.entrees.len(),
+                            inst.applications.len(),
+                            inst.sortie_defaut
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                if sur_page {
+                    let message = format!("audio : {err}");
+                    if self.audio_message.as_ref() != Some(&(message.clone(), true)) {
+                        println!("AUDIO erreur: {err}");
+                        self.audio_message = Some((message, true));
+                        self.maj_audio_items();
+                        self.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ouvre la page de choix de sortie pour une application.
+    fn entrer_audio_appli(&mut self, idx: usize) {
+        let Some(groupe) = self.audio_groupes.get(idx).cloned() else {
+            return;
+        };
+        self.audio_appli_nom = Some(groupe.nom.clone());
+        self.page = Page::AudioAppli;
+        self.pdep = None;
+        self.reg_top = 0;
+        self.arme = None;
+        self.audio_message = None;
+        self.maj_audio_items();
+        let mut sel = self.premier_action();
+        if let (Some(sink), Some(inst)) = (groupe.sink, self.audio_instantane.as_ref()) {
+            if let Some(pos) = self.audio_items.iter().position(|e| match e {
+                Entree::AudioSortie(i) => inst.sorties.get(*i).is_some_and(|s| s.index == sink),
+                _ => false,
+            }) {
+                sel = pos;
+            }
+        }
+        self.selected = sel;
+        self.status = format!("SORTIE: {}", groupe.nom);
+        self.dirty = true;
+        println!("PAGE AUDIO APPLI {} (sink={:?})", groupe.nom, groupe.sink);
+    }
+
+    /// Retour de la page de choix de sortie vers OPTIONS AUDIO, curseur sur
+    /// l'application quittée.
+    fn retour_audio(&mut self) {
+        let nom = self.audio_appli_nom.take();
+        self.page = Page::Audio;
+        self.pdep = None;
+        self.reg_top = 0;
+        self.arme = None;
+        self.maj_audio_items();
+        if let Some(nom) = nom {
+            if let Some(idx) = self.audio_groupes.iter().position(|g| g.nom == nom) {
+                if let Some(pos) = self
+                    .audio_items
+                    .iter()
+                    .position(|e| *e == Entree::AudioAppli(idx))
+                {
+                    self.selected = pos;
+                }
+            }
+            self.status = "OPTIONS AUDIO".to_string();
+        }
+        println!("AUDIO retour application");
+    }
+
+    /// Place le curseur sur une sortie précise après reconstruction.
+    fn audio_selectionner_sortie(&mut self, nom: &str) {
+        let idx = self.audio_instantane.as_ref().and_then(|inst| {
+            inst.sorties.iter().position(|s| s.name == nom)
+        });
+        if let Some(idx) = idx {
+            self.maj_audio_items();
+            if let Some(pos) = self
+                .audio_items
+                .iter()
+                .position(|e| *e == Entree::AudioSortie(idx))
+            {
+                self.selected = pos;
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn audio_selectionner_entree(&mut self, nom: &str) {
+        let idx = self.audio_instantane.as_ref().and_then(|inst| {
+            inst.entrees.iter().position(|e| e.name == nom)
+        });
+        if let Some(idx) = idx {
+            self.maj_audio_items();
+            if let Some(pos) = self
+                .audio_items
+                .iter()
+                .position(|e| *e == Entree::AudioEntree(idx))
+            {
+                self.selected = pos;
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// A sur une sortie : par défaut sur la page AUDIO, destination de
+    /// l'application ouverte sur la page SORTIE.
+    fn audio_activer_sortie(&mut self, idx: usize) {
+        let Some(sortie) = self
+            .audio_instantane
+            .as_ref()
+            .and_then(|inst| inst.sorties.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        let ttf = self.police.is_some();
+        let libelle = texte_dynamique(ttf, &sortie.libelle());
+        if self.page == Page::AudioAppli {
+            let Some(nom) = self.audio_appli_nom.clone() else {
+                self.retour_audio();
+                return;
+            };
+            let Some(groupe) = self
+                .audio_groupes
+                .iter()
+                .find(|g| g.nom == nom)
+                .cloned()
+            else {
+                self.retour_audio();
+                return;
+            };
+            if groupe.sink == Some(sortie.index) {
+                self.status = format!("{nom}: DEJA SUR CETTE SORTIE");
+                self.audio_message =
+                    Some((format!("{nom} : déjà sur {libelle}"), false));
+                self.maj_audio_items();
+                self.dirty = true;
+                return;
+            }
+            let indices = groupe.indices.clone();
+            match audio::deplacer_flux(&indices, &sortie.name) {
+                Ok(_) => {
+                    println!(
+                        "AUDIO APPLI {nom} -> {} ({})",
+                        sortie.libelle(),
+                        sortie.name
+                    );
+                    self.audio_message =
+                        Some((format!("{nom} : {libelle}"), false));
+                    self.rafraichir_audio();
+                    self.retour_audio();
+                    self.status = format!("{nom}: {libelle}");
+                }
+                Err(err) => {
+                    println!("AUDIO FIN appli={nom} erreur={err}");
+                    self.audio_message = Some((format!("{nom} : {err}"), true));
+                    self.maj_audio_items();
+                    self.status = format!("AUDIO KO: {err}");
+                    self.dirty = true;
+                }
+            }
+            return;
+        }
+        let (defaut, ancien_index) = self
+            .audio_instantane
+            .as_ref()
+            .map(|inst| {
+                (
+                    inst.sortie_defaut.clone(),
+                    inst.sorties
+                        .iter()
+                        .find(|s| s.name == inst.sortie_defaut)
+                        .map(|s| s.index),
+                )
+            })
+            .unwrap_or((String::new(), None));
+        if defaut == sortie.name {
+            self.status = "DEJA PAR DEFAUT".to_string();
+            self.audio_message =
+                Some((format!("{libelle} : déjà par défaut"), false));
+            self.maj_audio_items();
+            self.dirty = true;
+            return;
+        }
+        println!("AUDIO ACTION sortie={} ({})", sortie.libelle(), sortie.name);
+        match audio::definir_sortie_defaut(&sortie.name, ancien_index) {
+            Ok(ok) => {
+                self.status = format!("SORTIE: {libelle}");
+                self.audio_message =
+                    Some((format!("{libelle} : {ok}"), false));
+                self.rafraichir_audio();
+                self.audio_selectionner_sortie(&sortie.name);
+                println!("AUDIO FIN sortie={} ok={ok}", sortie.name);
+            }
+            Err(err) => {
+                println!("AUDIO FIN sortie={} erreur={err}", sortie.name);
+                self.status = format!("AUDIO KO: {err}");
+                self.audio_message = Some((format!("{libelle} : {err}"), true));
+                self.maj_audio_items();
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// A sur une entrée : entrée par défaut du poste.
+    fn audio_activer_entree(&mut self, idx: usize) {
+        let Some(entree) = self
+            .audio_instantane
+            .as_ref()
+            .and_then(|inst| inst.entrees.get(idx))
+            .cloned()
+        else {
+            return;
+        };
+        let ttf = self.police.is_some();
+        let libelle = texte_dynamique(ttf, &entree.libelle());
+        let (defaut, ancien_index) = self
+            .audio_instantane
+            .as_ref()
+            .map(|inst| {
+                (
+                    inst.entree_defaut.clone(),
+                    inst.entrees
+                        .iter()
+                        .find(|e| e.name == inst.entree_defaut)
+                        .map(|e| e.index),
+                )
+            })
+            .unwrap_or((String::new(), None));
+        if defaut == entree.name {
+            self.status = "DEJA PAR DEFAUT".to_string();
+            self.audio_message =
+                Some((format!("{libelle} : déjà par défaut"), false));
+            self.maj_audio_items();
+            self.dirty = true;
+            return;
+        }
+        println!("AUDIO ACTION entree={} ({})", entree.libelle(), entree.name);
+        match audio::definir_entree_defaut(&entree.name, ancien_index) {
+            Ok(ok) => {
+                self.status = format!("ENTREE: {libelle}");
+                self.audio_message =
+                    Some((format!("{libelle} : {ok}"), false));
+                self.rafraichir_audio();
+                self.audio_selectionner_entree(&entree.name);
+                println!("AUDIO FIN entree={} ok={ok}", entree.name);
+            }
+            Err(err) => {
+                println!("AUDIO FIN entree={} erreur={err}", entree.name);
+                self.status = format!("AUDIO KO: {err}");
+                self.audio_message = Some((format!("{libelle} : {err}"), true));
+                self.maj_audio_items();
+                self.dirty = true;
+            }
+        }
+    }
+
     /// Lit l'état du scan automatique pour l'overlay `--attente`.
     fn rafraichir_attente(&mut self) {
         if self.scan_vu_at.elapsed() < Duration::from_millis(150) {
@@ -4399,7 +5060,12 @@ impl App {
     fn page_cycle(&self) -> usize {
         let base = match self.page {
             Page::Fenetres | Page::Fenetre => self.fen_retour,
-            Page::Categorie(_) | Page::Manettes | Page::Manette => Page::Accueil,
+            Page::Categorie(_)
+            | Page::Manettes
+            | Page::Manette
+            | Page::Reseau
+            | Page::Audio
+            | Page::AudioAppli => Page::Accueil,
             p => p,
         };
         ORDRE_PAGES.iter().position(|p| *p == base).unwrap_or(0)
@@ -5139,7 +5805,14 @@ impl App {
             | Entree::ReseauMessage
             | Entree::Filaire(_)
             | Entree::Wifi(_)
-            | Entree::ReseauVide => {}
+            | Entree::ReseauVide
+            | Entree::AudioSortie(_)
+            | Entree::AudioEntree(_)
+            | Entree::AudioAppli(_)
+            | Entree::AudioMessage
+            | Entree::AudioAppliTitre
+            | Entree::AudioSection(_)
+            | Entree::AudioVide(_) => {}
         }
     }
 
@@ -5805,7 +6478,9 @@ impl App {
                     Page::Categorie(_)
                     | Page::Manettes
                     | Page::Manette
-                    | Page::Reseau => Page::Accueil,
+                    | Page::Reseau
+                    | Page::Audio
+                    | Page::AudioAppli => Page::Accueil,
                     p => p,
                 };
                 let i = ORDRE_PAGES.iter().position(|p| *p == base).unwrap_or(0) as i32;
@@ -5873,6 +6548,28 @@ impl App {
                 self.arme = None;
                 self.status = "RETOUR".to_string();
                 println!("FENETRES retour {:?}", self.page);
+            }
+            Action::Cancel if self.page == Page::AudioAppli => {
+                self.retour_audio();
+            }
+            Action::Cancel if self.page == Page::Audio => {
+                self.arreter_audio();
+                self.audio_items.clear();
+                self.page = Page::Accueil;
+                self.pdep = None;
+                self.reg_top = 0;
+                self.arme = None;
+                self.selected = self
+                    .accueil
+                    .iter()
+                    .position(|e| *e == Entree::Action("OPTIONS AUDIO"))
+                    .unwrap_or(0);
+                self.status = if self.console {
+                    "MENU SYSTEME".to_string()
+                } else {
+                    "MENU: CATEGORIES".to_string()
+                };
+                println!("AUDIO retour");
             }
             Action::Cancel if self.page == Page::Reseau => {
                 self.arreter_reseau();
@@ -6010,6 +6707,7 @@ impl App {
         }
         self.quitter_manettes_si_besoin(ancienne, p);
         self.quitter_reseau_si_besoin(ancienne, p);
+        self.quitter_audio_si_besoin(ancienne, p);
         self.pdep = Some((ancienne, p, Instant::now(), sens));
         self.page = p;
         self.selected = if p == Page::Fenetres {
@@ -6028,6 +6726,8 @@ impl App {
             Page::Manettes => "MANETTES".to_string(),
             Page::Manette => "MANETTE".to_string(),
             Page::Reseau => "OPTIONS RESEAU".to_string(),
+            Page::Audio => "OPTIONS AUDIO".to_string(),
+            Page::AudioAppli => "SORTIE APPLICATION".to_string(),
         };
         println!("PAGE {:?} sens={sens}", p);
     }
@@ -6482,6 +7182,7 @@ impl App {
                 nom: "gwine".to_string(),
                 pourcent: 80,
                 mute: false,
+                sink: 0,
             });
             self.son_app = Some(audio::Flux {
                 index: 9002,
@@ -6489,6 +7190,7 @@ impl App {
                 nom: "VacuumTube".to_string(),
                 pourcent: 35,
                 mute: false,
+                sink: 0,
             });
             return;
         }
@@ -6576,10 +7278,17 @@ impl App {
             | Entree::ManettesVide
             | Entree::ManetteTitre
             | Entree::ReseauMessage
-            | Entree::ReseauVide => {}
+            | Entree::ReseauVide
+            | Entree::AudioMessage
+            | Entree::AudioAppliTitre
+            | Entree::AudioSection(_)
+            | Entree::AudioVide(_) => {}
             Entree::ScanReseau => self.reseau_scanner(),
             Entree::Filaire(i) => self.reseau_activer_filaire(i),
             Entree::Wifi(i) => self.reseau_activer_wifi(i),
+            Entree::AudioSortie(i) => self.audio_activer_sortie(i),
+            Entree::AudioEntree(i) => self.audio_activer_entree(i),
+            Entree::AudioAppli(i) => self.entrer_audio_appli(i),
             Entree::ScanManettes => {
                 if self.manettes_scan_en_cours {
                     self.arreter_scan_manettes(true);
@@ -6831,6 +7540,7 @@ impl App {
                     self.request_close();
                 }
                 "MANETTES BLUETOOTH" => self.entrer_manettes(),
+                "OPTIONS AUDIO" => self.entrer_audio(),
                 "OPTIONS RESEAU" => self.entrer_reseau(),
                 "RECHERCHER UNE MANETTE" => self.demarrer_scan_manuel(),
                 "ARRETER LE SCAN" => self.arreter_scan_manuel(),
@@ -7641,6 +8351,149 @@ impl App {
         cv.text_fit(x_droite - w, y, s, scale, color, w + 6);
     }
 
+    /// Tuile d'icône (36 px) d'une ligne audio : fond ardoise + pictogramme
+    /// accent, ou fond vert sombre + pictogramme vert pour l'élément actif.
+    fn tuile_audio(&self, cv: &mut Canvas, x: i32, y: i32, genre: GenreAudio, actif: bool) {
+        let th = self.th;
+        let (fond, fg) = if actif {
+            (th.carte_icone_actif, th.ok)
+        } else {
+            (th.carte_icone, th.accent)
+        };
+        cv.rrect(x, y, 36, 36, 11, fond);
+        match genre {
+            GenreAudio::Sortie => dessiner_haut_parleur(cv, x + 6, y + 6, fg),
+            GenreAudio::Hdmi => dessiner_ecran(cv, x + 6, y + 6, fg, fond),
+            GenreAudio::Entree => dessiner_micro(cv, x + 6, y + 6, fg),
+            GenreAudio::Appli => dessiner_note(cv, x + 6, y + 6, fg),
+            GenreAudio::Manette => dessiner_manette(cv, x + 6, y + 6, fg, fond),
+        }
+    }
+
+    /// Pastille d'action ou d'état à la droite d'une ligne audio : bouton
+    /// plein accent (« Définir », « Choisir ») ou badge vert (« Défaut »).
+    /// Retourne sa largeur.
+    fn pastille_audio(
+        &self,
+        cv: &mut Canvas,
+        x_droite: i32,
+        y_centre: i32,
+        texte: &str,
+        fond: u32,
+        couleur: u32,
+    ) -> i32 {
+        let ttf = self.police.is_some();
+        let label = texte_dynamique(ttf, texte);
+        let h = 26;
+        let w = cv.largeur_brut(&label, 2) + 16;
+        let x = x_droite - w;
+        let y = y_centre - h / 2;
+        cv.rrect(x, y, w, h, h / 2, fond);
+        cv.text_brut(x + 8, y + 6, &label, 2, couleur);
+        w
+    }
+
+    /// Pastille d'une ligne audio selon l'action : bouton accent si action,
+    /// badge vert si l'élément est actif.
+    fn pastille_action_audio(
+        &self,
+        cv: &mut Canvas,
+        x_droite: i32,
+        y_centre: i32,
+        action: Option<(&str, bool)>,
+    ) -> i32 {
+        let th = self.th;
+        let Some((label, etat)) = action else {
+            return 0;
+        };
+        let (fond, couleur) = if etat {
+            (th.ok, th.pastille_action_txt)
+        } else {
+            (th.accent, th.pastille_action_txt)
+        };
+        self.pastille_audio(cv, x_droite, y_centre, label, fond, couleur)
+    }
+
+    /// Ligne de section audio : barre d'accent, libellé en petites capitales
+    /// et filet qui s'efface vers la droite.
+    fn section_audio(&self, cv: &mut Canvas, px0: i32, pad: i32, inner: i32, y: i32, titre: &str) {
+        let th = self.th;
+        let ttf = self.police.is_some();
+        let label = texte_dynamique(ttf, titre);
+        cv.rrect(px0 + pad + 2, y + 14, 4, 16, 2, th.accent);
+        let w = cv.largeur_brut(&label, 2);
+        cv.text_brut(px0 + pad + 16, y + 15, &label, 2, th.dim);
+        let x_filet = px0 + pad + 16 + w + 12;
+        let x_fin = px0 + pad + inner;
+        cv.filet_fondu(x_filet, y + 22, (x_fin - x_filet).max(0), 0x70, th.accent);
+    }
+
+    /// Ligne de matériel audio (sortie, entrée, application) : tuile d'icône,
+    /// titre, détail et pastille d'état/action. MODERNE garde le titre sur
+    /// toute la largeur et pose la pastille sur la ligne de détail ; RETRO,
+    /// à chasse fixe, la pose sur la ligne de titre et garde le détail entier.
+    #[allow(clippy::too_many_arguments)]
+    fn ligne_audio(
+        &self,
+        cv: &mut Canvas,
+        px0: i32,
+        pad: i32,
+        inner: i32,
+        y: i32,
+        sel: bool,
+        genre: GenreAudio,
+        titre: &str,
+        detail: &str,
+        actif: bool,
+        action: Option<(&str, bool)>,
+    ) {
+        let th = self.th;
+        let ttf = self.police.is_some();
+        let (cc_txt, cc_dim) = (th.sur(th.txt, sel), th.sur(th.dim, sel));
+        let tx = px0 + pad + 46;
+        let x_droite = px0 + pad + inner;
+        let large = inner - 42;
+        let titre = texte_dynamique(ttf, titre);
+        let detail = texte_dynamique(ttf, detail);
+        self.tuile_audio(cv, px0 + pad + 2, y + 2, genre, actif);
+
+        if ttf {
+            if detail.is_empty() {
+                // sans détail : si le titre tient à l'échelle 3 à côté de la
+                // pastille, tout s'aligne sur une seule ligne centrée ; sinon
+                // (nom très long) titre pleine largeur et pastille en dessous
+                let wp = action
+                    .map(|(l, _)| cv.largeur_brut(&texte_dynamique(true, l), 2) + 16)
+                    .unwrap_or(0);
+                let max_inline = large - if wp > 0 { wp + 8 } else { 0 };
+                if cv.largeur_brut(&titre, 3) <= max_inline {
+                    cv.text_brut(tx, y + 10, &titre, 3, cc_txt);
+                    self.pastille_action_audio(cv, x_droite, y + 20, action);
+                } else {
+                    cv.text_reduit_brut(tx, y, &titre, 3, 2, cc_txt, large);
+                    self.pastille_action_audio(cv, x_droite, y + 33, action);
+                }
+            } else {
+                // titre pleine largeur ; la pastille va sur la ligne de détail
+                cv.text_reduit_brut(tx, y, &titre, 3, 2, cc_txt, large);
+                let wp = self.pastille_action_audio(cv, x_droite, y + 33, action);
+                let max_detail = large - if wp > 0 { wp + 8 } else { 0 };
+                cv.text_fit_brut(tx, y + 27, &detail, 2, cc_dim, max_detail.max(60));
+            }
+        } else if detail.is_empty() {
+            // RETRO : ligne unique centrée quand il n'y a pas de détail
+            let wp = self.pastille_action_audio(cv, x_droite, y + 19, action);
+            let max_titre = large - if wp > 0 { wp + 8 } else { 0 };
+            cv.text_fit_brut(tx, y + 12, &titre, 2, cc_txt, max_titre.max(60));
+        } else {
+            // RETRO : pastille sur la ligne de titre, détail sur toute la largeur
+            let wp = self.pastille_action_audio(cv, x_droite, y + 7, action);
+            let max_titre = large - if wp > 0 { wp + 8 } else { 0 };
+            cv.text_fit_brut(tx, y, &titre, 2, cc_txt, max_titre.max(60));
+            cv.text_fit_brut(tx, y + 28, &detail, 2, cc_dim, large);
+        }
+    }
+
     /// Taille du logo rendu : `(largeur, hauteur)`, ratio conservé, hauteur
     /// plafonnée à [`LOGO_MAX_H`], largeur bornée à la largeur utile du
     /// panneau. `(0, 0)` sans logo (aucun jeu glauncher actif, visuel absent).
@@ -7864,6 +8717,8 @@ impl App {
             Page::Manettes => "MANETTES",
             Page::Manette => "MANETTE",
             Page::Reseau => "OPTIONS RESEAU",
+            Page::Audio => "OPTIONS AUDIO",
+            Page::AudioAppli => "SORTIE",
         };
         let th = self.th;
         // titre **centré**, un filet qui s'efface de chaque côté : on lit la
@@ -8139,8 +8994,10 @@ impl App {
                     // les lignes qui ouvrent une page (manettes, réseau) portent
                     // le même chevron que les catégories : on voit qu'il y a un
                     // niveau derrière
-                    let sous_menu =
-                        matches!(nom, "MANETTES BLUETOOTH" | "OPTIONS RESEAU");
+                    let sous_menu = matches!(
+                        nom,
+                        "MANETTES BLUETOOTH" | "OPTIONS AUDIO" | "OPTIONS RESEAU"
+                    );
                     // l'entrée d'enregistrement n'a qu'un sens (le buffer de
                     // replay tourne à côté s'il est lancé : sa sauvegarde a sa
                     // propre ligne, plus haut)
@@ -8256,6 +9113,9 @@ impl App {
                 Entree::Titre(t) => {
                     cv.text_fit(px0 + pad + 36, y + 8, t, 2, cc_dim, inner - 36);
                 }
+                Entree::AudioSection(t) => {
+                    self.section_audio(&mut cv, px0, pad, inner, y, t);
+                }
                 // état dynamique du scan Bluetooth manuel (menu bloqué)
                 Entree::ScanEtat => {
                     let txt = self.scan_libelle();
@@ -8309,7 +9169,7 @@ impl App {
                         let action = occupe.is_none().then(|| {
                             let act = gablue_pads::action_pour(a);
                             (act != gablue_pads::Action::Aucune).then(|| {
-                                texte_reseau(ttf, gablue_pads::libelle_action(act))
+                                texte_dynamique(ttf, gablue_pads::libelle_action(act))
                             })
                         }).flatten();
                         // jauge de batterie à gauche du détail (largeur 24 + ergot)
@@ -8431,7 +9291,7 @@ impl App {
                 Entree::ReseauMessage => {
                     if let Some((msg, erreur)) = &self.reseau_message {
                         let c = if *erreur { cc_warn } else { cc_ok };
-                        let txt = texte_reseau(self.police.is_some(), msg);
+                        let txt = texte_dynamique(self.police.is_some(), msg);
                         cv.text_reduit(px0 + pad + 36, y + 4, &txt, 2, 2, c, inner - 36);
                     }
                 }
@@ -8449,7 +9309,7 @@ impl App {
                         // action courte et alignée à droite de la 1re ligne :
                         // elle ne se retrouve plus tronquée en bout de détail
                         let action = occupe.is_none().then(|| {
-                            texte_reseau(
+                            texte_dynamique(
                                 ttf,
                                 network::libelle_action_filaire(
                                     network::action_filaire(interface),
@@ -8460,7 +9320,7 @@ impl App {
                             Some(a) => inner - 36 - cv.largeur(a, 2) - 16,
                             None => inner - 36,
                         };
-                        let titre = texte_reseau(ttf, &format!("Filaire {}", interface.device));
+                        let titre = texte_dynamique(ttf, &format!("Filaire {}", interface.device));
                         let c_titre = if interface.connecte { cc_ok } else { color };
                         cv.text_fit(px0 + pad + 36, y, &titre, 3, c_titre, max_titre.max(80));
                         if let Some(a) = action {
@@ -8468,14 +9328,14 @@ impl App {
                             self.valeur_droite(&mut cv, px0 + pad + inner, y + 4, &a, 2, c_action);
                         }
                         let (detail, c_detail) = if let Some((_, etape)) = occupe {
-                            (texte_reseau(ttf, etape), cc_ok)
+                            (texte_dynamique(ttf, etape), cc_ok)
                         } else if interface.connecte {
                             (
-                                texte_reseau(ttf, &format!("connecté - {}", interface.adresse())),
+                                texte_dynamique(ttf, &format!("connecté - {}", interface.adresse())),
                                 cc_ok,
                             )
                         } else {
-                            (texte_reseau(ttf, "déconnecté"), cc_dim)
+                            (texte_dynamique(ttf, "déconnecté"), cc_dim)
                         };
                         cv.text_fit(px0 + pad + 36, y + 34, &detail, 2, c_detail, inner - 36);
                     } else {
@@ -8501,7 +9361,7 @@ impl App {
                             .as_ref()
                             .filter(|(cible, _)| cible == &reseau.ssid);
                         let action = occupe.is_none().then(|| {
-                            texte_reseau(
+                            texte_dynamique(
                                 ttf,
                                 network::libelle_action_wifi(network::action_wifi(reseau)),
                             )
@@ -8537,7 +9397,7 @@ impl App {
                             cv.rrect(x_barres + b * 8, y + 47 - hb, 5, hb, 1, c);
                         }
                         let (detail, c_detail) = if let Some((_, etape)) = occupe {
-                            (texte_reseau(ttf, etape), cc_ok)
+                            (texte_dynamique(ttf, etape), cc_ok)
                         } else {
                             let securite = if reseau.securite.is_empty()
                                 || reseau.securite == "--"
@@ -8552,7 +9412,7 @@ impl App {
                                 format!("{}% - {securite}", reseau.signal)
                             };
                             (
-                                texte_reseau(ttf, &d),
+                                texte_dynamique(ttf, &d),
                                 if reseau.connecte { cc_ok } else { cc_dim },
                             )
                         };
@@ -8585,6 +9445,213 @@ impl App {
                         _ => "AUCUN RESEAU WIFI",
                     };
                     cv.text_fit(px0 + pad + 36, y + 4, txt, 2, cc_dim, inner - 36);
+                }
+                Entree::AudioMessage => {
+                    if let Some((msg, erreur)) = &self.audio_message {
+                        let c = if *erreur { cc_warn } else { cc_ok };
+                        let txt = texte_dynamique(self.police.is_some(), msg);
+                        cv.rrect(px0 + pad + 2, y + 2, inner - 4, 32, 10, th.carte_icone);
+                        cv.rrect(px0 + pad + 12, y + 15, 6, 6, 3, c);
+                        cv.text_reduit_brut(px0 + pad + 26, y + 10, &txt, 2, 2, c, inner - 42);
+                    }
+                }
+                Entree::AudioVide(label) => {
+                    cv.text_fit(px0 + pad + 8, y + 4, label, 2, cc_dim, inner - 16);
+                }
+                Entree::AudioAppliTitre => {
+                    let ttf = self.police.is_some();
+                    let nom = texte_dynamique(
+                        ttf,
+                        self.audio_appli_nom.as_deref().unwrap_or("application"),
+                    );
+                    let (dest, c_dest) = match self
+                        .audio_groupes
+                        .iter()
+                        .find(|g| Some(&g.nom) == self.audio_appli_nom.as_ref())
+                    {
+                        Some(groupe) => match groupe.sink {
+                            Some(idx_sink) => {
+                                let d = self
+                                    .audio_instantane
+                                    .as_ref()
+                                    .and_then(|inst| {
+                                        inst.sorties.iter().find(|s| s.index == idx_sink)
+                                    })
+                                    .map(|s| s.libelle())
+                                    .unwrap_or_else(|| "sortie inconnue".to_string());
+                                (format!("Sortie : {d}"), cc_dim)
+                            }
+                            None => ("Plusieurs sorties".to_string(), cc_dim),
+                        },
+                        None => ("Application disparue".to_string(), cc_warn),
+                    };
+                    let cx = px0 + pad - 8;
+                    let cw = inner + 16;
+                    cv.rrect(cx, y + 2, cw, 68, 16, th.carte_bord);
+                    cv.rrect_v(cx + 1, y + 3, cw - 2, 66, 15, th.carte_haut, th.carte_bas);
+                    self.tuile_audio(&mut cv, px0 + pad + 2, y + 18, GenreAudio::Appli, false);
+                    let tx = px0 + pad + 46;
+                    cv.text_reduit_brut(tx, y + 16, &nom, 3, 2, th.txt, inner - 42);
+                    cv.text_fit_brut(
+                        tx,
+                        y + 42,
+                        &texte_dynamique(ttf, &dest),
+                        2,
+                        c_dest,
+                        inner - 42,
+                    );
+                }
+                Entree::AudioSortie(idx) => {
+                    if let Some(sortie) = self
+                        .audio_instantane
+                        .as_ref()
+                        .and_then(|inst| inst.sorties.get(idx))
+                    {
+                        let inst = self.audio_instantane.as_ref().unwrap();
+                        let dans_appli = self.page == Page::AudioAppli;
+                        let actuelle = if dans_appli {
+                            self.audio_groupes
+                                .iter()
+                                .find(|g| Some(&g.nom) == self.audio_appli_nom.as_ref())
+                                .and_then(|g| g.sink)
+                                == Some(sortie.index)
+                        } else {
+                            sortie.name == inst.sortie_defaut
+                        };
+                        let action = if actuelle {
+                            (if dans_appli { "Actuelle" } else { "Défaut" }, true)
+                        } else if dans_appli {
+                            ("Choisir", false)
+                        } else {
+                            ("Définir", false)
+                        };
+                        let genre = if audio_est_manette(&[
+                            &sortie.name,
+                            &sortie.description,
+                            &sortie.device,
+                        ]) {
+                            GenreAudio::Manette
+                        } else if sortie.port_hdmi().is_some() {
+                            GenreAudio::Hdmi
+                        } else {
+                            GenreAudio::Sortie
+                        };
+                        self.ligne_audio(
+                            &mut cv,
+                            px0,
+                            pad,
+                            inner,
+                            y,
+                            sel,
+                            genre,
+                            &sortie.libelle(),
+                            &sortie.detail(),
+                            actuelle,
+                            Some(action),
+                        );
+                    } else {
+                        cv.text_fit(
+                            px0 + pad + 56,
+                            y,
+                            "SORTIE DISPARUE",
+                            3,
+                            cc_warn,
+                            inner - 56,
+                        );
+                    }
+                }
+                Entree::AudioEntree(idx) => {
+                    if let Some(entree) = self
+                        .audio_instantane
+                        .as_ref()
+                        .and_then(|inst| inst.entrees.get(idx))
+                    {
+                        let inst = self.audio_instantane.as_ref().unwrap();
+                        let defaut = entree.name == inst.entree_defaut;
+                        let action = if defaut {
+                            ("Défaut", true)
+                        } else {
+                            ("Définir", false)
+                        };
+                        let genre = if audio_est_manette(&[
+                            &entree.name,
+                            &entree.description,
+                            &entree.device,
+                        ]) {
+                            GenreAudio::Manette
+                        } else {
+                            GenreAudio::Entree
+                        };
+                        self.ligne_audio(
+                            &mut cv,
+                            px0,
+                            pad,
+                            inner,
+                            y,
+                            sel,
+                            genre,
+                            &entree.libelle(),
+                            &entree.detail(),
+                            defaut,
+                            Some(action),
+                        );
+                    } else {
+                        cv.text_fit(
+                            px0 + pad + 56,
+                            y,
+                            "ENTREE DISPARUE",
+                            3,
+                            cc_warn,
+                            inner - 56,
+                        );
+                    }
+                }
+                Entree::AudioAppli(idx) => {
+                    if let Some(groupe) = self.audio_groupes.get(idx) {
+                        let ttf = self.police.is_some();
+                        let action = self
+                            .audio_instantane
+                            .as_ref()
+                            .is_some_and(|inst| !inst.sorties.is_empty())
+                            .then_some(("Choisir", false));
+                        let mut detail = match groupe.sink {
+                            Some(idx_sink) => self
+                                .audio_instantane
+                                .as_ref()
+                                .and_then(|inst| {
+                                    inst.sorties.iter().find(|s| s.index == idx_sink)
+                                })
+                                .map(|s| format!("Vers {}", s.libelle()))
+                                .unwrap_or_else(|| "Sortie inconnue".to_string()),
+                            None => "Plusieurs sorties".to_string(),
+                        };
+                        if groupe.mute {
+                            detail.push_str(" - muet");
+                        }
+                        let _ = ttf;
+                        self.ligne_audio(
+                            &mut cv,
+                            px0,
+                            pad,
+                            inner,
+                            y,
+                            sel,
+                            GenreAudio::Appli,
+                            &groupe.nom,
+                            &detail,
+                            false,
+                            action,
+                        );
+                    } else {
+                        cv.text_fit(
+                            px0 + pad + 56,
+                            y,
+                            "APPLICATION DISPARUE",
+                            3,
+                            cc_warn,
+                            inner - 56,
+                        );
+                    }
                 }
                 Entree::Qualite => self.ligne_gradee(
                     &mut cv, px0, pad, inner, y, "QUALITE", color,
@@ -10593,13 +11660,14 @@ if (l.length) {
 "#;
 
 /// Sigles qui restent en capitales dans les libellés de MODERNE.
-const SIGLES: [&str; 13] = [
+const SIGLES: [&str; 14] = [
     "fps", "vrr", "tv", "hud", "rec", "usb", "bt", "ok", "dpad", "l1", "r1", "l2", "r2",
+    "hdmi",
 ];
 
 /// Mots accentués (le source est en capitales ASCII, la TTF sait afficher les
 /// accents ; sans ça « FENETRE » et « DUREE » restent fautifs en français).
-const ACCENTS: [(&str, &str); 45] = [
+const ACCENTS: [(&str, &str); 50] = [
     ("fenetre", "fenêtre"),
     ("fenetres", "Fenêtres"),
     ("duree", "durée"),
@@ -10645,6 +11713,11 @@ const ACCENTS: [(&str, &str); 45] = [
     ("securite", "sécurité"),
     ("annule", "annulé"),
     ("annulee", "annulée"),
+    ("entree", "entrée"),
+    ("entrees", "entrées"),
+    ("audio", "audio"),
+    ("terminee", "terminée"),
+    ("deplace", "déplacé"),
 ];
 
 /// Axe evdev → −1..1 (0 au centre), d'après la plage réelle du périphérique.
@@ -11403,6 +12476,11 @@ fn main() {
                 app.entrer_reseau();
                 println!("FOCUS reseau");
                 focus_force = true;
+            } else if f == "audio" {
+                // page audio : sorties, entrées, applications (banc `--focus audio`)
+                app.entrer_audio();
+                println!("FOCUS audio");
+                focus_force = true;
             } else if f == "accueil" {
                 // menu des catégories : la page d'ouverture est imposée, sinon la
                 // boucle bascule sur APPLICATIONS faute de fenêtre active
@@ -11591,6 +12669,15 @@ fn main() {
         app.rafraichir_manettes();
         // page RESEAU : évènements nmcli des fils de fond (instantanés, actions)
         app.rafraichir_reseau();
+        // page AUDIO : relue une fois par seconde tant qu'elle est visible
+        // (pactl est rapide ; les flux applicatifs changent seuls)
+        if app.visible
+            && !app.attente
+            && matches!(app.page, Page::Audio | Page::AudioAppli)
+            && app.last_scan.elapsed() > Duration::from_millis(1000)
+        {
+            app.rafraichir_audio();
+        }
         // maintien de Home : vérifié à chaque tour (poll 100 ms au repos)
         app.surveiller_home();
         app.surveiller_inactivite();
@@ -11933,6 +13020,7 @@ mod tests {
             nom: nom.to_string(),
             pourcent: 80,
             mute: false,
+            sink: 0,
         };
         let liste = vec![
             flux(10, 500, "MarioKart64Recompiled"),
@@ -11968,6 +13056,7 @@ mod tests {
             nom: nom.to_string(),
             pourcent: 80,
             mute: false,
+            sink: 0,
         };
         let fenetre = Fenetre {
             caption: "Gablue TV".to_string(),
@@ -12459,6 +13548,7 @@ mod tests {
             nom: nom.to_string(),
             pourcent: 100,
             mute: false,
+            sink: 0,
         };
         // l'app compagne en tête : elle doit être écartée au profit du jeu
         let liste = vec![
@@ -13089,12 +14179,81 @@ mod tests {
             assert!(!menu_bureau.contains(&absent), "{absent:?} hors menu système");
         }
         assert!(accueil.contains(&Entree::Action("MANETTES BLUETOOTH")));
+        assert!(accueil.contains(&Entree::Action("OPTIONS AUDIO")));
         assert!(accueil.contains(&Entree::Action("OPTIONS RESEAU")));
-        // options réseau en dernier sur l'accueil (après les catégories)
+        for absent in [
+            Entree::Action("OPTIONS AUDIO"),
+            Entree::Action("OPTIONS RESEAU"),
+        ] {
+            assert!(!menu_console.contains(&absent), "{absent:?} hors menu système");
+            assert!(!menu_bureau.contains(&absent), "{absent:?} hors menu système");
+        }
+        // options réseau en dernier sur l'accueil (après l'audio et les
+        // catégories)
         assert_eq!(
             accueil.last(),
             Some(&Entree::Action("OPTIONS RESEAU")),
         );
+        let i_audio = accueil
+            .iter()
+            .position(|e| *e == Entree::Action("OPTIONS AUDIO"))
+            .expect("options audio");
+        let i_reseau = accueil
+            .iter()
+            .position(|e| *e == Entree::Action("OPTIONS RESEAU"))
+            .expect("options réseau");
+        assert!(i_audio < i_reseau, "audio avant réseau sur l'accueil");
+    }
+
+    /// Icône manette : DualShock 4 / DualSense (USB ou Bluetooth) reconnues,
+    /// un micro ou une sortie HDMI ne le sont pas.
+    #[test]
+    fn audio_detection_manette() {
+        assert!(audio_est_manette(&[
+            "alsa_input.usb-Sony_Interactive_Entertainment_DualSense_Wireless_Controller-00.Default__Mic__source",
+            "DualSense wireless controller (PS5) Internal Microphone",
+        ]));
+        assert!(audio_est_manette(&["ds4_headphones", "DualShock 4"]));
+        assert!(audio_est_manette(&["dualsense_neo_sink", "DualSense (Bluetooth)"]));
+        assert!(!audio_est_manette(&[
+            "alsa_output.pci-0000_03_00.1.hdmi-stereo",
+            "Navi 48 HDMI/DP Audio Controller Stéréo numérique (HDMI) [Sony TV]",
+            "Navi 48 HDMI/DP Audio Controller",
+        ]));
+        assert!(!audio_est_manette(&[
+            "alsa_input.usb-Generic_USB_Audio-00.HiFi__Mic__source",
+            "USB Audio Microphone",
+            "USB Audio",
+        ]));
+    }
+
+    /// Page OPTIONS AUDIO : sélection, hauteurs et libellés dynamiques.
+    #[test]
+    fn audio_libelles_et_selection() {
+        for e in [
+            Entree::AudioSortie(0),
+            Entree::AudioEntree(0),
+            Entree::AudioAppli(0),
+        ] {
+            assert!(e.selectionnable(), "{e:?} doit être sélectionnable");
+            assert_eq!(e.hauteur(), 66);
+        }
+        for e in [
+            Entree::AudioMessage,
+            Entree::AudioAppliTitre,
+            Entree::AudioSection("SORTIES"),
+            Entree::AudioVide("AUCUNE SORTIE AUDIO"),
+        ] {
+            assert!(!e.selectionnable(), "{e:?} ne doit pas être sélectionnable");
+        }
+        assert_eq!(Entree::AudioMessage.hauteur(), 40);
+        assert_eq!(Entree::AudioAppliTitre.hauteur(), 84);
+        assert_eq!(Entree::AudioSection("SORTIES").hauteur(), 44);
+        assert_eq!(Entree::AudioVide("AUCUNE SORTIE AUDIO").hauteur(), 40);
+        assert_eq!(joli("OPTIONS AUDIO"), "Options audio");
+        assert_eq!(joli("SORTIE APPLICATION"), "Sortie application");
+        assert_eq!(joli("ENTREE"), "Entrée");
+        assert_eq!(joli("HDMI 1"), "HDMI 1", "sigle HDMI intact");
     }
 
     /// Page RESEAU : libellés de scan, sélection et hauteurs des lignes.
@@ -13112,8 +14271,8 @@ mod tests {
         assert_eq!(Entree::Wifi(0).hauteur(), 66);
         assert_eq!(Entree::ReseauMessage.hauteur(), 40);
         assert_eq!(Entree::ReseauVide.hauteur(), 40);
-        assert_eq!(texte_reseau(false, "connecté - 1.2.3.4"), "CONNECTE - 1.2.3.4");
-        assert_eq!(texte_reseau(true, "connecté - 1.2.3.4"), "connecté - 1.2.3.4");
+        assert_eq!(texte_dynamique(false, "connecté - 1.2.3.4"), "CONNECTE - 1.2.3.4");
+        assert_eq!(texte_dynamique(true, "connecté - 1.2.3.4"), "connecté - 1.2.3.4");
         assert_eq!(joli("RESEAU WIFI"), "Réseau Wi-Fi");
     }
 

@@ -771,3 +771,27 @@ avec un vrai jeu.
   filtre, familles, actions, verdicts BlueZ ; `inventaire_bluez_reel` ignoré
   par défaut pour le poste réel). Vérifié au banc headless `vpad` + gamescope
   + stub `BLUETOOTHCTL` : voir rapport TK-22.
+
+## Page `OPTIONS AUDIO` (sorties, entrées, applications)
+
+- **Entrée et page** : `OPTIONS AUDIO` sur l'accueil (juste avant
+  `OPTIONS RESEAU`, chevron `>`), absente du menu système ; page dédiée du
+  même langage que `MANETTES BLUETOOTH` et `OPTIONS RESEAU` (`--focus audio`
+  pour le banc). Trois sections : `SORTIES` (sorties par défaut, `A` =
+  `set-default-sink`), `ENTRÉES` (entrées hors monitors, `A` =
+  `set-default-source`), `APPLICATIONS` (flux regroupés par
+  `application.name` ; `A` ouvre la page `SORTIE` pour choisir la destination
+  d'une appli, `move-sink-input` sur tous ses flux puis retour). Chaque
+  ligne a une tuile d'icône (haut-parleur, écran HDMI, micro, note, ou
+  **manette** pour une DS4/DualSense, jack ou haut-parleur interne confondus)
+  et une pastille (`Définir`/`Choisir` ou badge `Défaut`/`Actuelle`).
+- **HDMI multiples** : libellé toujours numéroté `HDMI 1 - <moniteur>`,
+  `HDMI 2 - <moniteur>`… (profil ALSA `hdmi-stereo`/`-extraN` et port actif
+  `hdmi-output-N`, jamais la seule `Description` qui peut être identique).
+- **Effet** : changer la sortie par défaut déplace les flux qui étaient sur
+  l'ancienne (un flux routé à la main reste sur sa sortie) ; changement
+  d'entrée déplace les `source-outputs`. Aucun démon : `pactl` en lecture C,
+  surcharge `PACTL` pour les stubs, rafraîchi à l'entrée, après action et 1×/s
+  tant que la page est visible ; parsing et regroupement purs dans
+  `gpad/src/audio.rs` (tests unitaires dédiés, `instantane_audio_reel` ignoré
+  par défaut). Détail et journal → `gpad/AGENTS.md` (« Page OPTIONS AUDIO »).

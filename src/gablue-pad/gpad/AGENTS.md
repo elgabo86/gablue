@@ -148,7 +148,8 @@ tant que `pdep` tourne.
 
 **Titre de page** : sous le nom de la fenêtre (18 px plus bas, avec de l'air
 avant la liste), le nom de la page **centré** en échelle 3 (`MENU`,
-`OPTIONS D'AFFICHAGE`, `OPTIONS DE CAPTURE`, `APPLIS`, `FENÊTRE`, `FENÊTRES`) avec un
+`OPTIONS D'AFFICHAGE`, `OPTIONS DE CAPTURE`, `OPTIONS AUDIO`, `APPLIS`,
+`FENÊTRE`, `FENÊTRES`, `SORTIE`) avec un
 **filet d'accent dégradé
 de chaque côté** (`filet_fondu_inv` à gauche, `filet_fondu` à droite), **2 px
 d'épaisseur** et alpha 0xBB : à 1 px et 0x66 le filet disparaissait sur le
@@ -170,7 +171,7 @@ et trois catégories de réglages (chevron au bord droit) :
 BUREAU
 [en-tête fenêtre active]   (bouton : ouvre la page FENETRE)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (les deux derniers : si le flux existe)
-MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS RESEAU
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS AUDIO · OPTIONS RESEAU
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸  FPS MAX · MANGOHUD · VRR · PRIORITE ACTIVE · STYLE
 OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS REC · CURSEUR · DUREE REPLAY · REPLAY AUTOMATIQUE
@@ -182,7 +183,7 @@ FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
 BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU | BASCULER SUR GLAUNCHER
   (dès qu'une app compagne est ouverte : jeu ET app, ou app seule ⇄ glauncher)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
-MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS RESEAU
+MODE SOURIS · CLAVIER VIRTUEL · MANETTES BLUETOOTH · OPTIONS AUDIO · OPTIONS RESEAU
 CAPTURE ECRAN · ENREGISTRER · ACTIVER LE REPLAY · SAUVER REPLAY (si le buffer tourne)
 OPTIONS D'AFFICHAGE ▸ …   OPTIONS DE CAPTURE ▸ …
 (les sorties sont dans le menu système, Home maintenu : plus de catégorie SYSTEME)
@@ -1326,7 +1327,7 @@ nettoyer à la main.
 | `--resident` | survit entre deux ouvertures (surface mappée transparente hors écran) ; `open`/`close` arrivent par `--ipc` |
 | `--ipc <socket>` | socket de commande du déclencheur (`open <node> <cibles…>`, `kbd <node>`, `bascule <sens>`, `close`, `state`, `etiquette`) |
 | `--fullscreen` | surface plein écran (banc) |
-| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil\|manettes\|reseau` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord, `manettes` = page Bluetooth manuel, `reseau` = page `OPTIONS RESEAU`) |
+| `--focus fps\|mango\|volume\|capture\|fin\|bascule\|accueil\|manettes\|reseau\|audio` | ouvre la page de la ligne, curseur dessus (`volume`/`bascule` sur l'accueil, `accueil` = le tableau de bord, `manettes` = page Bluetooth manuel, `reseau` = page `OPTIONS RESEAU`, `audio` = page `OPTIONS AUDIO`) |
 | `--style retro\|moderne` | style visuel (prioritaire sur `PAD_STYLE` et le fichier) |
 | `--test-margin N` | marge layer-shell positive (banc) |
 | `--no-kwin` | n'installe pas le script d'info de fenêtre |
@@ -1337,7 +1338,7 @@ nettoyer à la main.
 
 | Variable | Rôle |
 |---|---|
-| `RECORDER`, `SCREENSHOT`, `MANGOHUD`, `VRR`, `BOOSTER`, `REPLAY`, `RUMBLE` | outils remplacés par des stubs |
+| `RECORDER`, `SCREENSHOT`, `MANGOHUD`, `VRR`, `BOOSTER`, `REPLAY`, `RUMBLE`, `PACTL` | outils remplacés par des stubs (`PACTL` = `pactl` de la page AUDIO) |
 | `KILLTHEMALL`, `FERMERAPPLIS`, `SCRIPTS`, `MOUSE` | idem pour les actions et combos |
 | `GPAD_CLAVIER_LAYOUT`, `GPAD_CLAVIER_VARIANT` | forcent la disposition du clavier (banc, sans toucher `kxkbrc`) |
 | `REBOOT`, `POWEROFF`, `LOGOUT`, `BLUETOOTHCTL` | commandes système remplacées (le banc n'éteint ni ne déconnecte jamais la session, et ne coupe jamais la vraie manette) |
@@ -1545,3 +1546,97 @@ nettoyer à la main.
   `categories_et_session` (`OPTIONS RESEAU` dernier sur l'accueil, absent du
   menu système comme les manettes). Banc : `--focus reseau` (commande `nmcli`
   réelle ou stub dans `PATH`).
+
+## Page `OPTIONS AUDIO` (sorties, entrées, applications — 30/12/2026)
+
+- **Entrée** : `OPTIONS AUDIO` sur l'accueil (toutes sessions, juste avant
+  `OPTIONS RESEAU`), chevron `>` de sous-menu, absente du **menu système** ;
+  `--focus audio` ouvre directement la page (banc). Pilotage manette :
+  haut/bas, `A` agit, `B` revient à l'accueil (curseur sur `OPTIONS AUDIO`) ou
+  de la page `SORTIE` vers `OPTIONS AUDIO` (curseur sur l'application),
+  `L1`/`R1` reviennent à l'accueil. Titres `OPTIONS AUDIO` et `SORTIE` (page
+  de choix de sortie d'une application).
+- **Source unique `pactl`** (`src/audio.rs`, `LC_ALL=C`, `LANGUAGE=C`,
+  surcharge `PACTL` pour le banc ; aucun démon, aucun root) : `pactl info`
+  (sortie/entrée par défaut), `list sinks`, `list sources` (les sources
+  `monitor` — `Monitor of Sink` ≠ `n/a` — sont **écartées**, seuls les vrais
+  micros sont listés), `list clients` + `list sink-inputs` (flux par
+  application). Parsing pur et testé sur des sorties réelles figées,
+  `instantane_audio_reel` ignoré par défaut.
+- **Contenu** (`Entree::AudioSortie/AudioEntree/AudioAppli`, hauteur 66,
+  sections `Entree::AudioSection` `SORTIES`, `ENTRÉES`, `APPLICATIONS`
+  (hauteur 44 : barre d'accent, libellé et filet fondu) ; message
+  `AudioMessage`, ligne vide `AudioVide(&'static str)` non sélectionnables) :
+  - **présentation (30/12/2026, refonte « pro »)** : chaque ligne a une
+    **tuile d'icône 36 px** (`GenreAudio` : `Sortie` haut-parleur, `Hdmi`
+    écran, `Entree` micro, `Appli` double croche, `Manette` manette) —
+    fond ardoise `carte_icone` + pictogramme accent, ou vert
+    `carte_icone_actif` + pictogramme `ok` si l'élément est actif/défaut —
+    et une **pastille** à droite : bouton plein accent `Définir`/`Choisir`
+    (texte sombre) ou badge vert plein `Défaut`/`Actuelle`. Le titre passe
+    par `text_reduit_brut` (3→2 puis troncature), le détail par
+    `text_fit_brut` (ellipse `…` en MODERNE, coupure sur le mot précédent ;
+    `...` en RETRO bitmap à chasse fixe). En **MODERNE**, titre sur toute la
+    largeur et pastille sur la ligne de détail ; une ligne sans détail dont
+    le titre tient à côté de la pastille est centrée sur une seule ligne. En
+    **RETRO**, la pastille est sur la ligne de titre et le détail garde toute
+    la largeur (chasse fixe large). La page `SORTIE` ouvre sur une **carte
+    d'en-tête** (`AudioAppliTitre`, hauteur 84 : nom de l'appli + `Sortie :
+    <sortie>`), puis la section `SORTIES`.
+  - **icône manette (DS4 / DualSense)** : `audio_est_manette` reconnaît une
+    sortie/entrée de manette Sony d'après `name`/`description`/`device`
+    (`dualsense`, `dualshock`, `ds4`, `playstation`, `dualsense-neo`),
+    jamais d'après le libellé/le moniteur (un téléviseur « Sony » ne doit
+    pas devenir une manette). Même sink que le son sorte par le haut-parleur
+    interne ou par le jack 3,5 mm (le driver suit le jack, `gablue-ds4bt`
+    cible le jack) : l'icône manette est la même dans les deux cas, elle
+    identifie l'appareil et pas le transducteur.
+  - **libellés** : `EntreeAudio` sépare le suffixe de port ` Internal
+    Microphone` de la description PipeWire (« DualSense wireless controller
+    (PS5) » en titre, « Internal Microphone » en détail) pour éviter un
+    titre interminable tronqué.
+  - **sorties** : `Entree::AudioSortie(i)` — badge `Défaut` si c'est la
+    sortie par défaut, sinon bouton `Définir` ; `A` fait
+    `pactl set-default-sink` **et déplace vers la nouvelle sortie les flux
+    qui étaient sur l'ancienne sortie par défaut** (un flux déjà routé à la
+    main reste où il est), pour que le choix s'entende tout de suite ;
+  - **entrées** : `Entree::AudioEntree(i)` — même langage (badge `Défaut` /
+    bouton `Définir`), `A` fait `pactl set-default-source` et déplace les
+    `source-outputs` branchés sur l'ancienne entrée ;
+  - **applications** : `Entree::AudioAppli(i)` — flux regroupés par
+    `application.name` (`audio::grouper_applications`, tous les flux d'une
+    même appli bougent ensemble) ; détail `Vers <sortie>` (ou `Plusieurs
+    sorties`, `- muet`), bouton `Choisir` ouvrant la page `SORTIE` (carte
+    `AudioAppliTitre` = nom + `Sortie : <sortie>`) qui liste les sorties ;
+    `A` sur une destination déplace les flux (`pactl move-sink-input`) puis
+    revient sur `OPTIONS AUDIO` avec le message de résultat ; une appli qui
+    disparaît pendant qu'on choisit ramène automatiquement à la liste.
+  - **HDMI multiples** : le libellé d'une sortie HDMI/DP est toujours
+    numéroté — `HDMI 1 - <moniteur>`, `HDMI 2 - <moniteur>`… — d'après le
+    profil ALSA (`hdmi-stereo` = 1, `hdmi-stereo-extra1` = 2, `-extraN` = N+1)
+    ou le port actif (`Active Port: hdmi-output-0` = 1, `hdmi-output-1` = 2,
+    …), le moniteur venant de `node.nick`/`alsa.name` (repli : crochet
+    `[…]` de la description) ; deux ports HDMI de la même carte ne se
+    confondent donc jamais, même quand `Description` est identique. La 2e
+    ligne affiche le contrôleur (`device.description`). Les titres
+    dynamiques passent par `text_reduit_brut`/`text_fit_brut` (échelle 3→2
+    puis troncature) : la casse du moniteur (`VX2718-2KPC`) et des noms
+    d'appareils est conservée en MODERNE, sans la casse de phrase de `joli`.
+- **Rafraîchissement et journal** : lecture synchrone à l'entrée (~20 ms),
+  après chaque action et **une fois par seconde** tant que la page est
+  visible (les flux applicatifs changent seuls) ; comparaison d'instantané,
+  reconstruction des lignes et `dirty` seulement si l'état change. Journal :
+  `PAGE AUDIO`, `AUDIO ETAT sorties=… entrees=… applis=… defaut=…`,
+  `AUDIO ACTION sortie=…/entree=…`, `AUDIO APPLI <nom> -> <sortie>`,
+  `AUDIO FIN … ok=/erreur=`, `AUDIO retour`, `PAGE AUDIO APPLI …`.
+- **Tests** : `audio::tests` (parsing sinks/sources/clients/sink-inputs,
+  monitors marqués, défauts, `source-outputs`, HDMI 1/2 par profil et par
+  port actif, `hdmi` générique non répété, regroupement par appli,
+  séparation `Internal Microphone`) + `tests::audio_libelles_et_selection`
+  (sélection, hauteurs 44/66/84, casse/joli, `OPTIONS AUDIO` sur l'accueil
+  avant `OPTIONS RESEAU`, absent du menu système) et
+  `tests::audio_detection_manette` (DualSense USB/BT, DS4, HDMI « Sony TV »
+  et micro USB non détectés). Banc headless gamescope + stub `PACTL`
+  (captures RETRO/MODERNE de la page audio et de la page `SORTIE`, dump
+  temporaire du tampon retiré ensuite) : `67 passed, 0 failed, 2 ignored`
+  le 31/12/2026 ; `--focus audio` lit aussi le poste réel en lecture seule.
