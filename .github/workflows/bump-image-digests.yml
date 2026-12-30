@@ -42,6 +42,7 @@ jobs:
           # =============================================================================
           DEPS=(
             "ghcr.io/ublue-os/brew:latest|Containerfile-gablue"
+            "ghcr.io/elgabo86/retroplayer:latest|Containerfile-gablue"
           )
 
           changed=0

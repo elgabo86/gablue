@@ -21,6 +21,11 @@ FROM ghcr.io/ublue-os/akmods-extra:${KERNEL_FLAVOR}-${FEDORA_VERSION}-${KERNEL_V
 # Monté conditionnellement selon la variante, toujours tiré pour résoudre les mounts
 FROM ghcr.io/ublue-os/akmods-${NVIDIA_FLAVOR}:${KERNEL_FLAVOR}-${FEDORA_VERSION}-${KERNEL_VERSION} AS akmods-nvidia
 
+# RetroPlayer + libretrozxtune.so : image OCI publiée par le dépôt séparé
+# elgabo86/retroplayer (Rust + zxtune compilés là-bas). Digest épinglé, bump
+# hebdo par bump-image-digests.yml ; le paquet GHCR doit rester public.
+FROM ghcr.io/elgabo86/retroplayer:latest@sha256:c95e8cb62eb62f74b6c97d8199ec3d7229ee32b74e25b09fa6821b0bf526cfaf AS retroplayer
+
 # Étape intermédiaire : fichiers spécifiques NVIDIA (communs aux variantes nvidia et nvidia-open)
 FROM scratch AS nvidia-common-files
 COPY files/system/nvidia-common /
@@ -114,24 +119,6 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/build/target \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     /ctx/build-glauncher
-
-# Étape intermédiaire : RetroPlayer, lecteur de bandes-son rétro
-# (Rust, egui, Wayland natif).
-# Même raison d'être que les précédentes : la toolchain reste ici, l'étape
-# finale ne reçoit que le binaire. `assets/` est copié (icône embarquée par
-# `include_bytes!`) ; les en-têtes ALSA de `cpal` sont installés par le script.
-FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS retroplayer-build
-ENV CARGO_HOME=/cargo
-COPY src/retroplayer/Cargo.toml /build/Cargo.toml
-COPY src/retroplayer/Cargo.lock /build/Cargo.lock
-COPY src/retroplayer/crates /build/crates
-COPY src/retroplayer/assets /build/assets
-RUN --mount=type=cache,dst=/var/cache \
-    --mount=type=cache,dst=/var/log \
-    --mount=type=cache,dst=/cargo \
-    --mount=type=cache,dst=/build/target \
-    --mount=type=bind,from=ctx,source=/,target=/ctx \
-    /ctx/build-retroplayer
 
 # Étape intermédiaire : Gshine et gremote, workspace Rust partagé (serveur de
 # streaming de jeux + bureau distant : gremote-streamd et gremote-client).
@@ -365,9 +352,10 @@ COPY --from=gpad-gate-build /out/gpad-gate /out/gpad-gate.bpf.o /usr/libexec/gab
 # icône arrivent avec `files/system/all`.
 COPY --from=glauncher-build /out/glauncher /usr/bin/glauncher
 
-# RetroPlayer (binaire Rust de l’étape retroplayer-build) ; `.desktop` et icône
-# arrivent avec `files/system/all`.
-COPY --from=retroplayer-build /out/retroplayer /usr/bin/retroplayer
+# RetroPlayer + libretrozxtune.so (image OCI du dépôt elgabo86/retroplayer) ;
+# `.desktop` et icône arrivent avec `files/system/all`.
+COPY --from=retroplayer /usr/bin/retroplayer /usr/bin/retroplayer
+COPY --from=retroplayer /usr/lib64/libretrozxtune.so /usr/lib64/libretrozxtune.so
 
 # Gshine (binaire Rust de l'étape gshine-build) + interface web et script de
 # tunnel. Le binaire installé cherche ses assets dans /usr/share/gshine/ ;

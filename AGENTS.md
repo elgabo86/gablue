@@ -122,11 +122,6 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── completions/                    # Completions bash et zsh
 │   │   └── lib/                            # Bibliothèques modulaires (~60 fichiers)
 │   │       └── AGENTS.md                    # Architecture, modules, points techniques
-│   ├── retroplayer/                        # RetroPlayer : lecteur de bandes-son console (Rust, egui)
-│   │   ├── AGENTS.md                       # Contrat : boucle, cache, icône, build image
-│   │   ├── crates/core/                   # Base SQLite, joshw.info, décodage, boucle, export
-│   │   ├── crates/gui/                    # Binaire `retroplayer` (egui/eframe, Wayland natif)
-│   │   └── assets/                         # Icône (make-icon.py → .rgba/.png/.svg)
 │   ├── lgplaunch/                          # Sources de lgplaunch (Bash modulaire)
 │   │   ├── AGENTS.md                        # Modules, montage LGP, overlays
 │   │   ├── lgplaunch                       # Lanceur de développement (source lib/)
@@ -145,7 +140,6 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── bluez-install                 # Installation du bluetoothd patché dans l'image
 │   │   ├── build-c                       # Compilation sources C
 │   │   ├── build-gwine                    # Assemblage script gwine standalone
-│   │   ├── build-retroplayer              # Compilation Rust de RetroPlayer (étape jetée)
 │   │   ├── build-vgmstream                # vgmstream-cli épinglé (sets .txtp/.fsb)
 │   │   ├── cleanup                        # Nettoyage intermédiaire
 │   │   ├── copr                           # Configuration dépôts COPR
@@ -294,7 +288,7 @@ retroplayer en cours).
 - **Fedora Kinoite** : https://fedoraproject.org/kinoite/
 - **Terra** : https://github.com/terrapkg
 - **Documentation uBlue** : https://docs.universal-blue.org/
-- **RetroPlayer** : `src/retroplayer/` (dépôt standalone supprimé le 20/11/2026)
+- **RetroPlayer** : dépôt séparé `https://github.com/elgabo86/retroplayer` (recréé le 30/12/2026 ; image OCI `ghcr.io/elgabo86/retroplayer` épinglée par digest dans `Containerfile-gablue`, bump hebdo par `bump-image-digests.yml`) — zxtune et `libretrozxtune.so` sont compilés là-bas, plus dans Gablue
 - **Gshine** : `src/gshine/` (migré depuis `~/Projets/gshine` le 24/12/2026)
 
 ## Architecture documentaire (AGENTS.md)
@@ -326,7 +320,7 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | Installateur APK (paquet `gablue_apk_installer`) | `src/gablue-apk-installer/AGENTS.md` | modifier `src/gablue-apk-installer/` |
 | Firmware DualSense / Edge (`gablue-dualsense`) | `src/gablue-dualsense/AGENTS.md` | modifier `dualsense-ctl.c`, le script `/usr/bin/gablue-dualsense` ou la détection de famille |
 | lgplaunch (modules Bash `lib/`) | `src/lgplaunch/AGENTS.md` | modifier `src/lgplaunch/` |
-| RetroPlayer (GUI Rust, boucle, cache, icône, `.desktop`) | `src/retroplayer/AGENTS.md` | modifier `src/retroplayer/` ou son installation |
+| RetroPlayer (dépôt séparé : source, zxtune, image OCI) | `elgabo86/retroplayer` (`AGENTS.md` là-bas) | modifier RetroPlayer côté Gablue : `Containerfile-gablue`, `bump-image-digests.yml`, `.desktop`/icône |
 | Gshine (streaming de jeux local, capture PipeWire/H.264, tunnel, `.desktop`) | `src/gshine/AGENTS.md` | modifier `src/gshine/` ou son intégration image |
 | Manette : overlay, déclencheur, gate BPF, options | `src/gablue-pad/AGENTS.md` | modifier `src/gablue-pad/`, un geste, une unité ou un réglage du pad |
 | BlueZ partagé (`gablue-pads`) : inventaire, scan, appairage, oublier | `src/gablue-pad/AGENTS.md` | modifier `src/gablue-pads/` (gpad et glauncher en dépendent) |

@@ -158,41 +158,9 @@ echo "Composefs fix active dans Dolphin"
 # INSTALLATION DES BINAIRES EXTERNES
 # =============================================================================
 
-# RetroPlayer n'est plus téléchargé ici : binaire compilé depuis `src/retroplayer`
-# (étape `retroplayer-build` du Containerfile) puis `COPY --from`.
-
-# Installation de ZXTune — seul le décodeur `zxtune123` entre dans l'image
-# (RetroPlayer l'appelle pour rendre les pistes en WAV ; le lecteur Qt est exclu).
-# Détection dynamique de la dernière révision publiant un build Linux x86_64
-# (certaines révisions n'existent que pour Android/darwin — ex. r5101, r5111).
-# Retry curl (timeouts transitoires : 27/12/2026, connexion à storage.zxtune.ru
-# muette pendant ~134 s → build rouge ; `--retry` couvre les timeouts/5xx,
-# `--retry-connrefused` les refus de connexion, sans retenter les 404 des
-# révisions sans build).
-ZXTUNE_REV=""
-for rev in $(curl -fsSL --retry 5 --retry-delay 10 --retry-connrefused --connect-timeout 20 --max-time 120 \
-        https://storage.zxtune.ru/builds/public/ | grep -oE 'r[0-9]+' | sort -ruV); do
-    if curl -fsIL --retry 3 --retry-delay 5 --retry-connrefused --connect-timeout 20 --max-time 60 \
-        "https://storage.zxtune.ru/builds/public/${rev}/linux/x86_64/zxtune_${rev}_linux_x86_64.tar.gz" > /dev/null; then
-        ZXTUNE_REV="$rev"
-        break
-    fi
-done && unset -v rev
-if [ -z "$ZXTUNE_REV" ]; then
-    echo "ERREUR FATALE : aucune révision ZXTune avec build Linux x86_64 trouvée" >&2
-    exit 1
-fi
-echo "Installation de ZXTune ${ZXTUNE_REV}"
-# Seul `zxtune123` est gardé : c'est lui que RetroPlayer lance pour décoder en WAV.
-# `zxtune-qt` (GUI Qt, 35 Mo) et son entrée de bureau ne servent à rien ici ;
-# `xtractor` non plus. Le reste du tarball (`/usr/share/zxtune` : aide de
-# zxtune123, conf d'exemple) est conservé.
-curl -fsSL --retry 5 --retry-delay 10 --retry-connrefused --connect-timeout 20 --max-time 300 \
-    "https://storage.zxtune.ru/builds/public/${ZXTUNE_REV}/linux/x86_64/zxtune_${ZXTUNE_REV}_linux_x86_64.tar.gz" | tar -xzf - -C / \
-    --exclude=./usr/bin/xtractor \
-    --exclude=./usr/bin/zxtune-qt \
-    --exclude=./usr/share/applications/zxtune-qt.desktop \
-    --exclude=./usr/share/icons/hicolor/scalable/apps/zxtune.svg
+# RetroPlayer et libretrozxtune.so ne sont plus compilés ni téléchargés ici :
+# ils viennent de l'image OCI ghcr.io/elgabo86/retroplayer (COPY --from du
+# Containerfile, dépôt séparé elgabo86/retroplayer).
 
 # =============================================================================
 # BRANDING GABLUE

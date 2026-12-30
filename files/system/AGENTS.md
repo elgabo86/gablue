@@ -359,9 +359,11 @@ Drop-ins dans `*.service.d/`, appliqués à l'échelle du système (priorité pl
 
 - `gablue-apk-installer` : installateur APK par glisser-déposer — le code vit dans `src/gablue-apk-installer/` (paquet `gablue_apk_installer`, installé en `/usr/lib/gablue-apk-installer/` par `files/scripts/build-apk-installer`) ; contrat complet → `src/gablue-apk-installer/AGENTS.md`
 - `retroplayer` : GUI Rust (egui, Wayland natif) — lecteur de bandes-son console,
-  compilée depuis `src/retroplayer` (étape `retroplayer-build`) ;
-  `.desktop` + icône `hicolor/scalable/apps/retroplayer.svg` (app_id et
-  `StartupWMClass` doivent rester `retroplayer`, sinon KWin affiche l'icône générique)
+  binaire et `libretrozxtune.so` copiés depuis l'image OCI
+  `ghcr.io/elgabo86/retroplayer` (dépôt séparé `elgabo86/retroplayer`, digest
+  épinglé dans `Containerfile-gablue`) ; `.desktop` + icône
+  `hicolor/scalable/apps/retroplayer.svg` (app_id et `StartupWMClass` doivent
+  rester `retroplayer`, sinon KWin affiche l'icône générique)
 - `gshine` : serveur Rust de streaming de jeux local dans le navigateur
   (gamescope headless + PipeWire/H.264 VAAPI/Opus + WebSocket/WebCodecs,
   manettes virtuelles uinput, tunnel Cloudflare à la demande, tray ksni),
