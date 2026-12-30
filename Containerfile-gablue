@@ -24,7 +24,7 @@ FROM ghcr.io/ublue-os/akmods-${NVIDIA_FLAVOR}:${KERNEL_FLAVOR}-${FEDORA_VERSION}
 # RetroPlayer + libretrozxtune.so : image OCI publiée par le dépôt séparé
 # elgabo86/retroplayer (Rust + zxtune compilés là-bas). Digest épinglé, bump
 # hebdo par bump-image-digests.yml ; le paquet GHCR doit rester public.
-FROM ghcr.io/elgabo86/retroplayer:latest@sha256:c95e8cb62eb62f74b6c97d8199ec3d7229ee32b74e25b09fa6821b0bf526cfaf AS retroplayer
+FROM ghcr.io/elgabo86/retroplayer:latest@sha256:1ce8f42206375c11c4b72f284238197a4cacb8bfc148d158448afd8b365b6551 AS retroplayer
 
 # Étape intermédiaire : fichiers spécifiques NVIDIA (communs aux variantes nvidia et nvidia-open)
 FROM scratch AS nvidia-common-files
