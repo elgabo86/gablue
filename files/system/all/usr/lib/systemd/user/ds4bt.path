@@ -1,0 +1,16 @@
+# Activation à la demande : ne démarre ds4bt.service que lorsqu'un DualShock 4
+# est présent en Bluetooth (noeud HID uhid 0005:054C:05C4.* ou 09CC.*, pas
+# l'interface USB). Le service s'arrête seul à la déconnexion
+# (--exit-on-disconnect) ; sans manette BT, aucun processus résident.
+# Désactivable depuis Gablue Manager : fichier ~/.config/gablue/ds4-bt.off.
+[Unit]
+Description=Activation audio DualShock 4 Bluetooth (manette présente)
+ConditionPathExists=!%h/.config/gablue/ds4-bt.off
+
+[Path]
+PathExistsGlob=/sys/bus/hid/devices/0005:054C:05C4.*
+PathExistsGlob=/sys/bus/hid/devices/0005:054C:09CC.*
+Unit=ds4bt.service
+
+[Install]
+WantedBy=default.target

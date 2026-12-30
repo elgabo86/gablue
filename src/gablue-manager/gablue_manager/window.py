@@ -37,6 +37,7 @@ from .dialogs.host import CandidateDialog, HostDialog
 from .dialogs.kernel import LocalSettingsDialog, RemoteSettingsDialog
 from .dialogs.key import KeyInstallDialog
 from .dialogs.login_screen import LoginScreenDialog
+from .dialogs.manettes import ManettesAudioDialog
 from .dialogs.session import SessionModeDialog
 from .dialogs.prefs import PrefsDialog
 from .dialogs.ryzen import RyzenDialog
@@ -396,6 +397,9 @@ class MainWindow(QMainWindow):
         self.local_config.capture_requested.connect(self.open_local_capture)
         self.local_config.booster_requested.connect(
             self.open_local_foreground_booster
+        )
+        self.local_config.manettes_audio_requested.connect(
+            self.open_local_manettes_audio
         )
         self.local_config.login_screen_requested.connect(
             self.open_local_login_screen
@@ -2960,6 +2964,9 @@ class MainWindow(QMainWindow):
 
     def open_local_foreground_booster(self) -> None:
         ForegroundBoosterDialog(self).exec()
+
+    def open_local_manettes_audio(self) -> None:
+        ManettesAudioDialog(self).exec()
 
     def open_remote_foreground_booster(self, host_id: str) -> None:
         host = self._host(host_id)

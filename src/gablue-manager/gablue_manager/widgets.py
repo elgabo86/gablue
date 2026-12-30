@@ -1509,6 +1509,7 @@ class LocalConfigMenu(QMenu):
     capture_requested = Signal()
     glauncher_requested = Signal()
     booster_requested = Signal()
+    manettes_audio_requested = Signal()
     login_screen_requested = Signal()
     session_mode_requested = Signal()
     tailscale_requested = Signal()
@@ -1551,6 +1552,9 @@ class LocalConfigMenu(QMenu):
             )
         material_menu.addAction(
             "Optimiser au premier plan…", self.booster_requested.emit
+        )
+        material_menu.addAction(
+            "Audio des manettes…", self.manettes_audio_requested.emit
         )
 
         network_menu = self.addMenu("Réseau")

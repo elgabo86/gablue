@@ -4344,3 +4344,75 @@ def recorder_estimate(values: dict[str, str]) -> tuple[float, float]:
     cadence = 90.0 if fps == "flips" else float(fps or 60)
     mbit *= cadence / 60.0
     return mbit * 3600 / 8 / 1024, mbit * 30 / 8
+
+# --- Audio Bluetooth des manettes (Gablue Manager) -------------------------
+# Un marqueur dans ~/.config/gablue coupe le path unit correspondant (les
+# unités portent ConditionPathExists=!%h/.config/gablue/<marqueur>). Absent =
+# activé par défaut ; aucune élévation de privilèges (services --user).
+
+MANETTE_AUDIO = {
+    "dualsense": ("dualsense-neo", "dualsense-bt.off"),
+    "ds4": ("ds4bt", "ds4-bt.off"),
+}
+
+
+def manette_audio_config_dir() -> Path:
+    """Dossier des marqueurs, fixe ~/.config/gablue (comme les unités %h)."""
+    return Path.home() / ".config" / "gablue"
+
+
+def manette_audio_state() -> dict:
+    """{dualsense: bool, ds4: bool} : True = fonction activée (marqueur absent)."""
+    base = manette_audio_config_dir()
+    state = {"ok": True}
+    for key, (_unit, marker) in MANETTE_AUDIO.items():
+        state[key] = not (base / marker).exists()
+    return state
+
+
+def manette_audio_apply(settings: dict) -> tuple[bool, str]:
+    """Active/coupe les path units puis les relance pour appliquer le marqueur.
+
+    Décocher : crée le marqueur, arrête le service en cours puis redémarre le
+    path unit (sa condition échoue, il s'arrête). Cocher : retire le marqueur
+    et redémarre le path unit (si la manette est déjà connectée, le service
+    démarre aussitôt).
+    """
+    base = manette_audio_config_dir()
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(base, 0o700)
+        except OSError:
+            pass
+    except OSError as exc:
+        return False, f"dossier {base} non accessible : {exc}"
+    errors = []
+    systemctl = _which("systemctl") or "systemctl"
+    for key, (unit, marker) in MANETTE_AUDIO.items():
+        if key not in settings:
+            continue
+        path = base / marker
+        enabled = bool(settings[key])
+        try:
+            if enabled:
+                path.unlink(missing_ok=True)
+            else:
+                path.touch()
+        except OSError as exc:
+            errors.append(f"{key} : marqueur non modifiable ({exc})")
+            continue
+        if not enabled:
+            _run([systemctl, "--user", "stop", f"{unit}.service"], 8)
+        code, out = _run(
+            [systemctl, "--user", "restart", f"{unit}.path"], 8,
+        )
+        if code != 0:
+            detail = (out or "").strip().splitlines()
+            errors.append(
+                f"{key} : path unit {unit}.path non relancé"
+                + (f" ({detail[-1]})" if detail else "")
+            )
+    if errors:
+        return False, " ; ".join(errors)
+    return True, ""

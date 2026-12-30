@@ -4,6 +4,7 @@
 # seul quand la manette disparaît ; sans manette BT, aucun processus résident.
 [Unit]
 Description=Activation audio DualSense Bluetooth (manette présente)
+ConditionPathExists=!%h/.config/gablue/dualsense-bt.off
 
 [Path]
 PathExistsGlob=/sys/bus/hid/devices/0005:054C:0CE6.*

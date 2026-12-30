@@ -1,0 +1,25 @@
+# Audio Bluetooth du DualShock 4 vers son jack 3.5 mm — service UTILISATEUR
+# (PipeWire est par session). Déclenché par ds4bt.path quand la manette BT
+# apparaît, il rend la main à la déconnexion ; sans manette, aucun processus.
+#
+# Le driver kernel hid-playstation patché garde le plan audio armé (0xA0) sur
+# ses rapports 0x11 (LED/rumble) : sans ça, le premier rumble couperait le son.
+# Le câble USB de la DS4 n'est pas concerné : carte snd-usb-audio native.
+[Unit]
+Description=Audio DualShock 4 Bluetooth (jack 3.5 mm)
+ConditionPathExists=!%h/.config/gablue/ds4-bt.off
+Wants=pipewire.service
+After=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/gablue-ds4bt --exit-on-disconnect
+Restart=on-failure
+RestartSec=2
+
+# Durcissement : démon audio, il n'a besoin que de /dev/hidraw et de la socket
+# PipeWire de l'utilisateur.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true

@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Audio Bluetooth du DualShock 4 vers son jack 3.5 mm (daemon Gablue).
+
+Le kernel hid-playstation ne gère pas l'audio du DS4 en Bluetooth (HID seul) :
+ce démon en espace utilisateur crée un sink PipeWire « DualShock 4 Headphones »,
+capture son moniteur avec `parec`, encode en SBC (libsbc via ctypes) et écrit
+les rapports HID 0x11 (armement/volume) puis 0x17 (4 trames SBC de 4 ms, une
+toutes les 16 ms) sur le hidraw Bluetooth de la manette, sans toucher à
+l'appairage BlueZ ni aux entrées manette du kernel.
+
+Protocole et corrections validées le 30/12/2026 sur CUH-ZCT2 (054C:09CC) :
+- SBC 32 kHz, 16 blocs, 8 sous-bandes, joint stereo, allocation SNR, bitpool 48
+  -> trames de 109 octets (4 = 436 B + en-tête 6 + padding 16 + CRC 4 = 462 B),
+  paramètres exacts de DS4Windows (`DualShock4BluetoothAudioProtocol`) ;
+- rapport 0x11 : byte2 = 0xA0 (plan audio armé, entrée manette préservée),
+  byte3 = 0xF3 (moteurs + volumes), volumes casque bytes 21/22 (0..0x4F),
+  LED courante relue dans sysfs pour ne pas l'éteindre, intervalle 4 ms (0xC4) ;
+- rapport 0x17 : byte1 = 0x44 (intervalle 4 ms), byte2 = 0xA0, compteur de
+  trame LE (+4 par rapport), cible 0x24 (jack écouteurs), CRC seed 0xA2.
+
+Le rapport 0x11 du kernel (LED/rumble) force aussi audio_control=0xA0 depuis
+le patch Gablue de hid-playstation (src/hid-playstation-kmod/NOTICE), sinon il
+désarmerait le flux audio au premier rumble ou changement de LED.
+
+Provenance : dérivé de ds4btaudio (fork RazZziel/ds4drv, MIT) avec les
+corrections protocole DS4Windows (hbashton/DS4Windows). Licence MIT.
+"""
+
+import argparse
+import ctypes
+import ctypes.util
+import glob
+import logging
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+log = logging.getLogger("gablue-ds4bt")
+
+# ---------------------------------------------------------------------------
+# Encodeur SBC (libsbc via ctypes)
+# ---------------------------------------------------------------------------
+
+# Constantes de <sbc/sbc.h> (ABI stable de libsbc 1.x/2.x)
+SBC_FREQ_32000 = 0x01
+SBC_BLK_16 = 0x03
+SBC_SB_8 = 0x01
+SBC_MODE_JOINT_STEREO = 0x03
+SBC_AM_SNR = 0x01
+SBC_LE = 0x00
+
+
+class _SBCStruct(ctypes.Structure):
+    """Miroir de sbc_t de <sbc/sbc.h>."""
+
+    _fields_ = [
+        ("flags", ctypes.c_ulong),
+        ("frequency", ctypes.c_uint8),
+        ("blocks", ctypes.c_uint8),
+        ("subbands", ctypes.c_uint8),
+        ("mode", ctypes.c_uint8),
+        ("allocation", ctypes.c_uint8),
+        ("bitpool", ctypes.c_uint8),
+        ("endian", ctypes.c_uint8),
+        ("priv", ctypes.c_void_p),
+        ("priv_alloc_base", ctypes.c_void_p),
+    ]
+
+
+class SBCEncoder:
+    """PCM s16le -> SBC, paramètres fixes du jack DualShock 4 (109 B/trame)."""
+
+    def __init__(self, bitpool=48):
+        libname = ctypes.util.find_library("sbc") or "libsbc.so.1"
+        self._lib = ctypes.CDLL(libname)
+        self._lib.sbc_init.argtypes = [ctypes.POINTER(_SBCStruct), ctypes.c_ulong]
+        self._lib.sbc_encode.argtypes = [
+            ctypes.POINTER(_SBCStruct),
+            ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_ssize_t),
+        ]
+        self._lib.sbc_encode.restype = ctypes.c_ssize_t
+        self._lib.sbc_get_frame_length.argtypes = [ctypes.POINTER(_SBCStruct)]
+        self._lib.sbc_get_frame_length.restype = ctypes.c_size_t
+        self._lib.sbc_get_codesize.argtypes = [ctypes.POINTER(_SBCStruct)]
+        self._lib.sbc_get_codesize.restype = ctypes.c_size_t
+        self._lib.sbc_finish.argtypes = [ctypes.POINTER(_SBCStruct)]
+
+        self._sbc = _SBCStruct()
+        if self._lib.sbc_init(ctypes.byref(self._sbc), 0) != 0:
+            raise RuntimeError("sbc_init() a échoué")
+        self._sbc.frequency = SBC_FREQ_32000
+        self._sbc.blocks = SBC_BLK_16
+        self._sbc.subbands = SBC_SB_8
+        self._sbc.mode = SBC_MODE_JOINT_STEREO
+        self._sbc.allocation = SBC_AM_SNR
+        self._sbc.bitpool = bitpool
+        self._sbc.endian = SBC_LE
+
+        self.codesize = self._lib.sbc_get_codesize(ctypes.byref(self._sbc))
+        self.frame_length = self._lib.sbc_get_frame_length(ctypes.byref(self._sbc))
+        if self.frame_length != 109:
+            raise RuntimeError(
+                f"SBC frame inattendue : {self.frame_length} B (attendu 109)"
+            )
+
+    def encode_frame(self, pcm: bytes) -> bytes:
+        out = ctypes.create_string_buffer(self.frame_length)
+        written = ctypes.c_ssize_t(0)
+        consumed = self._lib.sbc_encode(
+            ctypes.byref(self._sbc),
+            pcm, len(pcm),
+            out, self.frame_length,
+            ctypes.byref(written),
+        )
+        if consumed != self.codesize or written.value != self.frame_length:
+            raise RuntimeError(
+                f"sbc_encode: consumed={consumed} written={written.value} "
+                f"(attendu {self.codesize}/{self.frame_length})"
+            )
+        return out.raw
+
+    def close(self):
+        self._lib.sbc_finish(ctypes.byref(self._sbc))
+
+
+# ---------------------------------------------------------------------------
+# DualShock 4 Bluetooth (hidraw)
+# ---------------------------------------------------------------------------
+
+DS4_VENDOR = 0x054C
+DS4_PRODUCTS = (0x05C4, 0x09CC)  # CUH-ZCT1 (v1), CUH-ZCT2 (v2)
+BT_BUS = 0x0005
+
+AUDIO_REPORT_ID = 0x17
+AUDIO_FRAMES_PER_REPORT = 4
+AUDIO_PAYLOAD_SIZE = 452  # 436 B SBC (4×109) + 16 B padding ; 6 B d'en-tête + 452 + CRC 4 = 462 B
+AUDIO_HEADER = 0x24  # routage jack écouteurs (0x02 = haut-parleur interne)
+BT_POLL_RATE = 4  # intervalle 4 ms (défaut kernel DS4_BT_DEFAULT_POLL_INTERVAL_MS)
+
+
+def bt_crc(report: bytes) -> bytes:
+    """CRC32 d'un rapport de sortie DS4 Bluetooth (préfixe HIDP 0xA2)."""
+    return struct.pack("<I", zlib.crc32(b"\xa2" + report) & 0xFFFFFFFF)
+
+
+def find_ds4_hidraw():
+    """Cherche un DualShock 4 Bluetooth dans /sys/class/hidraw."""
+    base = "/sys/class/hidraw"
+    if not os.path.isdir(base):
+        return None
+    for name in sorted(os.listdir(base)):
+        uevent_path = os.path.join(base, name, "device", "uevent")
+        try:
+            with open(uevent_path) as stream:
+                uevent = dict(
+                    line.strip().split("=", 1)
+                    for line in stream if "=" in line
+                )
+        except OSError:
+            continue
+        parts = uevent.get("HID_ID", "").split(":")
+        if len(parts) != 3:
+            continue
+        try:
+            bus, vid, pid = (int(part, 16) for part in parts)
+        except ValueError:
+            continue
+        if bus == BT_BUS and vid == DS4_VENDOR and pid in DS4_PRODUCTS:
+            return "/dev/" + name, uevent.get("HID_UNIQ", "")
+    return None
+
+
+class DS4AudioDevice:
+    """Écrit les rapports audio/volume DS4 Bluetooth sur le hidraw."""
+
+    def __init__(self, hidraw_path):
+        self.path = hidraw_path
+        self.fd = os.open(hidraw_path, os.O_WRONLY)
+        self.frame_number = 0
+
+    def _write_report(self, report: bytes):
+        os.write(self.fd, report)
+
+    def _led_state(self):
+        vals = {"red": 0, "green": 0, "blue": 0, "global": 1}
+        sys_base = self.path.replace("/dev/", "/sys/class/hidraw/")
+        for path in glob.glob(sys_base + "/device/leds/*"):
+            name = os.path.basename(path).split(":")[-1]
+            if name in vals:
+                try:
+                    with open(os.path.join(path, "brightness")) as stream:
+                        vals[name] = int(stream.read().strip())
+                except (OSError, ValueError):
+                    pass
+        return vals
+
+    def set_volume(self, volume_percent: int):
+        """Rapport 0x11 d'armement : mode A0, volumes casque, LED préservée."""
+        leds = self._led_state()
+        pkt = bytearray(78)
+        pkt[0] = 0x11
+        pkt[1] = 0xC0 | BT_POLL_RATE
+        pkt[2] = 0xA0  # plan audio armé, entrées manette normales
+        pkt[3] = 0xF3  # moteur + volumes (casque L/R, micro, HP) valides
+        if leds.get("global", 1):
+            pkt[8] = leds.get("red", 0)
+            pkt[9] = leds.get("green", 0)
+            pkt[10] = leds.get("blue", 0)
+        volume = max(0, min(100, volume_percent)) * 0x4F // 100
+        pkt[21] = volume  # casque gauche (0x00..0x4F)
+        pkt[22] = volume  # casque droit
+        pkt[23] = 0
+        pkt[24] = 0  # haut-parleur interne muet : on cible le jack
+        pkt[74:78] = bt_crc(bytes(pkt[:74]))
+        self._write_report(bytes(pkt))
+
+    def send_audio(self, sbc_data: bytes):
+        """Rapport 0x17 : 4 trames SBC (436 B) vers le jack (0x24)."""
+        self.frame_number = (
+            self.frame_number + AUDIO_FRAMES_PER_REPORT
+        ) & 0xFFFF
+        report = (
+            bytes((AUDIO_REPORT_ID, 0x40 | BT_POLL_RATE, 0xA0))
+            + struct.pack("<H", self.frame_number)
+            + bytes((AUDIO_HEADER,))
+            + sbc_data
+            + bytes(AUDIO_PAYLOAD_SIZE - len(sbc_data))
+        )
+        self._write_report(report + bt_crc(report))
+
+    def close(self):
+        os.close(self.fd)
+
+
+# ---------------------------------------------------------------------------
+# Sink PipeWire (null sink) + capture
+# ---------------------------------------------------------------------------
+
+class PulseSink:
+    """Null sink PipeWire dont le moniteur est capturé à 32 kHz s16le."""
+
+    SAMPLE_RATE = 32000
+
+    def __init__(self, name="ds4_headphones",
+                 description="DualShock 4 Headphones"):
+        self.name = name
+        self.module_id = subprocess.check_output(
+            [
+                "pactl", "load-module", "module-null-sink",
+                f"sink_name={name}",
+                f"rate={self.SAMPLE_RATE}",
+                "channels=2",
+                "sink_properties=device.description='"
+                + description
+                + "' device.icon_name='audio-headphones'",
+            ],
+            text=True,
+        ).strip()
+        self.parec = None
+
+    def start_capture(self):
+        self.parec = subprocess.Popen(
+            [
+                "parec",
+                "--device", f"{self.name}.monitor",
+                "--format=s16le",
+                f"--rate={self.SAMPLE_RATE}",
+                "--channels=2",
+                "--latency-msec=20",
+                "--raw",
+            ],
+            stdout=subprocess.PIPE,
+        )
+        return self.parec.stdout
+
+    def read_exact(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.parec.stdout.read(n - len(buf))
+            if not chunk:
+                return b""
+            buf += chunk
+        return buf
+
+    def close(self):
+        if self.parec:
+            self.parec.terminate()
+            try:
+                self.parec.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.parec.kill()
+            self.parec = None
+        subprocess.call(
+            ["pactl", "unload-module", self.module_id],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Boucle de streaming
+# ---------------------------------------------------------------------------
+
+def stream(device: DS4AudioDevice, volume: int) -> bool:
+    """Streame jusqu'à la déconnexion ; True si le flux a démarré normalement."""
+    encoder = SBCEncoder()
+    pcm_per_report = encoder.codesize * AUDIO_FRAMES_PER_REPORT
+    sbc_per_report = encoder.frame_length * AUDIO_FRAMES_PER_REPORT
+
+    sink = PulseSink()
+    try:
+        sink.start_capture()
+        device.set_volume(volume)
+        log.info("Streaming vers %s (volume casque %d%%)", device.path, volume)
+        while True:
+            pcm = sink.read_exact(pcm_per_report)
+            if not pcm:
+                log.warning("Flux de capture terminé")
+                return False
+            sbc = b"".join(
+                encoder.encode_frame(pcm[i:i + encoder.codesize])
+                for i in range(0, len(pcm), encoder.codesize)
+            )
+            assert len(sbc) == sbc_per_report
+            device.send_audio(sbc)
+        return True
+    finally:
+        sink.close()
+        encoder.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Audio Bluetooth DualShock 4 (jack 3.5 mm) — Gablue"
+    )
+    parser.add_argument(
+        "--volume", type=int, default=70,
+        help="volume matériel du jack, 0-100 %% (défaut : 70)",
+    )
+    parser.add_argument(
+        "--exit-on-disconnect", action="store_true",
+        help="rendre la main quand la manette disparaît (activation par path unit)",
+    )
+    parser.add_argument("--debug", action="store_true")
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(levelname)s %(message)s",
+    )
+
+    def _stop(*_args):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    while True:
+        found = find_ds4_hidraw()
+        if not found:
+            if args.exit_on_disconnect:
+                log.info("Aucun DualShock 4 Bluetooth trouvé — arrêt")
+                return 0
+            time.sleep(2)
+            continue
+
+        hidraw_path, mac = found
+        log.info("DualShock 4 %s trouvé sur %s", mac, hidraw_path)
+        try:
+            device = DS4AudioDevice(hidraw_path)
+        except OSError as err:
+            log.warning("Ouverture de %s impossible : %s", hidraw_path, err)
+            if args.exit_on_disconnect:
+                return 0
+            time.sleep(2)
+            continue
+
+        try:
+            stream(device, args.volume)
+        except OSError as err:
+            log.info("Manette déconnectée ou erreur hidraw : %s", err)
+        finally:
+            try:
+                device.close()
+            except OSError:
+                pass
+
+        if args.exit_on_disconnect:
+            return 0
+        log.info("Attente de la manette…")
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

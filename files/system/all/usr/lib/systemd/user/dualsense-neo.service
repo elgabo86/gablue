@@ -13,6 +13,7 @@
 
 [Unit]
 Description=Audio DualSense Bluetooth (haut-parleur, jack, micro)
+ConditionPathExists=!%h/.config/gablue/dualsense-bt.off
 # Déclenché par dualsense-neo.path (présence de la manette BT) — pas de
 # WantedBy ici : sans manette, le service ne tourne pas du tout.
 Wants=pipewire.service

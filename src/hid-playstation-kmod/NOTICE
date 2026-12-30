@@ -30,6 +30,14 @@ micro. Le bit MUTE du rapport d'entrée et la LED restent cohérents entre eux
 et continue de gater sur !Status.mic_muted. Comme le module pilote le mute
 matériel, le comportement vaut aussi pour le micro USB (carte ALSA).
 
+Modification Gablue (30/12/2026) — DS4 Bluetooth, plan audio préservé :
+dans dualshock4_output_worker(), branche Bluetooth du DualShock 4, forcer
+`audio_control = 0xA0` (octet 2 du rapport 0x11) sur chaque rapport 0x11 émis
+par le kernel (LED, vibration). Sans ce bit, un rapport kernel écrase le mode
+audio armé par gablue-ds4bt par 0x00 : les rapports SBC 0x17 sont ignorés et
+le son du jack disparaît au premier rumble ou changement de LED. 0xA0 est le
+mode « audio actif, micro coupé » qui préserve les rapports d'entrée manette.
+
 Le module remplace le module in-tree via /lib/modules/<ver>/extra/ (depmod le
 résout avant kernel/drivers/hid/). À la mise à jour du kernel OGC, reprendre le
 source de la version correspondante et y reporter le même contrôle.

@@ -381,6 +381,15 @@ struct dualsense_output_report {
  * 0x3F - disabled
  */
 #define DS4_OUTPUT_HWCTL_BT_POLL_MASK	0x3F
+/*
+ * Gablue : mode audio Bluetooth du DualShock 4 (octet 2 du rapport 0x11).
+ * 0xA0 arme le plan audio haut-parleur/jack sans activer le micro et garde
+ * les rapports d'entrée manette normaux. Sans lui, chaque rapport 0x11 du
+ * kernel (LED, vibration) renvoie 0x00 et désarme l'audio en espace
+ * utilisateur (gablue-ds4bt) : le son disparaît dès un changement de LED ou
+ * un rumble.
+ */
+#define DS4_OUTPUT_AUDIO_MODE_A0	0xA0
 /* Default to 4ms poll interval, which is same as USB (not adjustable). */
 #define DS4_BT_DEFAULT_POLL_INTERVAL_MS	4
 #define DS4_OUTPUT_HWCTL_CRC32		0x40
@@ -2397,6 +2406,7 @@ static void dualshock4_output_worker(struct work_struct *work)
 		 * there is HID data as well as CRC.
 		 */
 		report.bt->hw_control = DS4_OUTPUT_HWCTL_HID | DS4_OUTPUT_HWCTL_CRC32;
+		report.bt->audio_control = DS4_OUTPUT_AUDIO_MODE_A0;
 
 		if (ds4->update_bt_poll_interval) {
 			report.bt->hw_control |= ds4->bt_poll_interval;

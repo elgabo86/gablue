@@ -447,6 +447,7 @@ dnf5 -y install \
     pulseaudio-utils \
     wayland-utils \
     opus \
+    libsbc \
     openssl
 
 # =============================================================================
