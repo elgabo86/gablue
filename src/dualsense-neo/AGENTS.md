@@ -74,10 +74,16 @@ que le bouton n'est pas muet.
   (`graph.rs`) → notre graphe reste sur Dummy-Driver avec son quantum 480.
   Ne pas retirer : testé 30/12/2026, toutes captures 25 Hz confondues
   (0 underrun).
-- **Latence** : `--buffer-ms` (défaut amont 150 ms) réglé à **50 ms** dans le
-  service et le script de test ; 50 ms tient sans underrun avec RTKit
-  (40 ms = 1 underrun en 10 s). Remonter si craquements, le journal
-  dualsense-neo affiche `ring-underruns`/`rebuffers`/`stalls`.
+- **Latence** : deux étages, ne pas en oublier un.
+  - côté hôte, `--buffer-ms` (défaut amont 150 ms) réglé à **50 ms** dans le
+    service et le script de test ; 50 ms tient sans underrun avec RTKit
+    (40 ms = 1 underrun en 10 s). Le journal dualsense-neo affiche
+    `ring-underruns`/`rebuffers`/`stalls` ;
+  - côté manette, `control::AUDIO_BUFFER_DEPTH` (octet 9 du sous-paquet `0x11`)
+    = **`0x40`** (~50–75 ms). La valeur upstream `0xFF` tamponnait **~200 ms**
+    dans le firmware (mesures ds5-native, firmware 06.30) ; `0x10` (~28 ms) et
+    `0x20` (~40 ms) donnent des sacades constantes sur le lien de cette
+    machine. Validé à l'oreille le 30/12/2026 (comparaison DS4 BT).
 
 ## Build et installation (image Gablue)
 

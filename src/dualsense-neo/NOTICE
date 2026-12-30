@@ -23,5 +23,10 @@ Modifications Gablue (30/12/2026) :
   son coupait, VacuumTube s'arrêtait) tant que l'applet restait ouvert.
   Dans le groupe de Dummy-Driver, notre graphe garde son propre driver
   (vérifié 30/12/2026, applet ouvert et captures 25 Hz de toutes les sources).
+- Latence Bluetooth (30/12/2026) : `control::AUDIO_BUFFER_DEPTH` (octet 9 du
+  sous-paquet 0x11 de chaque rapport audio) passe de `0xFF` (valeur SAxense,
+  ~200 ms de tampon dans la manette, mesure ds5-native) à `0x40` (~50-75 ms).
+  `0x10` (~28 ms) et `0x20` (~40 ms) produisent des sacades constantes sur le
+  lien de cette machine ; `0x40` reste fluide et garde la latence acceptable.
 - Le reste du code amont (crates/, Cargo.lock) est inchangé ; SPEC.md et
   README.md amont sont conservés tels quels pour la référence du protocole.

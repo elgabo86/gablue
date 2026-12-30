@@ -161,12 +161,24 @@ pub mod control {
     /// silence on our hardware.
     pub const DEFAULT_BUFFER_LEN: u8 = 64;
 
+    /// Controller-side audio buffer depth (report byte 9 of the `0x11`
+    /// sub-packet). Measured by ds5-native on firmware 06.30: `0x10` ≈ 28 ms
+    /// onset (clean with a steady writer), `0x20` ≈ 40 ms, `0x40` 50-75 ms,
+    /// `0x08` ≈ 20 ms with occasional dropouts, `0xFF` ≈ 200 ms. Upstream
+    /// SAxense/dualsense-neo sent `0xFF`, which added ~200 ms of latency.
+    /// Gablue (30/12/2026) : `0x10` et `0x20` donnent des sacades constantes
+    /// sur le lien Bluetooth de cette machine ; `0x40` est le premier palier
+    /// fluide (latence perçue validée à l'oreille) — ne pas redescendre sans
+    /// réessayer sur du son réel.
+    pub const AUDIO_BUFFER_DEPTH: u8 = 0x40;
+
     /// Number of payload bytes a given mask implies.
     pub fn payload_len_for(mask: u8) -> u32 {
         (mask & 0xFE).count_ones()
     }
 
-    /// The `0xFE` variant: mask `0b11111110`, length 7, `0xFF` in slot 5.
+    /// The `0xFE` variant: mask `0b11111110`, length 7, audio buffer depth in
+    /// slot 5.
     ///
     /// Used by **both** SAxense (haptics) and HeadsetPlayMusic (speaker audio),
     /// which is the only complete known-working speaker example. Its counter
@@ -174,7 +186,7 @@ pub mod control {
     /// the variant actually demonstrated to produce sound.
     pub fn variant_fe(counter: u8) -> [u8; 7] {
         debug_assert_eq!(payload_len_for(0xFE), 7);
-        [0xFE, 0, 0, 0, 0, 0xFF, counter]
+        [0xFE, 0, 0, 0, 0, AUDIO_BUFFER_DEPTH, counter]
     }
 
     /// [`variant_fe`] with the mic-enable bit (bit 0) set: mask `0xFF`, length 7.
@@ -185,7 +197,7 @@ pub mod control {
     /// (speaker out + mic in) works from one control.
     pub fn variant_fe_mic(counter: u8) -> [u8; 7] {
         debug_assert_eq!(payload_len_for(0xFF), 7);
-        [0xFF, 0, 0, 0, 0, 0xFF, counter]
+        [0xFF, 0, 0, 0, 0, AUDIO_BUFFER_DEPTH, counter]
     }
 
     /// The `0x7E` variant: mask `0b01111110`, length 6, carrying `buffer_len`.
@@ -259,7 +271,7 @@ mod tests {
         assert_eq!(out[1], 0x00);
         assert_eq!(out[2], 0x91, "0x11 | sized");
         assert_eq!(out[3], 0x07);
-        assert_eq!(&out[4..11], &[0xFE, 0, 0, 0, 0, 0xFF, 0x00]);
+        assert_eq!(&out[4..11], &[0xFE, 0, 0, 0, 0, control::AUDIO_BUFFER_DEPTH, 0x00]);
         assert_eq!(out[12 - 1], 0x92, "0x12 | sized");
         assert_eq!(out[13 - 1], 0x40, "64 bytes of haptics");
         assert_eq!(out.len(), 547);
