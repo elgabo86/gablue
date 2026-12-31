@@ -291,6 +291,12 @@ MOTS_FLASH = ("flash", "flashs", "flashe", "flashes")
 NB_FLASH_DEFAUT = 3
 NB_FLASH_MAX = 30
 
+MOTS_VIBRATION = ("vibration", "vibrations", "vibre", "vibres", "vibrer")
+NB_VIBRATION_DEFAUT = 1
+NB_VIBRATION_MAX = 30
+VIBRATION_ON = 0.18
+VIBRATION_OFF = 0.30
+
 MODIFICATEURS = {
     ("plus", "clair"): "clair",
     ("plus", "claire"): "clair",
@@ -396,6 +402,22 @@ def _nombre_flash(tokens, i_flash, debut_couleur, fin_couleur):
     return NB_FLASH_DEFAUT
 
 
+def _nombre_vibration(tokens, i_mot):
+    """Nombre de vibrations autour du mot : « 3 vibrations », « vibre 3 fois »."""
+    if i_mot > 0:
+        fin_nombre = i_mot - 1 if tokens[i_mot - 1] == "fois" else i_mot
+        lu = _lire_nombre_avant(tokens, fin_nombre)
+        if lu:
+            return max(1, min(NB_VIBRATION_MAX, lu[0]))
+    j = i_mot + 1
+    if j < len(tokens) and tokens[j] == "fois":
+        j += 1
+    lu = _lire_nombre(tokens, j)
+    if lu:
+        return max(1, min(NB_VIBRATION_MAX, lu[0]))
+    return NB_VIBRATION_DEFAUT
+
+
 def analyser(texte, couleur_actuelle=None):
     """Analyse un énoncé et retourne la commande à exécuter, ou None.
 
@@ -407,6 +429,10 @@ def analyser(texte, couleur_actuelle=None):
     tokens = normaliser(texte)
     if not tokens:
         return None
+    vibration = None
+    for i, jeton in enumerate(tokens):
+        if jeton in MOTS_VIBRATION:
+            vibration = (i, jeton)
     arc = _chercher_motif(tokens, ARC_EN_CIEL)
     sirene = _chercher_motif(tokens, SIRENE)
     couleur = _chercher_motif(tokens, COULEURS)
@@ -416,12 +442,27 @@ def analyser(texte, couleur_actuelle=None):
         speciale = arc if arc[1] > sirene[1] else sirene
     elif sirene:
         speciale = sirene
+    def commande_vibration():
+        i_mot, mot = vibration
+        nb = _nombre_vibration(tokens, i_mot)
+        return {
+            "effet": "vibration",
+            "nom": "vibration",
+            "rgb": None,
+            "nb": nb,
+            "cle": ("vibration", mot, nb),
+        }
+
     if speciale and (not couleur or speciale[1] >= couleur[1]):
+        if vibration and vibration[0] > speciale[1]:
+            return commande_vibration()
         if speciale[3] == "arc-en-ciel":
             return {"effet": "arc_en_ciel", "nom": "arc-en-ciel", "rgb": None, "cle": ("arc_en_ciel",)}
         return {"effet": "sirene", "nom": "sirène", "rgb": None, "cle": ("sirene",)}
     if couleur:
         debut, fin, nom, rgb = couleur
+        if vibration and vibration[0] > fin:
+            return commande_vibration()
         if modif and modif[1] > fin:
             nom = f"{nom} ({modif[2]})"
             rgb = _appliquer_modif(rgb, modif[3])
@@ -430,6 +471,8 @@ def analyser(texte, couleur_actuelle=None):
             nb = _nombre_flash(tokens, i_flash, debut, fin)
             return {"effet": "flash", "nom": nom, "rgb": rgb, "nb": nb, "cle": ("flash", nom, nb)}
         return {"effet": "couleur", "nom": nom, "rgb": rgb, "cle": ("couleur", nom)}
+    if vibration:
+        return commande_vibration()
     if modif and couleur_actuelle is not None:
         debut, fin, nom_modif, valeur = modif
         i_flash = next((i for i in range(debut - 1, -1, -1) if tokens[i] in MOTS_FLASH), None)
@@ -516,24 +559,37 @@ def lister_hidraw():
     return resultat
 
 
-def construire_rapport(rgb, bus=0x0005, seq=0):
-    """Rapport de sortie DualSense pour la lightbar (0x31 BT / 0x02 USB)."""
-    r, g, b = rgb
-    if bus == 0x0003:  # USB : 0x02, commun à l'offset 1, pas de CRC
+def construire_rapport(rgb, bus=0x0005, seq=0, moteur=None):
+    """Rapport de sortie DualSense (0x31 BT / 0x02 USB).
+
+    rgb : (r, g, b) pour piloter la lightbar, ou None pour ne pas y toucher.
+    moteur : (gauche, droite) 0-255 pour les vibrations, ou None.
+    """
+    usb = bus == 0x0003
+    if usb:  # USB : 0x02, common à l'offset 1, pas de CRC
         buf = bytearray(63)
         buf[0] = 0x02
-        buf[2] |= 0x04  # valid_flag1 : LIGHTBAR_CONTROL_ENABLE (BIT 2)
-        buf[45], buf[46], buf[47] = r, g, b
-        return bytes(buf)
-    # Bluetooth/uhid : 0x31, seq/tag, commun à l'offset 3, CRC-32 en fin
-    buf = bytearray(78)
-    buf[0] = 0x31
-    buf[1] = (seq & 0x0F) << 4
-    buf[2] = 0x10  # tag obligatoire
-    buf[4] |= 0x04  # valid_flag1 : LIGHTBAR_CONTROL_ENABLE (BIT 2)
-    buf[47], buf[48], buf[49] = r, g, b
-    crc = zlib.crc32(bytes([0xA2]) + bytes(buf[:74])) & 0xFFFFFFFF
-    buf[74:78] = struct.pack("<I", crc)
+        base = 1
+    else:  # Bluetooth/uhid : 0x31, seq/tag, common à l'offset 3, CRC-32 en fin
+        buf = bytearray(78)
+        buf[0] = 0x31
+        buf[1] = (seq & 0x0F) << 4
+        buf[2] = 0x10  # tag obligatoire
+        base = 3
+    if rgb is not None:
+        r, g, b = rgb
+        buf[base + 1] |= 0x04  # valid_flag1 : LIGHTBAR_CONTROL_ENABLE (BIT 2)
+        buf[base + 44], buf[base + 45], buf[base + 46] = r, g, b
+    if moteur is not None:
+        gauche, droite = moteur
+        # HAPTICS_SELECT + COMPATIBLE_VIBRATION2 (mode v2 du pilote noyau)
+        buf[base + 0] |= 0x02  # valid_flag0 : HAPTICS_SELECT (BIT 1)
+        buf[base + 38] |= 0x04  # valid_flag2 : COMPATIBLE_VIBRATION2 (BIT 2)
+        buf[base + 2] = droite & 0xFF  # motor_right
+        buf[base + 3] = gauche & 0xFF  # motor_left
+    if not usb:
+        crc = zlib.crc32(bytes([0xA2]) + bytes(buf[:74])) & 0xFFFFFFFF
+        buf[74:78] = struct.pack("<I", crc)
     return bytes(buf)
 
 
@@ -546,12 +602,12 @@ def decrire_manette(manette):
     return f"{manette['noeud']} [{transport}]{adresse} ({manette['nom']})"
 
 
-def envoyer_couleur(noeud, bus, rgb):
-    """Envoie un rapport lightbar sur un hidraw donné, en incrémentant son seq BT."""
+def envoyer_rapport(noeud, bus, rgb=None, moteur=None):
+    """Envoie un rapport sur un hidraw donné, en incrémentant son seq BT."""
     cle = str(noeud)
     seq = _SEQUENCES.get(cle, 0)
     _SEQUENCES[cle] = (seq + 1) % 16
-    rapport = construire_rapport(rgb, bus, seq)
+    rapport = construire_rapport(rgb, bus, seq, moteur=moteur)
     drapeaux = os.O_WRONLY | os.O_CLOEXEC
     if os.environ.get("DUALSENSE_HIDRAW") == cle:
         drapeaux |= os.O_CREAT | os.O_TRUNC
@@ -568,6 +624,11 @@ def envoyer_couleur(noeud, bus, rgb):
             total += os.write(fd, rapport[total:])
     finally:
         os.close(fd)
+
+
+def envoyer_couleur(noeud, bus, rgb):
+    """Envoie un rapport lightbar sur un hidraw donné."""
+    envoyer_rapport(noeud, bus, rgb=rgb)
 
 
 def clignoter_manette(manette, nb, pause=time.sleep):
@@ -624,6 +685,7 @@ class Manette:
         self.dry_run = dry_run
         self.noeud = None
         self.bus = 0x0005
+        self._verrou = threading.Lock()
         if hidraw:
             demandee = Path(hidraw)
             candidats = lister_hidraw()
@@ -663,7 +725,15 @@ class Manette:
     def ecrire(self, rgb):
         if self.dry_run:
             return
-        envoyer_couleur(self.noeud, self.bus, rgb)
+        with self._verrou:
+            envoyer_couleur(self.noeud, self.bus, rgb)
+
+    def vibrer(self, gauche, droite):
+        """Pilote les moteurs de vibration (0-255 chacun, 0 = arrêt)."""
+        if self.dry_run:
+            return
+        with self._verrou:
+            envoyer_rapport(self.noeud, self.bus, rgb=None, moteur=(gauche, droite))
 
 
 # --- Micro DualSense --------------------------------------------------------
@@ -754,6 +824,10 @@ class Couleurs:
         with self._verrou:
             self.manette.ecrire(rgb)
 
+    def _vibrer(self, gauche, droite):
+        with self._verrou:
+            self.manette.vibrer(gauche, droite)
+
     def _arreter_effet(self):
         if self._arret is not None:
             self._arret.set()
@@ -837,6 +911,41 @@ class Couleurs:
         self._fil = threading.Thread(target=flashe, daemon=True)
         self._fil.start()
 
+    def _lancer_vibration(self, nb=NB_VIBRATION_DEFAUT):
+        arret = threading.Event()
+        self._arret = arret
+        self.effet_courant = "vibration"
+
+        def vibre():
+            moteur_actif = False
+            try:
+                for i in range(nb):
+                    if arret.is_set():
+                        return
+                    self._vibrer(200, 200)
+                    moteur_actif = True
+                    if arret.wait(VIBRATION_ON):
+                        return
+                    self._vibrer(0, 0)
+                    moteur_actif = False
+                    if i + 1 < nb and arret.wait(VIBRATION_OFF):
+                        return
+                if not arret.is_set() and self.effet_courant == "vibration":
+                    self.effet_courant = None
+            except Exception as exc:
+                if not arret.is_set():
+                    print(f"dscolor : vibration interrompue : {exc}", file=sys.stderr, flush=True)
+                self.effet_courant = None
+            finally:
+                if moteur_actif:
+                    try:
+                        self._vibrer(0, 0)
+                    except Exception:
+                        pass
+
+        self._fil = threading.Thread(target=vibre, daemon=True)
+        self._fil.start()
+
     def arreter(self):
         """Arrête l'effet en cours et restaure la dernière couleur stable."""
         if self.effet_courant is None:
@@ -887,6 +996,11 @@ class Couleurs:
             nb = commande.get("nb", NB_FLASH_DEFAUT)
             print(f"« {texte} » → flash {nom} ×{nb} ({rgb[0]}, {rgb[1]}, {rgb[2]}){suffixe}", flush=True)
             self._lancer_flash(rgb, nb)
+        elif effet == "vibration":
+            self._arreter_effet()
+            nb = commande.get("nb", NB_VIBRATION_DEFAUT)
+            print(f"« {texte} » → vibration ×{nb}{suffixe}", flush=True)
+            self._lancer_vibration(nb)
         else:
             avait_effet = self.effet_courant is not None
             self._arreter_effet()

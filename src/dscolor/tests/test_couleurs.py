@@ -103,6 +103,17 @@ class TestCouleurs(unittest.TestCase):
         self.assertEqual(mod.analyser("4 flash plus clair", (255, 0, 0))["nb"], 4)
         self.assertEqual(mod.analyser("99 flash rouge")["nb"], mod.NB_FLASH_MAX)
 
+    def test_vibration(self):
+        commande = mod.analyser("3 vibrations")
+        self.assertEqual(commande["effet"], "vibration")
+        self.assertEqual(commande["nb"], 3)
+        self.assertEqual(mod.analyser("trois vibrations")["nb"], 3)
+        self.assertEqual(mod.analyser("vibre 3 fois")["nb"], 3)
+        self.assertEqual(mod.analyser("vibration")["nb"], 1)
+        self.assertEqual(mod.analyser("99 vibrations")["nb"], mod.NB_VIBRATION_MAX)
+        self.assertEqual(mod.analyser("3 vibrations puis rouge")["effet"], "couleur")
+        self.assertEqual(mod.analyser("rouge puis 3 vibrations")["nb"], 3)
+
     def test_hsv_arc_en_ciel(self):
         self.assertEqual(mod.hsv_vers_rgb(0), (255, 0, 0))
         self.assertEqual(mod.hsv_vers_rgb(120), (0, 255, 0))
@@ -132,15 +143,38 @@ class TestRapportsHidraw(unittest.TestCase):
         self.assertEqual(rapport[2] & 0x04, 0x04)
         self.assertEqual(tuple(rapport[45:48]), (255, 0, 0))
 
+    def test_rapport_vibration(self):
+        rapport = mod.construire_rapport(None, bus=0x0005, seq=1, moteur=(120, 200))
+        self.assertEqual(len(rapport), 78)
+        self.assertEqual(rapport[3] & 0x03, 0x02)
+        self.assertEqual(rapport[5], 200)  # motor_right
+        self.assertEqual(rapport[6], 120)  # motor_left
+        self.assertEqual(rapport[41] & 0x04, 0x04)
+        self.assertEqual(rapport[4] & 0x04, 0, "lightbar non touchée")
+        crc = struct.unpack("<I", rapport[74:78])[0]
+        self.assertEqual(crc, zlib.crc32(bytes([0xA2]) + rapport[:74]) & 0xFFFFFFFF)
+        usb = mod.construire_rapport(None, bus=0x0003, seq=0, moteur=(120, 200))
+        self.assertEqual(len(usb), 63)
+        self.assertEqual(usb[1] & 0x03, 0x02)
+        self.assertEqual(usb[3], 200)
+        self.assertEqual(usb[4], 120)
+        self.assertEqual(usb[39] & 0x04, 0x04)
+        self.assertEqual(usb[2] & 0x04, 0, "lightbar non touchée")
+
 
 class ManetteFactice:
     def __init__(self):
         self.writes = []
+        self.vibrations = []
         self.lock = threading.Lock()
 
     def ecrire(self, rgb):
         with self.lock:
             self.writes.append(rgb)
+
+    def vibrer(self, gauche, droite):
+        with self.lock:
+            self.vibrations.append((gauche, droite))
 
 
 def _evenement(texte, genre="partial"):
@@ -197,6 +231,30 @@ class TestEffets(unittest.TestCase):
         self.assertEqual(manette.writes.count((255, 255, 255)), 4)
         self.assertEqual(manette.writes.count((0, 0, 0)), 4)
         self.assertEqual(manette.writes[-1], (0, 0, 255))
+
+    def test_trois_vibrations(self):
+        manette = ManetteFactice()
+        etat = mod.Couleurs(manette)
+        etat.gerer(_evenement("3 vibrations"))
+        self.assertEqual(etat.effet_courant, "vibration")
+        fin = time.monotonic() + 3
+        while time.monotonic() < fin and etat.effet_courant == "vibration":
+            time.sleep(0.02)
+        self.assertIsNone(etat.effet_courant)
+        actifs = [v for v in manette.vibrations if v != (0, 0)]
+        self.assertEqual(actifs, [(200, 200)] * 3)
+        self.assertEqual(manette.vibrations[-1], (0, 0))
+
+    def test_vibration_arretee_par_stop(self):
+        manette = ManetteFactice()
+        etat = mod.Couleurs(manette)
+        etat.gerer(_evenement("10 vibrations"))
+        time.sleep(0.05)
+        etat.gerer(_evenement("stop"))
+        self.assertEqual(manette.vibrations[-1], (0, 0))
+        n = len(manette.vibrations)
+        time.sleep(0.3)
+        self.assertEqual(len(manette.vibrations), n, "la vibration continue après stop")
 
     def test_arc_en_ciel_puis_arret(self):
         manette = ManetteFactice()

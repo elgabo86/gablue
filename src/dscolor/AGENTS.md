@@ -42,7 +42,10 @@ commande ; `arreter()` restaure la couleur stable), `sirène`/`sirène de police
 `gyrophare` (alternance rouge/bleu toutes les 150 ms), et flash coloré :
 `flash <couleur>` (3 par défaut), `4 flash blanc`, `7 flash bleu`, `flash bleu
 7 fois`, chiffres ou mots français (1 à 30, plafonné), 120 ms allumé / 80 ms
-éteint puis retour à la couleur précédente, ou extinction si aucune. `stop`,
+éteint puis retour à la couleur précédente, ou extinction si aucune. Vibration :
+`3 vibrations`, `trois vibrations`, `vibre 3 fois` (1 par défaut sans nombre,
+plafonné à 30) — impulsions moteurs 180 ms allumé / 300 ms éteint, lightbar non
+touchée ; `stop`/`arrête` coupent aussi la vibration en cours. `stop`,
 `arrête`, `éteins`, `off`, `noir` coupent toute animation et éteignent la LED.
 La dernière commande prononcée dans l'énoncé gagne ;
 le parseur déduplique par énoncé (partiels puis commit) pour ne pas rejouer
@@ -79,11 +82,11 @@ un flash ou re-éclaircir `plus clair` sur les partiels répétés.
 
 ## Vérifications faites (31/12/2026)
 
-- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 27 tests OK
+- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 31 tests OK
   (parseur, choix multi-manette par clignotements, effets arc-en-ciel/sirène/
-  flash + nombre de flashs + arrêt/stop, rapports 0x31/0x02 + CRC, écriture
-  factice, dry-run, E2E TinyASR sur `tests/fixtures/rouge.pcm` → rapport
-  78 octets, RGB `255 0 0`, CRC valide).
+  flash + nombre de flashs + vibration + nombre et arrêt/stop, rapports
+  0x31/0x02 + CRC + moteurs, écriture factice, dry-run, E2E TinyASR sur
+  `tests/fixtures/rouge.pcm` → rapport 78 octets, RGB `255 0 0`, CRC valide).
 - Pipeline live réel avec micro Bluetooth DualSense (`ds-mic`) et la correction
   `dualsense-neo` (trame Opus 71 octets) : voix reconnue par TinyASR (`Stop`,
   `Arc-en-ciel`, `Rouge`, `Jaune`, `Cyan`…), lightbar pilotée en hidraw.
