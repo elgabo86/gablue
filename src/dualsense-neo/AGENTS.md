@@ -48,7 +48,17 @@ kernel patché (~30 Ko de code en plus du driver in-tree remplacé) restent.
   (`DualSense wireless controller (PS5)`) avec les profils UCM2. La règle
   WirePlumber `files/system/all/usr/share/wireplumber/wireplumber.conf.d/60-dualsense.conf`
   sélectionne `Default (Mic, Speaker)` (ou Headphones) au lieu du profil
-  `Direct` 4 canaux, priorité 2000 par défaut dans alsa-ucm-conf.
+  `Direct` 4 canaux, priorité 2000 par défaut dans alsa-ucm-conf. Le script
+  `gablue-dualsense-jack.lua` (`62-gablue-dualsense-jack.conf`) bascule
+  automatiquement sur le profil `Headphones` quand un casque est branché dans
+  la manette (sinon le profil mémorisé mono `Mic, Speaker` restait actif : son
+  canal droit seul → une seule oreille) et revient au haut-parleur au retrait.
+  L'override UCM `DualSense-PS5-HiFi.conf` met le mixer `PCM Playback Volume` à
+  100 à chaque activation du profil (défaut carte à 78/100 → casque très faible
+  même à 100 % dans PipeWire). Le réglage WirePlumber
+  `linking.pause-playback = false` (63-…) evite que la recréation du sink coupe
+  les lecteurs MPRIS (Audacious) au changement de profil. Détail →
+  `files/system/AGENTS.md` § WirePlumber.
 - **Bluetooth + câble USB (charge)** : le sink/source BT porte
   `priority.session=1500`, au-dessus de la carte USB UCM (1100) → PipeWire
   garde le Bluetooth par défaut ; le câble ne sert qu'à charger. La carte USB

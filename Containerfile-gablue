@@ -358,6 +358,10 @@ RUN --mount=type=cache,dst=/var/cache \
     /ctx/rpm && \
     /ctx/cleanup
 
+# Override UCM DualSense (volume PCM à 100 %) : recopié après /ctx/rpm, qui
+# met à jour alsa-ucm et écraserait le fichier déjà déposé par files/system/all.
+COPY files/system/all/usr/share/alsa/ucm2/ /usr/share/alsa/ucm2/
+
 # bluetoothd patché Gablue (étape bluez-build) : remplace uniquement le
 # binaire du paquet bluez, après contrôle de version exacte.
 COPY --from=bluez-build /out/bluetoothd /tmp/bluetoothd.gablue
