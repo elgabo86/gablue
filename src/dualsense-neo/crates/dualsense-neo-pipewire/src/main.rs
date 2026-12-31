@@ -779,8 +779,8 @@ fn mic_probe(
                     first_dump = Some(inbuf[..n].to_vec());
                 }
                 // Mic Opus frame: report byte 3 to end (== DS5Dongle data + 4).
-                if n > 3
-                    && let Ok(got) = dec.decode(&inbuf[3..n], &mut decode_buf, false)
+                if n >= 3 + 71
+                    && let Ok(got) = dec.decode(&inbuf[3..3 + 71], &mut decode_buf, false)
                 {
                     decoded.extend_from_slice(&decode_buf[..got]);
                 }

@@ -31,6 +31,9 @@ use dualsense_neo_audio::report::{self, SubPacket};
 /// Mic audio is 48 kHz mono - frame-counted at exactly 100 frames/s × 480
 /// samples on hardware (SPEC §7), so no resampling is needed on the way in.
 const MIC_RATE: u32 = encoder::SAMPLE_RATE;
+/// Fixed Opus frame length inside the 78-byte mic-unique 0x31 report:
+/// 3 header bytes + 71 Opus bytes + 4 trailing bytes.
+const MIC_OPUS_SIZE: usize = 71;
 /// Output report used to carry the mic-enable control (one Opus frame + control).
 const ENABLE_REPORT_ID: u8 = 0x35;
 
@@ -76,10 +79,10 @@ fn reader_loop(mut dev: Device, mut ring: ring::Producer, stop: Arc<AtomicBool>)
 
         // Blocking read; input streams at ~478 Hz so this returns in ~2 ms.
         let n = dev.read_input(&mut inbuf)?;
-        if n > 3
+        if n >= 3 + MIC_OPUS_SIZE
             && inbuf[0] == 0x31
             && (inbuf[1] >> 1) & 1 == 1
-            && let Ok(got) = dec.decode(&inbuf[3..n], &mut decbuf, false)
+            && let Ok(got) = dec.decode(&inbuf[3..3 + MIC_OPUS_SIZE], &mut decbuf, false)
         {
             ring.push(&decbuf[..got]);
             frames += 1;

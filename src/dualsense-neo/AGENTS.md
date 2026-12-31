@@ -68,6 +68,11 @@ D'où le module patché `src/hid-playstation-kmod/` (installé en
 module : constaté sur cette machine le 30/12/2026 (applications lancées en
 rafale, test arrêté).
 
+Trame micro : le rapport `0x31` fait 78 octets mais la trame Opus utile est
+**exactement 71 octets à l'offset 3** (3 d'en-tête + 71 Opus + 4 octets de
+queue à ignorer) ; passer les 75 octets restants au décodeur transforme la
+voix en souffle (décoder `inbuf[3..3 + 71]`).
+
 Côté driver, le mute/LED micro restent au kernel : `control::routing_audio()`
 ne touche ni `POWER_SAVE_CONTROL` ni `MIC_MUTE_LED` ; le writer lit
 `Status.mic_muted` (status[1] bit 2 du rapport `0x31` BT) et n'émet le masque

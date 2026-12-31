@@ -387,6 +387,10 @@ impl SharedMuted {
     }
 }
 
+/// Fixed Opus frame length inside the 78-byte mic-unique 0x31 report:
+/// 3 header bytes + 71 Opus bytes + 4 trailing bytes.
+const MIC_OPUS_SIZE: usize = 71;
+
 /// The `0x31` routing report for the current jack target.
 ///
 /// Writer-owned: the single-writer invariant means every `0x31` goes through
@@ -834,8 +838,8 @@ fn reader_loop(
             if let Some(ring) = mic.as_mut()
                 && mic_want.load(Ordering::Relaxed)
                 && !muted.load()
-                && n > 3
-                && let Ok(got) = dec.decode(&inbuf[3..n], &mut decbuf, false)
+                && n >= 3 + MIC_OPUS_SIZE
+                && let Ok(got) = dec.decode(&inbuf[3..3 + MIC_OPUS_SIZE], &mut decbuf, false)
             {
                 ring.push(&decbuf[..got]);
             }
