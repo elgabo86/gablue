@@ -9,10 +9,16 @@ v0.1.0, MIT/Apache-2.0, provenance et patchs → `NOTICE`) : quand la manette
 | `DualSense (Bluetooth)` (Audio/Sink) | haut-parleur interne, ou jack 3.5 mm suivi automatiquement |
 | `DualSense Microphone (Bluetooth)` (Audio/Source) | micro interne ; ne diffuse que si le micro n'est pas muet |
 
-Le **path unit** `dualsense-neo.path` (utilisateur, activé globalement)
-déclenche `dualsense-neo.service` quand une DualSense BT est présente
-(`/sys/bus/hid/devices/0005:054C:0CE6.*`, uhid Bluetooth seulement) ; le
-service lance `dualsense-neo daemon --target auto --no-haptics --buffer-ms 50
+Le service `dualsense-neo.service` (utilisateur) est déclenché au branchement
+par la règle udev `99-gablue-controller-audio.rules`
+(`ENV{HID_ID}=="0005:0000054C:00000CE6"` → `SYSTEMD_USER_WANTS+=dualsense-neo.service`)
+et, si la manette est déjà là au login, par le **path unit**
+`dualsense-neo.path` (activé globalement,
+`PathExistsGlob=/sys/bus/hid/devices/0005:054C:0CE6.*`, uhid Bluetooth
+seulement). Le path unit seul **ne déclenche pas un branchement en cours de
+session** : systemd surveille par inotify et sysfs/kernfs n'émet aucun
+événement à la création du nœud HID (vécu 31/12/2026). Le service lance
+`dualsense-neo daemon --target auto --no-haptics --buffer-ms 50
 --exit-on-disconnect` (haptique non exposé : seuls haut-parleur + micro) et
 s'arrête seul à la déconnexion. Sans manette, **aucun processus résident**.
 

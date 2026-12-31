@@ -2,6 +2,9 @@
 # est présent en Bluetooth (noeud HID uhid 0005:054C:05C4.* ou 09CC.*, pas
 # l'interface USB). Le service s'arrête seul à la déconnexion
 # (--exit-on-disconnect) ; sans manette BT, aucun processus résident.
+# Ce path unit ne couvre que le login (manette déjà connectée) : sysfs n'émet
+# pas d'événement inotify, le branchement en cours de session est déclenché par
+# la règle udev 99-gablue-controller-audio.rules (SYSTEMD_USER_WANTS).
 # Désactivable depuis Gablue Manager : fichier ~/.config/gablue/ds4-bt.off.
 [Unit]
 Description=Activation audio DualShock 4 Bluetooth (manette présente)
