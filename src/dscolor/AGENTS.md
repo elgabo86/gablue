@@ -56,8 +56,10 @@ aussi vibration et bips en cours. Le dernier effet prononcé gagne
 (vibration/bip/couleur/flash/sirène). `stop`,
 `arrête`, `éteins`, `off`, `noir` coupent toute animation et éteignent la LED.
 La dernière commande prononcée dans l'énoncé gagne ;
-le parseur déduplique par énoncé (partiels puis commit) pour ne pas rejouer
-un flash ou re-éclaircir `plus clair` sur les partiels répétés.
+le parseur déduplique par clé **canonique** (partiels puis commit) — flash :
+RGB + nombre, couleur : RGB, vibration/bip : nombre — pour ne pas rejouer un
+flash ou re-éclaircir `plus clair` quand le partiel se reformule (« 6 flashs
+blancs » → « Six flash blancs… », « blanc »/« blancs », « flash »/« flashs »).
 
 ## Fonctionnement
 
@@ -90,7 +92,7 @@ un flash ou re-éclaircir `plus clair` sur les partiels répétés.
 
 ## Vérifications faites (31/12/2026)
 
-- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 35 tests OK
+- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 37 tests OK
   (parseur, choix multi-manette par clignotements, effets arc-en-ciel/sirène/
   flash + nombre de flashs + vibration + nombre et arrêt/stop + bips (parseur,
   WAV, lecteur factice, arrêt par stop), rapports 0x31/0x02 + CRC + moteurs,

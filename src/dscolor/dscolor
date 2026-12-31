@@ -482,7 +482,7 @@ def analyser(texte, couleur_actuelle=None):
             "nom": "vibration",
             "rgb": None,
             "nb": nb,
-            "cle": ("vibration", mot, nb),
+            "cle": ("vibration", nb),
         }
 
     def commande_bip():
@@ -524,8 +524,17 @@ def analyser(texte, couleur_actuelle=None):
         i_flash = next((i for i in range(debut - 1, -1, -1) if tokens[i] in MOTS_FLASH), None)
         if i_flash is not None:
             nb = _nombre_flash(tokens, i_flash, debut, fin)
-            return {"effet": "flash", "nom": nom, "rgb": rgb, "nb": nb, "cle": ("flash", nom, nb)}
-        return {"effet": "couleur", "nom": nom, "rgb": rgb, "cle": ("couleur", nom)}
+            return {
+                "effet": "flash",
+                "nom": nom,
+                "rgb": rgb,
+                "nb": nb,
+                # Clé canonique : le libellé varie entre partiels (« blanc » /
+                # « blancs », « flash » / « flashs ») ; RGB + nombre identifie
+                # vraiment le même effet et évite de rejouer le flash.
+                "cle": ("flash", rgb, nb),
+            }
+        return {"effet": "couleur", "nom": nom, "rgb": rgb, "cle": ("couleur", rgb)}
     if vibration or bip:
         if bip and (not vibration or bip[0] > vibration[0]):
             return commande_bip()
@@ -535,18 +544,20 @@ def analyser(texte, couleur_actuelle=None):
         i_flash = next((i for i in range(debut - 1, -1, -1) if tokens[i] in MOTS_FLASH), None)
         if i_flash is not None:
             nb = _nombre_flash(tokens, i_flash, debut, fin)
+            rgb_modif = _appliquer_modif(couleur_actuelle, valeur)
             return {
                 "effet": "flash",
                 "nom": f"couleur actuelle ({valeur})",
-                "rgb": _appliquer_modif(couleur_actuelle, valeur),
+                "rgb": rgb_modif,
                 "nb": nb,
-                "cle": ("flash", "modif", valeur, nb),
+                "cle": ("flash", rgb_modif, nb),
             }
+        rgb_modif = _appliquer_modif(couleur_actuelle, valeur)
         return {
             "effet": "couleur",
             "nom": f"couleur actuelle ({valeur})",
-            "rgb": _appliquer_modif(couleur_actuelle, valeur),
-            "cle": ("couleur", "modif", valeur),
+            "rgb": rgb_modif,
+            "cle": ("couleur", rgb_modif),
         }
     return None
 

@@ -260,6 +260,23 @@ class TestEffets(unittest.TestCase):
         self.assertEqual(manette.writes.count((0, 0, 0)), 4)
         self.assertEqual(manette.writes[-1], (0, 0, 255))
 
+    def test_flash_partiels_variants_ne_rejouent_pas(self):
+        manette = ManetteFactice()
+        etat = mod.Couleurs(manette)
+        appels = []
+        etat._lancer_flash = lambda rgb, nb=3: appels.append((rgb, nb))
+        etat.gerer(_evenement("6 flashs blancs."))
+        etat.gerer(_evenement("Six flash blancs. Oui, je mets du blanc."))
+        etat.gerer(_evenement("Six flash blancs. Oui, mais du coup"))
+        self.assertEqual(appels, [((255, 255, 255), 6)],
+                         "un seul flash ×6 malgré les partiels reformulés")
+
+    def test_cle_canonique_variantes(self):
+        self.assertEqual(mod.analyser("6 flashs blancs.")["cle"],
+                         mod.analyser("Six flash blancs. Oui, je mets du blanc.")["cle"])
+        self.assertEqual(mod.analyser("3 vibrations")["cle"],
+                         mod.analyser("trois vibrations là")["cle"])
+
     def test_trois_vibrations(self):
         manette = ManetteFactice()
         etat = mod.Couleurs(manette)
