@@ -1,0 +1,131 @@
+#!/usr/bin/bash
+
+# Synthèse vocale Gablue (piper1-gpl + voix Piper française installée dans
+# l'image). Sans --output, lit immédiatement l'audio via pw-play.
+
+set -euo pipefail
+
+LIB_DIR="${GABLUE_TTS_LIB_DIR:-/usr/lib/gablue-tts}"
+VOICES_DIR="${GABLUE_TTS_VOICES_DIR:-/usr/share/gablue-tts/voices}"
+ESPEAK_DATA="${GABLUE_TTS_ESPEAK_DATA:-/usr/share/espeak-ng-data}"
+DEFAULT_VOICE="fr_FR-siwis-medium"
+
+usage() {
+    cat <<'EOF'
+Usage : gablue-tts [options] "texte"
+
+Synthétise un texte en français avec la voix Piper incluse dans l'image.
+Sans --output, l'audio est écrit dans un WAV temporaire puis lu via pw-play.
+
+Options :
+  -o, --output FICHIER   écrit le WAV dans FICHIER ('-' = stdout), sans lecture
+  -p, --play             lit aussi l'audio produit
+  -v, --voice NOM|CHEMIN voix à utiliser (défaut : fr_FR-siwis-medium)
+  -l, --list-voices      liste les voix installées
+  -h, --help             affiche cette aide
+EOF
+}
+
+output=""
+play=0
+voice="$DEFAULT_VOICE"
+text_parts=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -l|--list-voices)
+            find "$VOICES_DIR" -maxdepth 1 -type f -name '*.onnx' -printf '%f\n' 2>/dev/null \
+                | sed 's/\.onnx$//' | sort
+            exit 0
+            ;;
+        -p|--play)
+            play=1
+            shift
+            ;;
+        -o|--output|-f|--file)
+            if [[ $# -lt 2 ]]; then
+                echo "gablue-tts: $1 attend un fichier" >&2
+                exit 2
+            fi
+            output="$2"
+            shift 2
+            ;;
+        -v|--voice)
+            if [[ $# -lt 2 ]]; then
+                echo "gablue-tts: $1 attend une voix" >&2
+                exit 2
+            fi
+            voice="$2"
+            shift 2
+            ;;
+        --)
+            shift
+            text_parts+=("$@")
+            break
+            ;;
+        -*)
+            echo "gablue-tts: option inconnue : $1" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            text_parts+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [[ ${#text_parts[@]} -eq 0 ]]; then
+    echo "gablue-tts: texte manquant" >&2
+    usage >&2
+    exit 2
+fi
+text="${text_parts[*]}"
+
+if [[ -f "$voice" ]]; then
+    model="$voice"
+else
+    model="$VOICES_DIR/$voice"
+    [[ "$model" == *.onnx ]] || model="$model.onnx"
+fi
+if [[ ! -f "$model" || ! -f "$model.json" ]]; then
+    echo "gablue-tts: voix introuvable : $voice" >&2
+    exit 1
+fi
+
+tmp=""
+cleanup() {
+    if [[ -n "$tmp" ]]; then
+        rm -f "$tmp"
+    fi
+}
+trap cleanup EXIT
+
+target="$output"
+if [[ -z "$output" ]]; then
+    tmp="$(mktemp --suffix=.wav)"
+    target="$tmp"
+    play=1
+fi
+
+export LD_LIBRARY_PATH="$LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [[ "$target" == "-" ]]; then
+    printf '%s\n' "$text" | "$LIB_DIR/piper_exe" \
+        -m "$model" -c "$model.json" -f - --espeak_data "$ESPEAK_DATA"
+else
+    printf '%s\n' "$text" | "$LIB_DIR/piper_exe" \
+        -m "$model" -c "$model.json" -f "$target" --espeak_data "$ESPEAK_DATA" \
+        >/dev/null
+    if (( play )); then
+        if ! command -v pw-play >/dev/null 2>&1; then
+            echo "gablue-tts: pw-play introuvable (lecture impossible)" >&2
+            exit 1
+        fi
+        pw-play "$target"
+    fi
+fi

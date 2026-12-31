@@ -1,0 +1,8 @@
+Voix fr_FR-siwis-medium (Piper, 22 050 Hz, qualité medium)
+Jeu de données : SIWIS (Université d'Édimbourg) — licence CC-BY 4.0
+Source : https://huggingface.co/rhasspy/piper-voices/tree/main/fr/fr_FR/siwis/medium
+Conversion et quantification int8 : k2-fsa/sherpa-onnx
+https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-fr_FR-siwis-medium-int8.tar.bz2
+
+Moteur de synthèse : piper1-gpl (OHF-Voice), GPL-3.0-or-later
+https://github.com/OHF-Voice/piper1-gpl

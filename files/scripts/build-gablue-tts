@@ -1,0 +1,73 @@
+#!/usr/bin/bash
+
+# Compile le runtime de synthèse vocale Gablue (piper1-gpl/libpiper) et
+# prépare la voix Piper française pour l'image (étape jetée gablue-tts-build).
+# La bibliothèque onnxruntime est celle du paquet système (SONAME
+# libonnxruntime.so.1), pas celle du zip d'en-têtes ; espeak-ng-data vient
+# aussi du paquet système. Seuls piper_exe, libpiper.so et la voix sortent
+# dans /out.
+
+set -eoux pipefail
+
+PIPER_VERSION="1.9.3"
+PIPER_SHA256="9a9f2644c1d6428b35d5174f8c7411af0b620f9f96150ed80e7a21f08156742a"
+PIPER_URL="https://github.com/OHF-Voice/piper1-gpl/archive/refs/tags/v${PIPER_VERSION}.tar.gz"
+
+ORT_VERSION="1.26.0"
+ORT_SHA256="6e8e8a7f4045030a2d7889c3cfd03c385b401e954cb523e84e1cb7023bb9dace"
+ORT_URL="https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-glibc2_17-Release-${ORT_VERSION}.zip"
+
+VOICE_NAME="fr_FR-siwis-medium"
+VOICE_SHA256="3909cff9b3cfd4820c66aa13bf554315c82e34899c161f0b446ece372bc4b5ec"
+VOICE_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-${VOICE_NAME}-int8.tar.bz2"
+
+# Outils de compilation + onnxruntime système. --refresh et les dépôts
+# fedora/updates alignent la version sur celle que l'étape rpm de l'image
+# finale installe : les symboles versionnés d'onnxruntime exigent la même
+# version à l'exécution (le test de fumée final le vérifie).
+dnf5 -y install --refresh --repo=fedora --repo=updates \
+    cmake gcc gcc-c++ make git perl curl tar bzip2 unzip onnxruntime
+rpm -q --qf 'onnxruntime %{VERSION}-%{RELEASE}\n' onnxruntime
+
+WORK=/tmp/gablue-tts-build
+rm -rf "$WORK" /out/voices
+mkdir -p "$WORK" /out/voices
+cd "$WORK"
+
+# Source piper1-gpl épinglée (tag + empreinte)
+curl -fsSL --retry 3 "$PIPER_URL" -o piper1-gpl.tar.gz
+echo "${PIPER_SHA256}  piper1-gpl.tar.gz" | sha256sum -c -
+mkdir src
+tar -xzf piper1-gpl.tar.gz -C src --strip-components=1
+
+# En-têtes onnxruntime 1.26.0 ; la lib du zip a le SONAME libonnxruntime.so
+# (absent de l'image) → lien vers la bibliothèque système libonnxruntime.so.1.
+curl -fsSL --retry 3 "$ORT_URL" -o ort.zip
+echo "${ORT_SHA256}  ort.zip" | sha256sum -c -
+mkdir ort
+unzip -q ort.zip -d ort
+ORT_DIR="$WORK/ort/onnxruntime-linux-x64-glibc2_17-Release-${ORT_VERSION}"
+rm -f "$ORT_DIR/lib/libonnxruntime.so"
+ln -s /usr/lib64/libonnxruntime.so.1 "$ORT_DIR/lib/libonnxruntime.so"
+
+# RPATH $ORIGIN : piper_exe et libpiper.so sont installés côte à côte dans
+# /usr/lib/gablue-tts/ et ne dépendent d'aucun LD_LIBRARY_PATH.
+cmake -S src/libpiper -B build -DCMAKE_BUILD_TYPE=Release \
+    -DONNXRUNTIME_DIR="$ORT_DIR" \
+    -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+    -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+cmake --build build -j"$(nproc)"
+
+install -Dm755 build/src/main/piper_exe /out/piper_exe
+install -Dm755 build/libpiper.so /out/libpiper.so
+strip --strip-all /out/piper_exe
+strip --strip-unneeded /out/libpiper.so
+
+# Voix Piper medium int8 (archive épinglée + empreinte)
+curl -fsSL --retry 3 "$VOICE_URL" -o voice.tar.bz2
+echo "${VOICE_SHA256}  voice.tar.bz2" | sha256sum -c -
+mkdir voice
+tar -xjf voice.tar.bz2 -C voice --strip-components=1
+install -Dm644 "voice/${VOICE_NAME}.onnx" "/out/voices/${VOICE_NAME}.onnx"
+install -Dm644 "voice/${VOICE_NAME}.onnx.json" "/out/voices/${VOICE_NAME}.onnx.json"
+install -Dm644 voice/MODEL_CARD /out/voices/MODEL_CARD

@@ -192,6 +192,17 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/bluez
 
+# Étape intermédiaire : runtime de synthèse vocale gablue-tts (piper1-gpl /
+# libpiper compilé contre l'onnxruntime système) + voix Piper française medium
+# int8 épinglée. Seuls piper_exe, libpiper.so et la voix entrent dans l'image
+# finale ; cmake/g++ restent dans cette étape jetée.
+FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION} AS gablue-tts-build
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build-gablue-tts
+
 # Image de base pour la construction finale
 FROM quay.io/fedora-ostree-desktops/${SOURCE_IMAGE}:${FEDORA_VERSION}
 # Redéfinition des arguments après le FROM pour les rendre disponibles
@@ -237,6 +248,7 @@ COPY src/gablue-share/gablue-share /src/gablue-share/gablue-share
 COPY src/tvqt /src/tvqt
 COPY src/dscolor/dscolor /src/dscolor/dscolor
 COPY src/tinyasr/_audio.py /src/tinyasr/_audio.py
+COPY src/gablue-tts /src/gablue-tts
 COPY src/gablue-apk-installer /src/gablue-apk-installer
 COPY src/lgplaunch /src/lgplaunch
 COPY src/composefs-fix /src/composefs-fix
@@ -417,6 +429,11 @@ COPY --from=dualsense-neo-build /out/dualsense-neo /usr/bin/dualsense-neo
 # runtime (`libvorbis`, `mpg123-libs`) sont celles de l'image.
 COPY --from=vgmstream-build /out/vgmstream-cli /usr/bin/vgmstream-cli
 
+# gablue-tts : runtime Piper (étape gablue-tts-build) et voix française Piper
+# dans l'image (comme les modèles TinyASR : aucun téléchargement au lancement).
+COPY --from=gablue-tts-build /out/piper_exe /out/libpiper.so /usr/lib/gablue-tts/
+COPY --from=gablue-tts-build /out/voices/ /usr/share/gablue-tts/voices/
+
 # Assemblage du script gwine standalone
 RUN --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/var/log \
@@ -459,6 +476,14 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/build-dscolor && \
+    /ctx/cleanup
+
+# gablue-tts : commande /usr/bin/gablue-tts + notices + test de fumée WAV
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/gablue-tts-install && \
     /ctx/cleanup
 
 # Installateur APK : paquet Python dans /usr/lib/gablue-apk-installer + lanceur

@@ -141,6 +141,11 @@ Le projet construit 6 variantes distinctes :
 │   ├── tinyasr/                           # Surcharge Gablue de TinyASR (paquet image, sans PyAV)
 │   │   ├── AGENTS.md                      # Modèle fr-de, cache système, décodage ffmpeg
 │   │   └── _audio.py                      # Décodage fichiers par ffmpeg système
+│   ├── gablue-tts/                        # Synthèse vocale locale (/usr/bin/gablue-tts, Piper)
+│   │   ├── AGENTS.md                      # Contrat, voix Piper medium int8, build
+│   │   ├── gablue-tts                     # Wrapper Bash (WAV/lecture pw-play)
+│   │   ├── VOICE-NOTICE                   # Attribution voix (CC-BY 4.0) et moteur
+│   │   └── COPYING                        # Licence GPL-3.0 de piper1-gpl
 │   └── tvqt/                               # Sources de Gablue TV (Python modulaire)
 │       ├── AGENTS.md                        # Paquet, vues, manettes, EPG
 │       ├── tvqt                            # Lanceur /usr/bin (sys.path + main)
@@ -154,6 +159,8 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── bluez-install                 # Installation du bluetoothd patché dans l'image
 │   │   ├── build-c                       # Compilation sources C
 │   │   ├── build-dscolor                  # Installation de la commande dscolor
+│   │   ├── build-gablue-tts               # Compilation piper1-gpl + voix Piper (étape jetée)
+│   │   ├── gablue-tts-install             # Commande gablue-tts + test de fumée WAV
 │   │   ├── build-gwine                    # Assemblage script gwine standalone
 │   │   ├── build-tinyasr                  # TinyASR + modèles fr-de dans l'image
 │   │   ├── build-vgmstream                # vgmstream-cli épinglé (sets .txtp/.fsb)
@@ -336,6 +343,7 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | Installateur APK (paquet `gablue_apk_installer`) | `src/gablue-apk-installer/AGENTS.md` | modifier `src/gablue-apk-installer/` |
 | Firmware DualSense / Edge (`gablue-dualsense`) | `src/gablue-dualsense/AGENTS.md` | modifier `dualsense-ctl.c`, le script `/usr/bin/gablue-dualsense` ou la détection de famille |
 | dscolor (couleurs vocales lightbar DualSense) | `src/dscolor/AGENTS.md` | modifier `src/dscolor/` ou `build-dscolor` |
+| Synthèse vocale `gablue-tts` (piper1-gpl, voix Piper française dans l'image) | `src/gablue-tts/AGENTS.md` | modifier `src/gablue-tts/`, `build-gablue-tts`/`gablue-tts-install` ou la voix |
 | TinyASR (paquet image, surcharge `_audio.py` ffmpeg, modèle fr-de) | `src/tinyasr/AGENTS.md` | modifier `src/tinyasr/`, `build-tinyasr` ou le cache système des modèles |
 | Audio des manettes (`dualsense-neo` DualSense BT, `gablue-ds4bt` DS4 BT, `hid-playstation-kmod`, WirePlumber USB) | `src/dualsense-neo/AGENTS.md` et `files/system/AGENTS.md` | modifier l'audio DualSense/DS4, leurs services, la règle WirePlumber ou le module `hid-playstation` |
 | lgplaunch (modules Bash `lib/`) | `src/lgplaunch/AGENTS.md` | modifier `src/lgplaunch/` |

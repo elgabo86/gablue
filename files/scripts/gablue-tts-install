@@ -1,0 +1,39 @@
+#!/usr/bin/bash
+
+# Installe la commande gablue-tts dans l'image finale (lanceur, notices,
+# vérification des prérequis runtime et test de fumée WAV). Le runtime
+# piper1-gpl et la voix Piper sont copiés depuis l'étape gablue-tts-build.
+
+set -eoux pipefail
+
+SRC_DIR="/src/gablue-tts"
+WRAPPER="/usr/bin/gablue-tts"
+LIB_DIR="/usr/lib/gablue-tts"
+VOICES_DIR="/usr/share/gablue-tts/voices"
+LICENSE_DIR="/usr/share/licenses/gablue-tts"
+
+# Prérequis copiés par le Containerfile + paquets runtime de l'image
+test -x "$LIB_DIR/piper_exe"
+test -f "$LIB_DIR/libpiper.so"
+test -f "$VOICES_DIR/fr_FR-siwis-medium.onnx"
+test -f "$VOICES_DIR/fr_FR-siwis-medium.onnx.json"
+test -e /usr/lib64/libonnxruntime.so.1
+test -d /usr/share/espeak-ng-data
+test -f "$SRC_DIR/gablue-tts"
+
+install -Dm755 "$SRC_DIR/gablue-tts" "$WRAPPER"
+install -Dm644 "$SRC_DIR/COPYING" "$LICENSE_DIR/COPYING"
+install -Dm644 "$SRC_DIR/VOICE-NOTICE" "$VOICES_DIR/VOICE-NOTICE"
+
+# Test de fumée : synthèse réelle d'une phrase, en-tête RIFF vérifié. Un
+# décalage de version onnxruntime ou une voix absente/cassée fait échouer
+# le build ici plutôt que sur le poste.
+TMP_WAV=$(mktemp --suffix=.wav)
+"$WRAPPER" --output "$TMP_WAV" "Bonjour, je suis la voix de Gablue."
+test -s "$TMP_WAV"
+head -c 4 "$TMP_WAV" | grep -q 'RIFF'
+rm -f "$TMP_WAV"
+
+# Nettoyage des sources
+rm -rf "$SRC_DIR"
+rmdir /src 2>/dev/null || true

@@ -450,6 +450,14 @@ dnf5 -y install \
     libsbc \
     openssl
 
+# gablue-tts (synthèse vocale) : le binaire piper1-gpl est lié à
+# libonnxruntime.so.1 et lit /usr/share/espeak-ng-data au runtime ; les deux
+# paquets sont explicites pour ne pas dépendre d'une dépendance transitive de
+# la base (pipewire-utils ci-dessus fournit pw-play pour la lecture).
+dnf5 -y install \
+    onnxruntime \
+    espeak-ng
+
 # =============================================================================
 # MODULES PYTHON (SCRIPTS ET APPLICATIONS GABLUE)
 # =============================================================================
