@@ -3,7 +3,8 @@
 # Compilation du module kernel hid-playstation patché Gablue
 # (ignore les rapports micro-opus Bluetooth 0x31, voir
 # src/hid-playstation-kmod/NOTICE). Le module est installé sous
-# /lib/modules/<ver>/extra/ : depmod le préfère au module in-tree
+# /lib/modules/<ver>/extra/ avec un override depmod : sans lui,
+# modules.order donne priorité au module in-tree
 # kernel/drivers/hid/hid-playstation.ko (vérifié dans le script).
 
 set -eoux pipefail
@@ -53,6 +54,12 @@ fi
 # =============================================================================
 # SECTION 5 : FINALISATION
 # =============================================================================
+
+# Le kernel-core livre modules.order, qui donne priorité au module in-tree
+# malgré la recherche depmod habituelle (updates/extra) : déclarer l'override
+# pour que extra/hid-playstation.ko soit retenu.
+mkdir -p /etc/depmod.d
+echo "override hid-playstation * extra" > /etc/depmod.d/gablue-hid-playstation.conf
 
 depmod "${KVER}"
 
