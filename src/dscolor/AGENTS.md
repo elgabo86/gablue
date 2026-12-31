@@ -23,6 +23,7 @@ dscolor                                   # écoute le micro DualSense (auto-dé
 dscolor --verbose                         # affiche aussi les transcriptions partielles
 dscolor --dry-run                         # montre les couleurs sans écrire la manette
 dscolor --source <nom>                    # force une source PipeWire (test)
+dscolor --sink <nom>                      # force la sortie des bips (défaut : DualSense BT/USB auto)
 dscolor --hidraw /dev/hidraw10            # force une DualSense précise
 dscolor --list                            # hidraw DualSense, micros, tinyasr
 dscolor --set "bleu ciel"                 # applique une couleur et quitte
@@ -45,7 +46,14 @@ commande ; `arreter()` restaure la couleur stable), `sirène`/`sirène de police
 éteint puis retour à la couleur précédente, ou extinction si aucune. Vibration :
 `3 vibrations`, `trois vibrations`, `vibre 3 fois` (1 par défaut sans nombre,
 plafonné à 30) — impulsions moteurs 180 ms allumé / 300 ms éteint, lightbar non
-touchée ; `stop`/`arrête` coupent aussi la vibration en cours. `stop`,
+touchée. Bips sonores : `bip`, `1 bip`, `3 bips`, `trois bips`, `bip 2 fois`,
+`2 fois bip` (1 par défaut, plafonné à 30) — WAV mono 48 kHz s16le généré en
+stdlib (sinus 1 kHz, 90 ms, pause 90 ms, fondu 5 ms, volume 0,35), joué par
+`pw-play --target=<sink>` ; sink = `dualsense-neo` prioritaire
+(Bluetooth), sinon carte USB DualSense (`alsa_output.usb-…DualSense…`), sinon
+erreur ; `stop`/`arrête` tuent le `pw-play` en cours. `stop`/`arrête` coupent
+aussi vibration et bips en cours. Le dernier effet prononcé gagne
+(vibration/bip/couleur/flash/sirène). `stop`,
 `arrête`, `éteins`, `off`, `noir` coupent toute animation et éteignent la LED.
 La dernière commande prononcée dans l'énoncé gagne ;
 le parseur déduplique par énoncé (partiels puis commit) pour ne pas rejouer
@@ -82,11 +90,12 @@ un flash ou re-éclaircir `plus clair` sur les partiels répétés.
 
 ## Vérifications faites (31/12/2026)
 
-- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 31 tests OK
+- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 35 tests OK
   (parseur, choix multi-manette par clignotements, effets arc-en-ciel/sirène/
-  flash + nombre de flashs + vibration + nombre et arrêt/stop, rapports
-  0x31/0x02 + CRC + moteurs, écriture factice, dry-run, E2E TinyASR sur
-  `tests/fixtures/rouge.pcm` → rapport 78 octets, RGB `255 0 0`, CRC valide).
+  flash + nombre de flashs + vibration + nombre et arrêt/stop + bips (parseur,
+  WAV, lecteur factice, arrêt par stop), rapports 0x31/0x02 + CRC + moteurs,
+  écriture factice, dry-run, E2E TinyASR sur `tests/fixtures/rouge.pcm` →
+  rapport 78 octets, RGB `255 0 0`, CRC valide).
 - Pipeline live réel avec micro Bluetooth DualSense (`ds-mic`) et la correction
   `dualsense-neo` (trame Opus 71 octets) : voix reconnue par TinyASR (`Stop`,
   `Arc-en-ciel`, `Rouge`, `Jaune`, `Cyan`…), lightbar pilotée en hidraw.

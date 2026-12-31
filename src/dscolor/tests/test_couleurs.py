@@ -114,6 +114,34 @@ class TestCouleurs(unittest.TestCase):
         self.assertEqual(mod.analyser("3 vibrations puis rouge")["effet"], "couleur")
         self.assertEqual(mod.analyser("rouge puis 3 vibrations")["nb"], 3)
 
+    def test_bip(self):
+        self.assertEqual(mod.analyser("bip")["effet"], "bip")
+        self.assertEqual(mod.analyser("bip")["nb"], 1)
+        self.assertEqual(mod.analyser("1 bip")["nb"], 1)
+        self.assertEqual(mod.analyser("3 bips")["nb"], 3)
+        self.assertEqual(mod.analyser("trois bips")["nb"], 3)
+        self.assertEqual(mod.analyser("bip 2 fois")["nb"], 2)
+        self.assertEqual(mod.analyser("2 fois bip")["nb"], 2)
+        self.assertEqual(mod.analyser("dix-sept bips")["nb"], 17)
+        self.assertEqual(mod.analyser("99 bips")["nb"], mod.NB_BIP_MAX)
+        self.assertEqual(mod.analyser("rouge puis 2 bips")["effet"], "bip")
+        self.assertEqual(mod.analyser("2 bips puis rouge")["effet"], "couleur")
+        self.assertEqual(mod.analyser("3 vibrations puis 2 bips")["effet"], "bip")
+        self.assertEqual(mod.analyser("2 bips puis 3 vibrations")["effet"], "vibration")
+
+    def test_generer_wav_bips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wav = pathlib.Path(tmp) / "bips.wav"
+            mod.generer_wav_bips(wav, nb=3, duree=0.01, pause=0.01, rate=8000)
+            with mod.wave.open(str(wav), "rb") as w:
+                self.assertEqual(w.getnchannels(), 1)
+                self.assertEqual(w.getframerate(), 8000)
+                self.assertEqual(
+                    w.getnframes(),
+                    3 * 80 + 2 * 80,
+                    "3 bips de 80 échantillons + 2 pauses de 80",
+                )
+
     def test_hsv_arc_en_ciel(self):
         self.assertEqual(mod.hsv_vers_rgb(0), (255, 0, 0))
         self.assertEqual(mod.hsv_vers_rgb(120), (0, 255, 0))
@@ -255,6 +283,55 @@ class TestEffets(unittest.TestCase):
         n = len(manette.vibrations)
         time.sleep(0.3)
         self.assertEqual(len(manette.vibrations), n, "la vibration continue après stop")
+
+    def test_bip_avec_lecteur_factice(self):
+        manette = ManetteFactice()
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            journal = tmp / "journal.txt"
+            lecteur = tmp / "faux_pw_play"
+            lecteur.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$1\" >> \"$DSC_TEST_JOURNAL\"\n"
+                "cp \"$1\" \"$DSC_TEST_WAV\"\n",
+                encoding="utf-8",
+            )
+            lecteur.chmod(0o755)
+            wav_copie = tmp / "recu.wav"
+            os.environ["DSC_TEST_JOURNAL"] = str(journal)
+            os.environ["DSC_TEST_WAV"] = str(wav_copie)
+            try:
+                etat = mod.Couleurs(
+                    manette, bip_sink="factice", bip_joueur=str(lecteur)
+                )
+                etat.gerer(_evenement("3 bips"))
+                self.assertEqual(etat.effet_courant, "bip")
+                fin = time.monotonic() + 3
+                while time.monotonic() < fin and etat.effet_courant == "bip":
+                    time.sleep(0.02)
+                self.assertIsNone(etat.effet_courant)
+                self.assertEqual(len(journal.read_text().splitlines()), 1)
+                with mod.wave.open(str(wav_copie), "rb") as w:
+                    self.assertGreater(w.getnframes(),
+                                       3 * int(mod.BIP_RATE * mod.BIP_DUREE))
+            finally:
+                del os.environ["DSC_TEST_JOURNAL"]
+                del os.environ["DSC_TEST_WAV"]
+
+    def test_bip_arrete_par_stop(self):
+        manette = ManetteFactice()
+        with tempfile.TemporaryDirectory() as tmp:
+            lecteur = pathlib.Path(tmp) / "lecteur_lent"
+            lecteur.write_text("#!/bin/sh\nexec sleep 5\n", encoding="utf-8")
+            lecteur.chmod(0o755)
+            etat = mod.Couleurs(
+                manette, bip_sink="factice", bip_joueur=str(lecteur)
+            )
+            etat.gerer(_evenement("10 bips"))
+            time.sleep(0.1)
+            etat.gerer(_evenement("stop"))
+            self.assertIsNone(etat.effet_courant)
+            self.assertEqual(etat._fil, None)
 
     def test_arc_en_ciel_puis_arret(self):
         manette = ManetteFactice()

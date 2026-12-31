@@ -4,6 +4,7 @@
 import argparse
 import glob
 import json
+import math
 import os
 import re
 import shutil
@@ -11,9 +12,11 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
+import wave
 import zlib
 from pathlib import Path
 
@@ -297,6 +300,15 @@ NB_VIBRATION_MAX = 30
 VIBRATION_ON = 0.18
 VIBRATION_OFF = 0.30
 
+MOTS_BIP = ("bip", "bips")
+NB_BIP_DEFAUT = 1
+NB_BIP_MAX = 30
+BIP_FREQUENCE = 1000.0
+BIP_DUREE = 0.09
+BIP_PAUSE = 0.09
+BIP_VOLUME = 0.35
+BIP_RATE = 48000
+
 MODIFICATEURS = {
     ("plus", "clair"): "clair",
     ("plus", "claire"): "clair",
@@ -418,6 +430,22 @@ def _nombre_vibration(tokens, i_mot):
     return NB_VIBRATION_DEFAUT
 
 
+def _nombre_bip(tokens, i_mot):
+    """Nombre de bips autour du mot : « 3 bips », « bip 2 fois »."""
+    if i_mot > 0:
+        fin_nombre = i_mot - 1 if tokens[i_mot - 1] == "fois" else i_mot
+        lu = _lire_nombre_avant(tokens, fin_nombre)
+        if lu:
+            return max(1, min(NB_BIP_MAX, lu[0]))
+    j = i_mot + 1
+    if j < len(tokens) and tokens[j] == "fois":
+        j += 1
+    lu = _lire_nombre(tokens, j)
+    if lu:
+        return max(1, min(NB_BIP_MAX, lu[0]))
+    return NB_BIP_DEFAUT
+
+
 def analyser(texte, couleur_actuelle=None):
     """Analyse un énoncé et retourne la commande à exécuter, ou None.
 
@@ -430,9 +458,12 @@ def analyser(texte, couleur_actuelle=None):
     if not tokens:
         return None
     vibration = None
+    bip = None
     for i, jeton in enumerate(tokens):
         if jeton in MOTS_VIBRATION:
             vibration = (i, jeton)
+        if jeton in MOTS_BIP:
+            bip = (i, jeton)
     arc = _chercher_motif(tokens, ARC_EN_CIEL)
     sirene = _chercher_motif(tokens, SIRENE)
     couleur = _chercher_motif(tokens, COULEURS)
@@ -442,6 +473,7 @@ def analyser(texte, couleur_actuelle=None):
         speciale = arc if arc[1] > sirene[1] else sirene
     elif sirene:
         speciale = sirene
+
     def commande_vibration():
         i_mot, mot = vibration
         nb = _nombre_vibration(tokens, i_mot)
@@ -453,16 +485,39 @@ def analyser(texte, couleur_actuelle=None):
             "cle": ("vibration", mot, nb),
         }
 
+    def commande_bip():
+        i_mot, _mot = bip
+        nb = _nombre_bip(tokens, i_mot)
+        return {
+            "effet": "bip",
+            "nom": "bip",
+            "rgb": None,
+            "nb": nb,
+            "cle": ("bip", nb),
+        }
+
+    def commande_effet_apres(index):
+        candidats = []
+        if vibration and vibration[0] > index:
+            candidats.append((vibration[0], commande_vibration))
+        if bip and bip[0] > index:
+            candidats.append((bip[0], commande_bip))
+        if not candidats:
+            return None
+        return max(candidats, key=lambda c: c[0])[1]()
+
     if speciale and (not couleur or speciale[1] >= couleur[1]):
-        if vibration and vibration[0] > speciale[1]:
-            return commande_vibration()
+        effet = commande_effet_apres(speciale[1])
+        if effet:
+            return effet
         if speciale[3] == "arc-en-ciel":
             return {"effet": "arc_en_ciel", "nom": "arc-en-ciel", "rgb": None, "cle": ("arc_en_ciel",)}
         return {"effet": "sirene", "nom": "sirène", "rgb": None, "cle": ("sirene",)}
     if couleur:
         debut, fin, nom, rgb = couleur
-        if vibration and vibration[0] > fin:
-            return commande_vibration()
+        effet = commande_effet_apres(fin)
+        if effet:
+            return effet
         if modif and modif[1] > fin:
             nom = f"{nom} ({modif[2]})"
             rgb = _appliquer_modif(rgb, modif[3])
@@ -471,7 +526,9 @@ def analyser(texte, couleur_actuelle=None):
             nb = _nombre_flash(tokens, i_flash, debut, fin)
             return {"effet": "flash", "nom": nom, "rgb": rgb, "nb": nb, "cle": ("flash", nom, nb)}
         return {"effet": "couleur", "nom": nom, "rgb": rgb, "cle": ("couleur", nom)}
-    if vibration:
+    if vibration or bip:
+        if bip and (not vibration or bip[0] > vibration[0]):
+            return commande_bip()
         return commande_vibration()
     if modif and couleur_actuelle is not None:
         debut, fin, nom_modif, valeur = modif
@@ -796,6 +853,79 @@ def trouver_source(source_forcee=None):
     )
 
 
+def lister_sinks_audio():
+    """[(node.name, description)] des sorties audio PipeWire."""
+    try:
+        sortie = subprocess.run(["pw-dump"], capture_output=True, text=True, check=False)
+        if sortie.returncode != 0:
+            return []
+        sinks = []
+        for objet in json.loads(sortie.stdout):
+            if objet.get("type") != "PipeWire:Interface:Node":
+                continue
+            props = objet.get("info", {}).get("props", {})
+            if props.get("media.class") != "Audio/Sink":
+                continue
+            nom = props.get("node.name", "")
+            if "monitor" in nom.lower():
+                continue
+            desc = props.get("node.description") or props.get("node.nick") or nom
+            sinks.append((nom, desc))
+        return sinks
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def choisir_sink_manette(sinks):
+    """Sink de la manette : Bluetooth prioritaire, sinon USB DualSense."""
+    for nom, desc in sinks:
+        texte = f"{nom} {desc}".lower()
+        if ("dualsense" in texte or "dualshock" in texte) and (
+            "bluetooth" in texte or nom == "dualsense-neo"
+        ):
+            return nom
+    for nom, desc in sinks:
+        texte = f"{nom} {desc}".lower()
+        if "dualsense" in texte and ("usb" in texte or "internal" in texte or "speaker" in texte):
+            return nom
+    return None
+
+
+def trouver_sink_manette(sink_force=None):
+    if sink_force:
+        return sink_force
+    return choisir_sink_manette(lister_sinks_audio())
+
+
+def generer_wav_bips(chemin, nb=NB_BIP_DEFAUT, frequence=BIP_FREQUENCE,
+                     duree=BIP_DUREE, pause=BIP_PAUSE, volume=BIP_VOLUME,
+                     rate=BIP_RATE):
+    """Écrit un WAV mono s16le contenant nb bips séparés par une courte pause."""
+    nb = max(1, min(NB_BIP_MAX, int(nb)))
+    par_bip = max(1, int(rate * duree))
+    par_pause = max(0, int(rate * pause))
+    fondu = max(1, int(rate * 0.005))
+    with wave.open(str(chemin), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        for n in range(nb):
+            frames = bytearray()
+            for i in range(par_bip):
+                if i < fondu:
+                    enveloppe = i / fondu
+                elif i >= par_bip - fondu:
+                    enveloppe = (par_bip - 1 - i) / fondu
+                else:
+                    enveloppe = 1.0
+                valeur = int(32767 * volume * enveloppe *
+                             math.sin(2 * math.pi * frequence * i / rate))
+                frames += struct.pack("<h", valeur)
+            if n + 1 < nb:
+                frames += b"\x00\x00" * par_pause
+            wav.writeframes(bytes(frames))
+
+
 def formater_mots(mots):
     morceaux = []
     for i, mot in enumerate(mots):
@@ -808,10 +938,13 @@ def formater_mots(mots):
 class Couleurs:
     """État courant + application des événements TinyASR (couleurs, flash, arc-en-ciel)."""
 
-    def __init__(self, manette, dry_run=False, verbose=False):
+    def __init__(self, manette, dry_run=False, verbose=False, bip_sink=None,
+                 bip_joueur=None):
         self.manette = manette
         self.dry_run = dry_run
         self.verbose = verbose
+        self.bip_sink = bip_sink
+        self.bip_joueur = bip_joueur or os.environ.get("DSC_BIP_PLAYER", "pw-play")
         self.rgb = None  # couleur stable (hors effet en cours)
         self.effet_courant = None
         self._verrou = threading.Lock()
@@ -946,6 +1079,62 @@ class Couleurs:
         self._fil = threading.Thread(target=vibre, daemon=True)
         self._fil.start()
 
+    def _lancer_bip(self, nb=NB_BIP_DEFAUT):
+        if self.dry_run:
+            self.effet_courant = None
+            return
+        arret = threading.Event()
+        self._arret = arret
+        self.effet_courant = "bip"
+
+        def bips():
+            proc = None
+            wav = None
+            try:
+                sink = trouver_sink_manette(self.bip_sink)
+                if not sink:
+                    raise RuntimeError(
+                        "aucune sortie audio DualSense trouvée pour les bips "
+                        "(manette branchée en Bluetooth ou USB ?)"
+                    )
+                fd, wav = tempfile.mkstemp(prefix="dscolor-bip-", suffix=".wav")
+                os.close(fd)
+                generer_wav_bips(wav, nb)
+                commande = [self.bip_joueur]
+                if Path(self.bip_joueur).name == "pw-play":
+                    commande += ["--target", sink]
+                commande.append(wav)
+                proc = subprocess.Popen(
+                    commande, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+                )
+                while proc.poll() is None:
+                    if arret.wait(0.05):
+                        arreter_processus(proc)
+                        return
+                if proc.returncode != 0 and not arret.is_set():
+                    erreur = proc.stderr.read().decode(errors="replace").strip()
+                    raise RuntimeError(erreur or f"pw-play a échoué (code {proc.returncode})")
+                if not arret.is_set() and self.effet_courant == "bip":
+                    self.effet_courant = None
+            except Exception as exc:
+                if not arret.is_set():
+                    print(f"dscolor : bip : {exc}", file=sys.stderr, flush=True)
+                self.effet_courant = None
+            finally:
+                if proc is not None:
+                    if proc.poll() is None:
+                        arreter_processus(proc)
+                    if proc.stderr is not None:
+                        proc.stderr.close()
+                if wav is not None:
+                    try:
+                        os.unlink(wav)
+                    except OSError:
+                        pass
+
+        self._fil = threading.Thread(target=bips, daemon=True)
+        self._fil.start()
+
     def arreter(self):
         """Arrête l'effet en cours et restaure la dernière couleur stable."""
         if self.effet_courant is None:
@@ -1001,6 +1190,11 @@ class Couleurs:
             nb = commande.get("nb", NB_VIBRATION_DEFAUT)
             print(f"« {texte} » → vibration ×{nb}{suffixe}", flush=True)
             self._lancer_vibration(nb)
+        elif effet == "bip":
+            self._arreter_effet()
+            nb = commande.get("nb", NB_BIP_DEFAUT)
+            print(f"« {texte} » → bip ×{nb}{suffixe}", flush=True)
+            self._lancer_bip(nb)
         else:
             avait_effet = self.effet_courant is not None
             self._arreter_effet()
@@ -1163,6 +1357,7 @@ def main(argv=None):
         description="Change la couleur de la lightbar DualSense à la voix (TinyASR local).",
     )
     parser.add_argument("--source", help="source micro PipeWire (défaut : micro DualSense auto-détecté)")
+    parser.add_argument("--sink", help="sortie audio pour les bips (défaut : DualSense Bluetooth/USB auto)")
     parser.add_argument("--hidraw", help="force une DualSense (/dev/hidrawN) si plusieurs sont branchées")
     parser.add_argument("--model", default=MODELE_DEFAUT, help=f"modèle TinyASR (défaut : {MODELE_DEFAUT})")
     parser.add_argument("--language", default=LANGUE_DEFAUT, help=f"langue (défaut : {LANGUE_DEFAUT})")
@@ -1212,7 +1407,8 @@ def main(argv=None):
         print(f"Lightbar : {etat_manette} [{transport}]{' [dry-run]' if args.dry_run else ''}")
         print("À l'écoute — dites une couleur (Ctrl+C pour arrêter)…", flush=True)
 
-        etat = Couleurs(manette, dry_run=args.dry_run, verbose=args.verbose)
+        etat = Couleurs(manette, dry_run=args.dry_run, verbose=args.verbose,
+                        bip_sink=args.sink)
         try:
             while True:
                 relancer = session(args, etat, source_nom)
