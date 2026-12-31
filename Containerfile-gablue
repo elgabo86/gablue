@@ -235,6 +235,8 @@ COPY src/gablue-manager/gablue-manager /src/gablue-manager/gablue-manager
 COPY src/gablue-share/gablue_share /src/gablue-share/gablue_share
 COPY src/gablue-share/gablue-share /src/gablue-share/gablue-share
 COPY src/tvqt /src/tvqt
+COPY src/dscolor/dscolor /src/dscolor/dscolor
+COPY src/tinyasr/_audio.py /src/tinyasr/_audio.py
 COPY src/gablue-apk-installer /src/gablue-apk-installer
 COPY src/lgplaunch /src/lgplaunch
 COPY src/composefs-fix /src/composefs-fix
@@ -360,6 +362,16 @@ RUN --mount=type=cache,dst=/var/cache \
     /ctx/pypi && \
     /ctx/cleanup
 
+# TinyASR (reconnaissance vocale locale, fr-de) : paquet sans PyAV dans
+# /usr/lib/tinyasr + surcharge _audio.py par ffmpeg système + modèles dans
+# /usr/share/tinyasr/cache + lanceur /usr/bin/tinyasr (Python système).
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build-tinyasr && \
+    /ctx/cleanup
+
 # Compilation des sources C
 RUN --mount=type=cache,dst=/var/cache \
     --mount=type=cache,dst=/var/log \
@@ -439,6 +451,14 @@ RUN --mount=type=cache,dst=/var/cache \
     --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=tmpfs,dst=/tmp \
     /ctx/build-tvqt && \
+    /ctx/cleanup
+
+# dscolor : commande de couleurs vocales pour la lightbar DualSense
+RUN --mount=type=cache,dst=/var/cache \
+    --mount=type=cache,dst=/var/log \
+    --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=tmpfs,dst=/tmp \
+    /ctx/build-dscolor && \
     /ctx/cleanup
 
 # Installateur APK : paquet Python dans /usr/lib/gablue-apk-installer + lanceur

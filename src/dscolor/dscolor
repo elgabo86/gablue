@@ -1,0 +1,1122 @@
+#!/usr/bin/python3
+"""Couleurs vocales pour la lightbar DualSense (micro → TinyASR → LED sysfs)."""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import zlib
+from pathlib import Path
+
+MODELE_DEFAUT = "fr-de"
+LANGUE_DEFAUT = "fr"
+DUALSENSE_IDS = ("054c:0ce6", "054c:0df2")  # DualSense, DualSense Edge
+
+
+# --- Couleurs ---------------------------------------------------------------
+# Clés = jetons normalisés (minuscules, sans accents). Le motif le plus long
+# gagne : « bleu ciel » n'est pas confondu avec « bleu ».
+COULEURS = {
+    ("rouge",): (255, 0, 0),
+    ("rouges",): (255, 0, 0),
+    ("vert",): (0, 255, 0),
+    ("verte",): (0, 255, 0),
+    ("verts",): (0, 255, 0),
+    ("vertes",): (0, 255, 0),
+    ("bleu",): (0, 0, 255),
+    ("bleue",): (0, 0, 255),
+    ("bleus",): (0, 0, 255),
+    ("bleues",): (0, 0, 255),
+    ("jaune",): (255, 255, 0),
+    ("jaunes",): (255, 255, 0),
+    ("orange",): (255, 128, 0),
+    ("oranges",): (255, 128, 0),
+    ("violet",): (148, 0, 211),
+    ("violette",): (148, 0, 211),
+    ("violets",): (148, 0, 211),
+    ("violettes",): (148, 0, 211),
+    ("rose",): (255, 105, 180),
+    ("roses",): (255, 105, 180),
+    ("cyan",): (0, 255, 255),
+    ("magenta",): (255, 0, 255),
+    ("fuchsia",): (255, 0, 255),
+    ("turquoise",): (0, 206, 209),
+    ("blanc",): (255, 255, 255),
+    ("blanche",): (255, 255, 255),
+    ("blancs",): (255, 255, 255),
+    ("blanches",): (255, 255, 255),
+    ("marron",): (139, 69, 19),
+    ("marrons",): (139, 69, 19),
+    ("gris",): (128, 128, 128),
+    ("grise",): (128, 128, 128),
+    ("grises",): (128, 128, 128),
+    ("pourpre",): (128, 0, 32),
+    ("pourpres",): (128, 0, 32),
+    ("or",): (255, 215, 0),
+    ("dore",): (255, 215, 0),
+    ("doree",): (255, 215, 0),
+    ("argent",): (192, 192, 192),
+    ("argente",): (192, 192, 192),
+    ("argentee",): (192, 192, 192),
+    ("indigo",): (75, 0, 130),
+    ("corail",): (255, 127, 80),
+    ("saumon",): (250, 128, 114),
+    ("lavande",): (181, 126, 220),
+    ("beige",): (245, 245, 220),
+    ("kaki",): (128, 128, 0),
+    ("bordeaux",): (128, 0, 32),
+    ("aqua",): (0, 255, 255),
+    ("emeraude",): (80, 200, 120),
+    ("citron",): (255, 247, 0),
+    ("lilas",): (200, 162, 200),
+    ("mauve",): (224, 176, 255),
+    ("ocre",): (204, 119, 34),
+    ("ivoire",): (255, 255, 240),
+    ("creme",): (255, 253, 208),
+    ("chocolat",): (210, 105, 30),
+    # Autres couleurs simples usuelles
+    ("abricot",): (255, 165, 80),
+    ("acajou",): (136, 76, 51),
+    ("amande",): (239, 222, 202),
+    ("ambre",): (255, 191, 0),
+    ("amethyste",): (153, 102, 204),
+    ("anthracite",): (56, 58, 60),
+    ("ardoise",): (112, 128, 144),
+    ("aubergine",): (97, 40, 84),
+    ("azur",): (0, 127, 255),
+    ("bistre",): (61, 43, 31),
+    ("blond",): (250, 220, 152),
+    ("blonde",): (250, 220, 152),
+    ("blonds",): (250, 220, 152),
+    ("blondes",): (250, 220, 152),
+    ("bronze",): (205, 127, 50),
+    ("brique",): (181, 70, 45),
+    ("brun",): (101, 67, 33),
+    ("brune",): (101, 67, 33),
+    ("bruns",): (101, 67, 33),
+    ("brunes",): (101, 67, 33),
+    ("canari",): (255, 239, 0),
+    ("carmin",): (150, 0, 24),
+    ("celadon",): (172, 200, 165),
+    ("cendre",): (175, 175, 175),
+    ("cerise",): (222, 49, 99),
+    ("chartreuse",): (127, 255, 0),
+    ("chatain",): (149, 103, 70),
+    ("chataine",): (149, 103, 70),
+    ("cobalt",): (0, 71, 171),
+    ("cramoisi",): (220, 20, 60),
+    ("cramoisie",): (220, 20, 60),
+    ("cramoisis",): (220, 20, 60),
+    ("cramoisies",): (220, 20, 60),
+    ("cuivre",): (184, 115, 51),
+    ("ecarlate",): (255, 36, 0),
+    ("ecarlates",): (255, 36, 0),
+    ("ecru",): (205, 190, 160),
+    ("ecrue",): (205, 190, 160),
+    ("framboise",): (227, 19, 96),
+    ("garance",): (215, 40, 40),
+    ("grenat",): (128, 0, 32),
+    ("jade",): (0, 168, 107),
+    ("lime",): (191, 255, 0),
+    ("mandarine",): (243, 132, 0),
+    ("menthe",): (170, 240, 209),
+    ("miel",): (225, 173, 65),
+    ("moutarde",): (232, 180, 30),
+    ("nacre",): (250, 245, 235),
+    ("olive",): (107, 142, 35),
+    ("outremer",): (63, 0, 255),
+    ("paille",): (228, 217, 111),
+    ("peche",): (255, 203, 164),
+    ("peches",): (255, 203, 164),
+    ("perle",): (234, 224, 200),
+    ("petrole",): (0, 95, 115),
+    ("pistache",): (147, 197, 114),
+    ("prune",): (112, 50, 105),
+    ("roux",): (166, 77, 20),
+    ("rousse",): (166, 77, 20),
+    ("rubis",): (224, 17, 95),
+    ("sable",): (194, 178, 128),
+    ("safran",): (244, 196, 48),
+    ("saphir",): (60, 80, 200),
+    ("sarcelle",): (0, 128, 128),
+    ("sepia",): (112, 66, 20),
+    ("taupe",): (72, 60, 50),
+    ("tomate",): (255, 99, 71),
+    ("topaze",): (255, 200, 70),
+    ("vermillon",): (227, 66, 52),
+    ("vert", "olive"): (107, 142, 35),
+    ("vert", "kaki"): (128, 128, 0),
+    ("vert", "menthe"): (152, 255, 152),
+    ("vert", "lime"): (159, 255, 0),
+    ("vert", "jade"): (0, 168, 107),
+    ("vert", "foret"): (34, 139, 34),
+    ("vert", "mousse"): (138, 154, 91),
+    ("vert", "bouteille"): (0, 99, 54),
+    ("bleu", "roi"): (0, 102, 204),
+    ("bleu", "azur"): (0, 127, 255),
+    ("bleu", "petrole"): (0, 95, 115),
+    ("bleu", "canard"): (0, 103, 125),
+    ("bleu", "electrique"): (0, 102, 255),
+    ("bleu", "saphir"): (15, 82, 186),
+    ("bleu", "cobalt"): (0, 71, 171),
+    ("bleu", "outremer"): (63, 0, 255),
+    ("bleu", "glacier"): (155, 196, 226),
+    ("bleu", "pastel"): (162, 192, 230),
+    ("bleu", "acier"): (70, 130, 180),
+    ("bleu", "lagon"): (0, 150, 199),
+    ("bleu", "ocean"): (0, 119, 190),
+    ("rouge", "cerise"): (222, 49, 99),
+    ("rouge", "brique"): (181, 70, 45),
+    ("rouge", "carmin"): (150, 0, 24),
+    ("rouge", "cramoisi"): (220, 20, 60),
+    ("rouge", "vermillon"): (227, 66, 52),
+    ("rouge", "rubis"): (224, 17, 95),
+    ("rouge", "tomate"): (255, 99, 71),
+    ("rouge", "fraise"): (255, 80, 100),
+    ("rouge", "feu"): (255, 69, 0),
+    ("rose", "bonbon"): (255, 105, 180),
+    ("rose", "pale"): (255, 228, 225),
+    ("rose", "corail"): (248, 131, 121),
+    ("rose", "saumon"): (250, 128, 114),
+    ("jaune", "paille"): (228, 217, 111),
+    ("jaune", "moutarde"): (232, 180, 30),
+    ("jaune", "canari"): (255, 239, 0),
+    ("jaune", "citron"): (255, 247, 0),
+    ("jaune", "soufre"): (255, 255, 102),
+    ("orange", "sanguine"): (255, 69, 0),
+    ("orange", "abricot"): (255, 165, 80),
+    ("violet", "amethyste"): (153, 102, 204),
+    ("violet", "prune"): (112, 50, 105),
+    ("gris", "anthracite"): (56, 58, 60),
+    ("gris", "ardoise"): (112, 128, 144),
+    ("gris", "perle"): (192, 192, 192),
+    ("gris", "souris"): (128, 128, 128),
+    ("gris", "cendre"): (175, 175, 175),
+    ("gris", "taupe"): (72, 60, 50),
+    ("brun", "chocolat"): (101, 67, 33),
+    ("brun", "noisette"): (149, 103, 70),
+    ("blanc", "nacre"): (250, 245, 235),
+    ("blanc", "perle"): (234, 224, 200),
+    ("blanc", "ivoire"): (255, 255, 240),
+    ("jaune", "d", "or"): (255, 215, 0),
+    ("vert", "d", "eau"): (176, 224, 230),
+    ("lie", "de", "vin"): (103, 20, 35),
+    ("bleu", "clair"): (173, 216, 230),
+    ("bleu", "claire"): (173, 216, 230),
+    ("bleu", "fonce"): (0, 0, 139),
+    ("bleu", "foncee"): (0, 0, 139),
+    ("bleu", "ciel"): (135, 206, 235),
+    ("bleu", "nuit"): (25, 25, 112),
+    ("bleu", "marine"): (0, 0, 128),
+    ("vert", "clair"): (144, 238, 144),
+    ("vert", "claire"): (144, 238, 144),
+    ("vert", "fonce"): (0, 100, 0),
+    ("vert", "foncee"): (0, 100, 0),
+    ("vert", "pomme"): (141, 182, 0),
+    ("vert", "emeraude"): (80, 200, 120),
+    ("vert", "sapin"): (1, 50, 32),
+    ("rouge", "clair"): (255, 102, 102),
+    ("rouge", "claire"): (255, 102, 102),
+    ("rouge", "fonce"): (139, 0, 0),
+    ("rouge", "foncee"): (139, 0, 0),
+    ("rouge", "sang"): (178, 34, 34),
+    ("rose", "clair"): (255, 182, 193),
+    ("rose", "claire"): (255, 182, 193),
+    ("rose", "fonce"): (199, 21, 133),
+    ("rose", "foncee"): (199, 21, 133),
+    ("jaune", "clair"): (255, 255, 153),
+    ("jaune", "claire"): (255, 255, 153),
+    ("jaune", "vif"): (255, 230, 0),
+    ("orange", "clair"): (255, 165, 0),
+    ("orange", "claire"): (255, 165, 0),
+    ("orange", "fonce"): (204, 102, 0),
+    ("orange", "foncee"): (204, 102, 0),
+    ("violet", "clair"): (180, 130, 230),
+    ("violet", "claire"): (180, 130, 230),
+    ("violet", "fonce"): (75, 0, 130),
+    ("violet", "foncee"): (75, 0, 130),
+    ("blanc", "casse"): (245, 245, 220),
+    ("gris", "clair"): (211, 211, 211),
+    ("gris", "fonce"): (64, 64, 64),
+    ("marron", "clair"): (181, 101, 29),
+    ("marron", "fonce"): (101, 67, 33),
+    # Éteindre la lightbar (noir = LED éteinte)
+    ("noir",): (0, 0, 0),
+    ("noire",): (0, 0, 0),
+    ("noirs",): (0, 0, 0),
+    ("noires",): (0, 0, 0),
+    ("eteins",): (0, 0, 0),
+    ("eteindre",): (0, 0, 0),
+    ("eteint",): (0, 0, 0),
+    ("eteinte",): (0, 0, 0),
+    ("coupe",): (0, 0, 0),
+    ("couper",): (0, 0, 0),
+    ("arrete",): (0, 0, 0),
+    ("arreter",): (0, 0, 0),
+    ("arret",): (0, 0, 0),
+    ("off",): (0, 0, 0),
+    ("stop",): (0, 0, 0),
+    ("extinction",): (0, 0, 0),
+}
+
+ARC_EN_CIEL = {
+    ("arc", "en", "ciel"): "arc-en-ciel",
+    ("arc", "en", "ciels"): "arc-en-ciel",
+    ("arcenciel",): "arc-en-ciel",
+}
+
+SIRENE = {
+    ("sirene",): "sirène",
+    ("sirenes",): "sirène",
+    ("gyrophare",): "sirène",
+    ("gyrophares",): "sirène",
+}
+
+NOMBRES = {
+    "un": 1, "une": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5,
+    "six": 6, "sept": 7, "huit": 8, "neuf": 9, "dix": 10, "onze": 11,
+    "douze": 12, "treize": 13, "quatorze": 14, "quinze": 15, "seize": 16,
+    "vingt": 20,
+}
+MOTS_FLASH = ("flash", "flashs", "flashe", "flashes")
+NB_FLASH_DEFAUT = 3
+NB_FLASH_MAX = 30
+
+MODIFICATEURS = {
+    ("plus", "clair"): "clair",
+    ("plus", "claire"): "clair",
+    ("plus", "clairs"): "clair",
+    ("plus", "claires"): "clair",
+    ("plus", "lumineux"): "clair",
+    ("plus", "lumineuse"): "clair",
+    ("plus", "vif"): "clair",
+    ("plus", "vive"): "clair",
+    ("eclaircir",): "clair",
+    ("eclaircis",): "clair",
+    ("eclaircit",): "clair",
+    ("plus", "fonce"): "fonce",
+    ("plus", "foncee"): "fonce",
+    ("plus", "fonces"): "fonce",
+    ("plus", "foncees"): "fonce",
+    ("plus", "sombre"): "fonce",
+    ("plus", "sombres"): "fonce",
+    ("assombrir",): "fonce",
+    ("assombris",): "fonce",
+    ("assombrit",): "fonce",
+}
+
+
+def normaliser(texte):
+    """Minuscules, sans accents, jetons alphanumériques."""
+    texte = unicodedata.normalize("NFD", texte.lower())
+    texte = "".join(c for c in texte if unicodedata.category(c) != "Mn")
+    return re.findall(r"[a-z0-9]+", texte)
+
+
+def _chercher_motif(tokens, vocabulaire):
+    """Dernier motif du vocabulaire trouvé dans les jetons (le plus long gagne)."""
+    dernier = None
+    i = 0
+    while i < len(tokens):
+        trouve = None
+        for taille in (3, 2, 1):
+            if i + taille <= len(tokens):
+                cle = tuple(tokens[i:i + taille])
+                if cle in vocabulaire:
+                    trouve = (cle, vocabulaire[cle])
+                    break
+        if trouve:
+            cle, valeur = trouve
+            dernier = (i, i + len(cle) - 1, " ".join(cle), valeur)
+            i += len(cle)
+        else:
+            i += 1
+    return dernier
+
+
+def _appliquer_modif(rgb, modif):
+    r, g, b = rgb
+    if modif == "clair":
+        return tuple(round(c + (255 - c) * 0.40) for c in (r, g, b))
+    return tuple(round(c * 0.60) for c in (r, g, b))
+
+
+def _lire_nombre(tokens, i):
+    """Lit un nombre (chiffres ou mot français) à la position i ; (valeur, nb_jetons)."""
+    if i < 0 or i >= len(tokens):
+        return None
+    jeton = tokens[i]
+    if jeton.isdigit():
+        return int(jeton), 1
+    if jeton == "dix" and i + 1 < len(tokens) and tokens[i + 1] in ("sept", "huit", "neuf"):
+        return 10 + NOMBRES[tokens[i + 1]], 2
+    if jeton in NOMBRES:
+        return NOMBRES[jeton], 1
+    return None
+
+
+def _lire_nombre_avant(tokens, fin):
+    """Nombre qui se termine juste avant l'indice fin (gère « dix-sept » en 2 jetons)."""
+    for i in (fin - 2, fin - 1):
+        lu = _lire_nombre(tokens, i)
+        if lu and i + lu[1] == fin:
+            return lu
+    return None
+
+
+def _nombre_flash(tokens, i_flash, debut_couleur, fin_couleur):
+    """Nombre de flashs autour du mot flash : « 4 flash blanc », « flash bleu 7 fois »."""
+    # Juste avant flash, éventuellement suivi de « fois » : « 4 flash », « 4 fois flash »
+    if i_flash > 0:
+        fin_nombre = i_flash - 1 if tokens[i_flash - 1] == "fois" else i_flash
+        lu = _lire_nombre_avant(tokens, fin_nombre)
+        if lu:
+            return max(1, min(NB_FLASH_MAX, lu[0]))
+    # Entre flash et la couleur : « flash 4 blanc »
+    for i in range(i_flash + 1, debut_couleur):
+        lu = _lire_nombre(tokens, i)
+        if lu:
+            return max(1, min(NB_FLASH_MAX, lu[0]))
+    # Après la couleur, éventuellement suivi de « fois » : « flash bleu 7 fois »
+    i = fin_couleur + 1
+    if i < len(tokens) and tokens[i] == "fois":
+        i += 1
+    lu = _lire_nombre(tokens, i)
+    if lu:
+        return max(1, min(NB_FLASH_MAX, lu[0]))
+    return NB_FLASH_DEFAUT
+
+
+def analyser(texte, couleur_actuelle=None):
+    """Analyse un énoncé et retourne la commande à exécuter, ou None.
+
+    {"effet": "couleur"|"flash"|"arc_en_ciel", "nom", "rgb", "cle"}.
+    « flash » avant une couleur déclenche un flash ; « arc-en-ciel » lance
+    l'animation ; « plus clair »/« plus foncé » s'applique à la couleur citée
+    ou à couleur_actuelle s'il n'y a pas de couleur.
+    """
+    tokens = normaliser(texte)
+    if not tokens:
+        return None
+    arc = _chercher_motif(tokens, ARC_EN_CIEL)
+    sirene = _chercher_motif(tokens, SIRENE)
+    couleur = _chercher_motif(tokens, COULEURS)
+    modif = _chercher_motif(tokens, MODIFICATEURS)
+    speciale = arc
+    if arc and sirene:
+        speciale = arc if arc[1] > sirene[1] else sirene
+    elif sirene:
+        speciale = sirene
+    if speciale and (not couleur or speciale[1] >= couleur[1]):
+        if speciale[3] == "arc-en-ciel":
+            return {"effet": "arc_en_ciel", "nom": "arc-en-ciel", "rgb": None, "cle": ("arc_en_ciel",)}
+        return {"effet": "sirene", "nom": "sirène", "rgb": None, "cle": ("sirene",)}
+    if couleur:
+        debut, fin, nom, rgb = couleur
+        if modif and modif[1] > fin:
+            nom = f"{nom} ({modif[2]})"
+            rgb = _appliquer_modif(rgb, modif[3])
+        i_flash = next((i for i in range(debut - 1, -1, -1) if tokens[i] in MOTS_FLASH), None)
+        if i_flash is not None:
+            nb = _nombre_flash(tokens, i_flash, debut, fin)
+            return {"effet": "flash", "nom": nom, "rgb": rgb, "nb": nb, "cle": ("flash", nom, nb)}
+        return {"effet": "couleur", "nom": nom, "rgb": rgb, "cle": ("couleur", nom)}
+    if modif and couleur_actuelle is not None:
+        debut, fin, nom_modif, valeur = modif
+        i_flash = next((i for i in range(debut - 1, -1, -1) if tokens[i] in MOTS_FLASH), None)
+        if i_flash is not None:
+            nb = _nombre_flash(tokens, i_flash, debut, fin)
+            return {
+                "effet": "flash",
+                "nom": f"couleur actuelle ({valeur})",
+                "rgb": _appliquer_modif(couleur_actuelle, valeur),
+                "nb": nb,
+                "cle": ("flash", "modif", valeur, nb),
+            }
+        return {
+            "effet": "couleur",
+            "nom": f"couleur actuelle ({valeur})",
+            "rgb": _appliquer_modif(couleur_actuelle, valeur),
+            "cle": ("couleur", "modif", valeur),
+        }
+    return None
+
+
+def trouver_couleur(texte, couleur_actuelle=None):
+    """Retourne (nom, (r, g, b)) pour la dernière couleur demandée, sinon None."""
+    commande = analyser(texte, couleur_actuelle)
+    if not commande or commande["rgb"] is None:
+        return None
+    return commande["nom"], commande["rgb"]
+
+
+def hsv_vers_rgb(teinte, saturation=1.0, valeur=1.0):
+    """HSV (teinte 0-360) → (r, g, b) 0-255 pour l'animation arc-en-ciel."""
+    teinte = teinte % 360
+    c = valeur * saturation
+    x = c * (1 - abs((teinte / 60) % 2 - 1))
+    m = valeur - c
+    if teinte < 60:
+        r, g, b = c, x, 0
+    elif teinte < 120:
+        r, g, b = x, c, 0
+    elif teinte < 180:
+        r, g, b = 0, c, x
+    elif teinte < 240:
+        r, g, b = 0, x, c
+    elif teinte < 300:
+        r, g, b = x, 0, c
+    else:
+        r, g, b = c, 0, x
+    return tuple(round((composante + m) * 255) for composante in (r, g, b))
+
+
+# --- Lightbar via hidraw (même voie que Steam, sans root) -------------------
+
+def lister_hidraw():
+    """DualSense/DualSense Edge exposées en /dev/hidraw* avec leur bus HID."""
+    resultat = []
+    for chemin in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            contenu = Path(chemin, "device/uevent").read_text()
+        except OSError:
+            continue
+        props = {}
+        for ligne in contenu.splitlines():
+            if "=" in ligne:
+                cle, valeur = ligne.split("=", 1)
+                props[cle] = valeur
+        morceaux = props.get("HID_ID", "").split(":")
+        if len(morceaux) != 3:
+            continue
+        try:
+            bus, vendeur, produit = (int(m, 16) for m in morceaux)
+        except ValueError:
+            continue
+        if vendeur != 0x054C or produit not in (0x0CE6, 0x0DF2):
+            continue
+        noeud = Path("/dev") / Path(chemin).name
+        resultat.append({
+            "noeud": noeud,
+            "bus": bus,
+            "produit": produit,
+            "driver": props.get("DRIVER", "?"),
+            "nom": props.get("HID_NAME", "DualSense"),
+            "uniq": props.get("HID_UNIQ", ""),
+        })
+    return resultat
+
+
+def construire_rapport(rgb, bus=0x0005, seq=0):
+    """Rapport de sortie DualSense pour la lightbar (0x31 BT / 0x02 USB)."""
+    r, g, b = rgb
+    if bus == 0x0003:  # USB : 0x02, commun à l'offset 1, pas de CRC
+        buf = bytearray(63)
+        buf[0] = 0x02
+        buf[2] |= 0x04  # valid_flag1 : LIGHTBAR_CONTROL_ENABLE (BIT 2)
+        buf[45], buf[46], buf[47] = r, g, b
+        return bytes(buf)
+    # Bluetooth/uhid : 0x31, seq/tag, commun à l'offset 3, CRC-32 en fin
+    buf = bytearray(78)
+    buf[0] = 0x31
+    buf[1] = (seq & 0x0F) << 4
+    buf[2] = 0x10  # tag obligatoire
+    buf[4] |= 0x04  # valid_flag1 : LIGHTBAR_CONTROL_ENABLE (BIT 2)
+    buf[47], buf[48], buf[49] = r, g, b
+    crc = zlib.crc32(bytes([0xA2]) + bytes(buf[:74])) & 0xFFFFFFFF
+    buf[74:78] = struct.pack("<I", crc)
+    return bytes(buf)
+
+
+_SEQUENCES = {}
+
+
+def decrire_manette(manette):
+    transport = "USB" if manette["bus"] == 0x0003 else "Bluetooth"
+    adresse = f" — {manette['uniq']}" if manette.get("uniq") else ""
+    return f"{manette['noeud']} [{transport}]{adresse} ({manette['nom']})"
+
+
+def envoyer_couleur(noeud, bus, rgb):
+    """Envoie un rapport lightbar sur un hidraw donné, en incrémentant son seq BT."""
+    cle = str(noeud)
+    seq = _SEQUENCES.get(cle, 0)
+    _SEQUENCES[cle] = (seq + 1) % 16
+    rapport = construire_rapport(rgb, bus, seq)
+    drapeaux = os.O_WRONLY | os.O_CLOEXEC
+    if os.environ.get("DUALSENSE_HIDRAW") == cle:
+        drapeaux |= os.O_CREAT | os.O_TRUNC
+    try:
+        fd = os.open(noeud, drapeaux, 0o600)
+    except PermissionError as exc:
+        raise RuntimeError(
+            f"écriture refusée sur {noeud} — règle udev hidraw uaccess manquante "
+            "(Gablue la fournit pour 054c:0ce6)"
+        ) from exc
+    try:
+        total = 0
+        while total < len(rapport):
+            total += os.write(fd, rapport[total:])
+    finally:
+        os.close(fd)
+
+
+def clignoter_manette(manette, nb, pause=time.sleep):
+    """Fait clignoter nb fois la lightbar d'une manette (blanc) pour l'identifier."""
+    for i in range(nb):
+        envoyer_couleur(manette["noeud"], manette["bus"], (255, 255, 255))
+        pause(0.14)
+        envoyer_couleur(manette["noeud"], manette["bus"], (0, 0, 0))
+        if i + 1 < nb:
+            pause(0.10)
+
+
+def choisir_manette(candidats, dry_run=False, entree=input, clignoter=None, pause=time.sleep):
+    """Plusieurs DualSense : clignote 1, 2, 3… fois chacune et demande laquelle.
+
+    Le nombre de clignotements = numéro affiché ; « r » rejoue la séquence.
+    """
+    if clignoter is None:
+        def clignoter(manette, nb):
+            clignoter_manette(manette, nb, pause=pause)
+
+    total = len(candidats)
+
+    def defiler():
+        print(f"DualSense détectées : {total} (identification par clignotements blancs)", flush=True)
+        for i, manette in enumerate(candidats, 1):
+            pluriel = "s" if i > 1 else ""
+            print(f"  {i}) {decrire_manette(manette)} → {i} clignotement{pluriel}", flush=True)
+            if not dry_run:
+                clignoter(manette, i)
+                pause(0.35)
+
+    defiler()
+    while True:
+        try:
+            reponse = entree(f"Quelle manette veux-tu utiliser ? [1-{total}] (r = refaire clignoter) : ")
+        except EOFError as exc:
+            raise RuntimeError("choix de manette annulé (stdin fermé) — utiliser --hidraw /dev/hidrawN") from exc
+        reponse = reponse.strip().lower()
+        if reponse in ("r", "refaire"):
+            defiler()
+            continue
+        if reponse.isdigit() and 1 <= int(reponse) <= total:
+            choisi = candidats[int(reponse) - 1]
+            print(f"Manette {reponse} sélectionnée : {decrire_manette(choisi)}", flush=True)
+            return choisi
+        print(f"Réponse invalide : un numéro de 1 à {total}, ou r pour refaire clignoter.", flush=True)
+
+
+class Manette:
+    """Écrit la couleur dans le rapport de sortie hidraw de la DualSense."""
+
+    def __init__(self, dry_run=False, hidraw=None):
+        self.dry_run = dry_run
+        self.noeud = None
+        self.bus = 0x0005
+        if hidraw:
+            demandee = Path(hidraw)
+            candidats = lister_hidraw()
+            choisi = next(
+                (c for c in candidats if c["noeud"] == demandee or c["noeud"].name == demandee.name),
+                None,
+            )
+            if choisi is None:
+                raise RuntimeError(f"hidraw {hidraw!r} introuvable parmi les DualSense détectées")
+            self.noeud, self.bus = choisi["noeud"], choisi["bus"]
+            return
+        force = os.environ.get("DUALSENSE_HIDRAW")
+        if force:
+            self.noeud = Path(force)
+            self.bus = 0x0003 if os.environ.get("DUALSENSE_HIDRAW_USB") else 0x0005
+            return
+        candidats = lister_hidraw()
+        if not candidats:
+            return
+        if not dry_run:
+            accessibles = [c for c in candidats if os.access(c["noeud"], os.W_OK)]
+            if accessibles:
+                candidats = accessibles
+        playstation = [c for c in candidats if c["driver"] == "playstation"]
+        if playstation:
+            candidats = playstation
+        if len(candidats) > 1:
+            if not sys.stdin.isatty():
+                liste = " ; ".join(decrire_manette(c) for c in candidats)
+                raise RuntimeError(
+                    f"plusieurs DualSense détectées ({liste}) — choisir avec --hidraw /dev/hidrawN"
+                )
+            candidats = [choisir_manette(candidats, dry_run=dry_run)]
+        choisi = candidats[0]
+        self.noeud, self.bus = choisi["noeud"], choisi["bus"]
+
+    def ecrire(self, rgb):
+        if self.dry_run:
+            return
+        envoyer_couleur(self.noeud, self.bus, rgb)
+
+
+# --- Micro DualSense --------------------------------------------------------
+
+def lister_sources_audio():
+    """[(node.name, description)] des sources PipeWire (locale-indépendant)."""
+    try:
+        sortie = subprocess.run(["pw-dump"], capture_output=True, text=True, check=False)
+        if sortie.returncode == 0:
+            sources = []
+            for objet in json.loads(sortie.stdout):
+                if objet.get("type") != "PipeWire:Interface:Node":
+                    continue
+                props = objet.get("info", {}).get("props", {})
+                if props.get("media.class") != "Audio/Source":
+                    continue
+                nom = props.get("node.name", "")
+                desc = props.get("node.description") or props.get("node.nick") or nom
+                sources.append((nom, desc))
+            return sources
+    except (OSError, json.JSONDecodeError):
+        pass
+    # Repli : pactl en anglais forcé
+    try:
+        sortie = subprocess.run(
+            ["pactl", "list", "short", "sources"],
+            capture_output=True, text=True, check=False, env={**os.environ, "LC_ALL": "C"},
+        )
+        if sortie.returncode == 0:
+            return [(l.split("\t")[1], l.split("\t")[1]) for l in sortie.stdout.splitlines() if len(l.split("\t")) >= 2]
+    except OSError:
+        pass
+    return []
+
+
+def lister_sources_dualsense():
+    resultat = []
+    for nom, desc in lister_sources_audio():
+        if "monitor" in nom.lower() or desc.lower().startswith("monitor"):
+            continue
+        texte = f"{nom} {desc}".lower()
+        if "dualsense" in texte and ("mic" in texte or "micro" in texte):
+            resultat.append((nom, desc))
+    # Priorité au micro Bluetooth (dualsense-neo) quand il existe : c'est lui
+    # que PipeWire choisit par défaut quand la manette BT est aussi sur câble.
+    resultat.sort(key=lambda source: 0 if "bluetooth" in f"{source[0]} {source[1]}".lower() else 1)
+    return resultat
+
+
+def trouver_source(source_forcee=None):
+    if source_forcee:
+        return source_forcee, source_forcee
+    candidats = lister_sources_dualsense()
+    if candidats:
+        return candidats[0]
+    noms = ", ".join(nom for nom, _ in lister_sources_audio()) or "aucune"
+    raise RuntimeError(
+        "aucune source micro DualSense trouvée — manette branchée et micro actif ? "
+        f"(Gablue à jour pour le micro Bluetooth, ou USB ; sources vues : {noms})"
+    )
+
+
+def formater_mots(mots):
+    morceaux = []
+    for i, mot in enumerate(mots):
+        if i and not mot.get("join", False):
+            morceaux.append(" ")
+        morceaux.append(mot.get("text", ""))
+    return "".join(morceaux)
+
+
+class Couleurs:
+    """État courant + application des événements TinyASR (couleurs, flash, arc-en-ciel)."""
+
+    def __init__(self, manette, dry_run=False, verbose=False):
+        self.manette = manette
+        self.dry_run = dry_run
+        self.verbose = verbose
+        self.rgb = None  # couleur stable (hors effet en cours)
+        self.effet_courant = None
+        self._verrou = threading.Lock()
+        self._arret = None
+        self._fil = None
+        self._derniere_cle = None
+        self._vient_de_commit = False
+
+    def _ecrire(self, rgb):
+        with self._verrou:
+            self.manette.ecrire(rgb)
+
+    def _arreter_effet(self):
+        if self._arret is not None:
+            self._arret.set()
+        fil = self._fil
+        if fil is not None and fil is not threading.current_thread():
+            fil.join(timeout=1.0)
+        self._arret = None
+        self._fil = None
+        self.effet_courant = None
+
+    def _lancer_arc_en_ciel(self):
+        arret = threading.Event()
+        self._arret = arret
+        self.effet_courant = "arc_en_ciel"
+
+        def anime():
+            teinte = 0
+            try:
+                while not arret.is_set():
+                    self._ecrire(hsv_vers_rgb(teinte))
+                    teinte = (teinte + 3) % 360
+                    if arret.wait(0.04):
+                        return
+            except Exception as exc:
+                if not arret.is_set():
+                    print(f"dscolor : animation interrompue : {exc}", file=sys.stderr, flush=True)
+                self.effet_courant = None
+
+        self._fil = threading.Thread(target=anime, daemon=True)
+        self._fil.start()
+
+    def _lancer_sirene(self):
+        arret = threading.Event()
+        self._arret = arret
+        self.effet_courant = "sirene"
+
+        def anime():
+            rouge = True
+            try:
+                while not arret.is_set():
+                    self._ecrire((255, 0, 0) if rouge else (0, 0, 255))
+                    rouge = not rouge
+                    if arret.wait(0.15):
+                        return
+            except Exception as exc:
+                if not arret.is_set():
+                    print(f"dscolor : sirène interrompue : {exc}", file=sys.stderr, flush=True)
+                self.effet_courant = None
+
+        self._fil = threading.Thread(target=anime, daemon=True)
+        self._fil.start()
+
+    def _lancer_flash(self, rgb, nb=NB_FLASH_DEFAUT):
+        arret = threading.Event()
+        self._arret = arret
+        self.effet_courant = "flash"
+        precedent = self.rgb
+
+        def flashe():
+            try:
+                for _ in range(nb):
+                    if arret.is_set():
+                        return
+                    self._ecrire(rgb)
+                    if arret.wait(0.12):
+                        return
+                    if arret.is_set():
+                        return
+                    self._ecrire((0, 0, 0))
+                    if arret.wait(0.08):
+                        return
+                if not arret.is_set():
+                    self._ecrire(precedent if precedent is not None else (0, 0, 0))
+                    if self.effet_courant == "flash":
+                        self.effet_courant = None
+            except Exception as exc:
+                if not arret.is_set():
+                    print(f"dscolor : flash interrompu : {exc}", file=sys.stderr, flush=True)
+                self.effet_courant = None
+
+        self._fil = threading.Thread(target=flashe, daemon=True)
+        self._fil.start()
+
+    def arreter(self):
+        """Arrête l'effet en cours et restaure la dernière couleur stable."""
+        if self.effet_courant is None:
+            return
+        self._arreter_effet()
+        self._ecrire(self.rgb if self.rgb is not None else (0, 0, 0))
+
+    def gerer(self, evenement):
+        genre = evenement.get("type")
+        if genre == "partial":
+            mots = list(evenement.get("open") or []) + list(evenement.get("tail") or [])
+        elif genre == "commit":
+            mots = list(evenement.get("words") or [])
+        else:
+            return
+        if self._vient_de_commit:
+            self._derniere_cle = None
+            self._vient_de_commit = False
+        if not mots:
+            return
+        texte = formater_mots(mots)
+        if self.verbose:
+            print(f"[{genre}] {texte}", flush=True)
+        commande = analyser(texte, self.rgb)
+        if genre == "commit":
+            self._vient_de_commit = True
+        if not commande:
+            return
+        if commande["cle"] == self._derniere_cle:
+            return
+        self._derniere_cle = commande["cle"]
+        effet, nom, rgb = commande["effet"], commande["nom"], commande["rgb"]
+        suffixe = " [dry-run]" if self.dry_run else ""
+        if effet == "arc_en_ciel":
+            if self.effet_courant == "arc_en_ciel":
+                return
+            self._arreter_effet()
+            print(f"« {texte} » → arc-en-ciel (animation){suffixe}", flush=True)
+            self._lancer_arc_en_ciel()
+        elif effet == "sirene":
+            if self.effet_courant == "sirene":
+                return
+            self._arreter_effet()
+            print(f"« {texte} » → sirène de police (animation){suffixe}", flush=True)
+            self._lancer_sirene()
+        elif effet == "flash":
+            self._arreter_effet()
+            nb = commande.get("nb", NB_FLASH_DEFAUT)
+            print(f"« {texte} » → flash {nom} ×{nb} ({rgb[0]}, {rgb[1]}, {rgb[2]}){suffixe}", flush=True)
+            self._lancer_flash(rgb, nb)
+        else:
+            avait_effet = self.effet_courant is not None
+            self._arreter_effet()
+            if rgb == self.rgb and not avait_effet:
+                return
+            self._ecrire(rgb)
+            self.rgb = rgb
+            print(f"« {texte} » → {nom} ({rgb[0]}, {rgb[1]}, {rgb[2]}){suffixe}", flush=True)
+
+
+# --- Pipeline micro → TinyASR ----------------------------------------------
+
+def arreter_processus(proc):
+    if proc is None:
+        return
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def pomper(source, asr, arret):
+    """Transfère le PCM capté vers l'entrée de tinyasr par blocs de 100 ms."""
+    try:
+        while not arret.is_set():
+            bloc = source.read(3200)  # 100 ms à 16 kHz, 16 bits mono
+            if not bloc:
+                break
+            asr.stdin.write(bloc)
+            asr.stdin.flush()
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+    finally:
+        try:
+            asr.stdin.close()
+        except (OSError, ValueError):
+            pass
+
+
+def session(args, etat, source):
+    """Une session d'écoute ; rend True s'il faut relancer (limite 5 min)."""
+    commande_asr = [
+        "tinyasr", "stream",
+        "--model", args.model,
+        "--language", args.language,
+        "--threads", str(args.threads),
+    ]
+    if args.offline:
+        commande_asr.append("--offline")
+    asr = subprocess.Popen(commande_asr, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    capture = None
+    fichier = None
+    if args.input_pcm:
+        if args.input_pcm == "-":
+            fichier = sys.stdin.buffer
+        else:
+            fichier = open(args.input_pcm, "rb")
+    else:
+        commande_capture = [
+            "parecord", "--raw", "--format=s16le", "--rate=16000", "--channels=1",
+            "--latency-msec=40", f"--device={source}",
+            "--client-name=dscolor", "--stream-name=Commandes couleur DualSense",
+        ]
+        capture = subprocess.Popen(commande_capture, stdout=subprocess.PIPE)
+        fichier = capture.stdout
+    arret = threading.Event()
+    fil = threading.Thread(target=pomper, args=(fichier, asr, arret), daemon=True)
+    debut = time.monotonic()
+    fil.start()
+    try:
+        for ligne in asr.stdout:
+            ligne = ligne.strip()
+            if not ligne:
+                continue
+            try:
+                evenement = json.loads(ligne)
+            except json.JSONDecodeError:
+                continue
+            etat.gerer(evenement)
+    finally:
+        arret.set()
+        if capture is not None:
+            arreter_processus(capture)
+        if fichier is not None and args.input_pcm and args.input_pcm != "-":
+            try:
+                fichier.close()
+            except OSError:
+                pass
+        try:
+            if asr.stdin and not asr.stdin.closed:
+                asr.stdin.close()
+        except OSError:
+            pass
+        arreter_processus(asr)
+        fil.join(timeout=2)
+    duree = time.monotonic() - debut
+    if args.input_pcm:
+        return False
+    if duree < 30.0:
+        raise RuntimeError(
+            f"reconnaissance arrêtée prématurément (code tinyasr {asr.returncode}) — "
+            "micro ou modèle indisponible ?"
+        )
+    return True  # TinyASR coupe le flux à 5 min : relance
+
+
+def commande_list(args):
+    manettes = lister_hidraw()
+    print("DualSense hidraw :")
+    if manettes:
+        for m in manettes:
+            acces = "oui" if os.access(m["noeud"], os.W_OK) else "non (règle udev uaccess manquante)"
+            print(f"  - {decrire_manette(m)} driver={m['driver']} écriture={acces}")
+    else:
+        print("  (aucun hidraw DualSense trouvé)")
+    sources = lister_sources_dualsense()
+    print("Micro DualSense :")
+    if sources:
+        for nom, desc in sources:
+            print(f"  - {desc}  [{nom}]")
+    else:
+        print("  (aucune source micro DualSense détectée)")
+    print(f"tinyasr : {shutil.which('tinyasr') or 'introuvable'}")
+
+
+def commande_set(args):
+    manette = Manette(args.dry_run, hidraw=args.hidraw)
+    if manette.noeud is None and not args.dry_run:
+        raise RuntimeError("aucune DualSense hidraw trouvée — manette connectée ?")
+    valeur = args.set.strip()
+    rgb = None
+    morceaux = re.split(r"[\s,]+", valeur)
+    if len(morceaux) == 3 and all(m.isdigit() for m in morceaux):
+        triplet = tuple(int(m) for m in morceaux)
+        if all(0 <= c <= 255 for c in triplet):
+            rgb = triplet
+            nom = "rgb"
+    if rgb is None:
+        resultat = trouver_couleur(valeur)
+        if not resultat:
+            raise RuntimeError(f"couleur inconnue : {valeur!r} (ex. rouge, 'bleu ciel', 255,128,0)")
+        nom, rgb = resultat
+    manette.ecrire(rgb)
+    suffixe = " [dry-run]" if args.dry_run else ""
+    print(f"{nom} = ({rgb[0]}, {rgb[1]}, {rgb[2]}){suffixe}")
+
+
+def main(argv=None):
+    def _arret_propre(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _arret_propre)
+    parser = argparse.ArgumentParser(
+        description="Change la couleur de la lightbar DualSense à la voix (TinyASR local).",
+    )
+    parser.add_argument("--source", help="source micro PipeWire (défaut : micro DualSense auto-détecté)")
+    parser.add_argument("--hidraw", help="force une DualSense (/dev/hidrawN) si plusieurs sont branchées")
+    parser.add_argument("--model", default=MODELE_DEFAUT, help=f"modèle TinyASR (défaut : {MODELE_DEFAUT})")
+    parser.add_argument("--language", default=LANGUE_DEFAUT, help=f"langue (défaut : {LANGUE_DEFAUT})")
+    parser.add_argument("--threads", type=int, default=4, help="threads TinyASR (défaut : 4)")
+    parser.add_argument("--offline", action="store_true", help="interdit le téléchargement du modèle")
+    parser.add_argument("--dry-run", action="store_true", help="affiche les couleurs sans écrire sur la manette")
+    parser.add_argument("--verbose", "-v", action="store_true", help="affiche les transcriptions partielles")
+    parser.add_argument("--input-pcm", metavar="FICHIER", help="lit un PCM 16 kHz mono s16le (ou '-') au lieu du micro")
+    parser.add_argument("--list", action="store_true", help="liste la lightbar, le micro DualSense et tinyasr")
+    parser.add_argument("--set", metavar="COULEUR", help="applique une couleur et quitte (ex. rouge, 'bleu ciel', 255,128,0)")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.list:
+            commande_list(args)
+            return 0
+        if args.set:
+            commande_set(args)
+            return 0
+
+        manette = Manette(args.dry_run, hidraw=args.hidraw)
+        if not args.dry_run:
+            if manette.noeud is None:
+                raise RuntimeError("aucune DualSense hidraw trouvée — manette connectée ?")
+            if not os.environ.get("DUALSENSE_HIDRAW") and not os.access(manette.noeud, os.W_OK):
+                raise RuntimeError(
+                    f"écriture refusée sur {manette.noeud} — règle udev hidraw uaccess manquante "
+                    "(Gablue la fournit pour 054c:0ce6)"
+                )
+
+        if not shutil.which("tinyasr"):
+            raise RuntimeError(
+                "tinyasr introuvable — image Gablue à jour ? (paquet tinyasr absent)"
+            )
+        if not args.input_pcm and not shutil.which("parecord"):
+            raise RuntimeError("parecord introuvable — paquet pulseaudio-utils/pipewire-pulse requis")
+
+        source_nom = source_desc = None
+        if not args.input_pcm:
+            source_nom, source_desc = trouver_source(args.source)
+            print(f"Micro    : {source_desc} [{source_nom}]")
+        else:
+            print(f"Entrée   : PCM {args.input_pcm}")
+        print(f"Modèle   : {args.model} (langue {args.language})")
+        transport = "USB" if manette.bus == 0x0003 else "Bluetooth"
+        etat_manette = str(manette.noeud) if manette.noeud else "absente (dry-run)"
+        print(f"Lightbar : {etat_manette} [{transport}]{' [dry-run]' if args.dry_run else ''}")
+        print("À l'écoute — dites une couleur (Ctrl+C pour arrêter)…", flush=True)
+
+        etat = Couleurs(manette, dry_run=args.dry_run, verbose=args.verbose)
+        try:
+            while True:
+                relancer = session(args, etat, source_nom)
+                if args.input_pcm or not relancer:
+                    break
+                print("Relance de la reconnaissance (session de 5 min écoulée)…", flush=True)
+        except KeyboardInterrupt:
+            print("\nArrêt.", flush=True)
+        finally:
+            etat.arreter()
+        return 0
+    except RuntimeError as exc:
+        print(f"dscolor : {exc}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as exc:
+        print(f"dscolor : {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

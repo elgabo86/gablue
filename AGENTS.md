@@ -70,6 +70,10 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── inc/                            # En-têtes (vmcb_layout.h, host_state.h)
 │   │   ├── src/                            # Sources assembleur + C
 │   │   └── Makefile                        # Compilation kernel (Kbuild)
+│   ├── dscolor/                            # Couleurs vocales pour la lightbar DualSense (/usr/bin/dscolor)
+│   │   ├── AGENTS.md                      # Commandes vocales, hidraw, micro DualSense, tests
+│   │   ├── dscolor                        # Script principal Python (stdlib uniquement)
+│   │   └── tests/                         # Parseur, rapports hidraw, E2E TinyASR
 │   ├── ds2xbox/                           # Sources C du convertisseur DualSense → Xbox
 │   │   ├── ds2xbox.c                      # Programme principal (evdev, uinput)
 │   │   └── Makefile                       # Compilation
@@ -134,6 +138,9 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── lgplaunch                       # Lanceur de développement (source lib/)
 │   │   ├── build.sh                        # Assemblage lib/*.sh → standalone
 │   │   └── lib/                            # Modules (core, lgp, saves, exe, modes…)
+│   ├── tinyasr/                           # Surcharge Gablue de TinyASR (paquet image, sans PyAV)
+│   │   ├── AGENTS.md                      # Modèle fr-de, cache système, décodage ffmpeg
+│   │   └── _audio.py                      # Décodage fichiers par ffmpeg système
 │   └── tvqt/                               # Sources de Gablue TV (Python modulaire)
 │       ├── AGENTS.md                        # Paquet, vues, manettes, EPG
 │       ├── tvqt                            # Lanceur /usr/bin (sys.path + main)
@@ -146,7 +153,9 @@ Le projet construit 6 variantes distinctes :
 │   │   ├── bluez                         # Compilation bluetoothd patché Gablue (étape jetable)
 │   │   ├── bluez-install                 # Installation du bluetoothd patché dans l'image
 │   │   ├── build-c                       # Compilation sources C
+│   │   ├── build-dscolor                  # Installation de la commande dscolor
 │   │   ├── build-gwine                    # Assemblage script gwine standalone
+│   │   ├── build-tinyasr                  # TinyASR + modèles fr-de dans l'image
 │   │   ├── build-vgmstream                # vgmstream-cli épinglé (sets .txtp/.fsb)
 │   │   ├── cleanup                        # Nettoyage intermédiaire
 │   │   ├── copr                           # Configuration dépôts COPR
@@ -326,6 +335,8 @@ son propre AGENTS.md de sous-dossier + pointeur dans l'index ci-dessous.
 | Partage de fichiers (GUI `gablue-share` + démon Rust `gablue-shared`) | `src/gablue-share/AGENTS.md` | modifier `src/gablue-share/` |
 | Installateur APK (paquet `gablue_apk_installer`) | `src/gablue-apk-installer/AGENTS.md` | modifier `src/gablue-apk-installer/` |
 | Firmware DualSense / Edge (`gablue-dualsense`) | `src/gablue-dualsense/AGENTS.md` | modifier `dualsense-ctl.c`, le script `/usr/bin/gablue-dualsense` ou la détection de famille |
+| dscolor (couleurs vocales lightbar DualSense) | `src/dscolor/AGENTS.md` | modifier `src/dscolor/` ou `build-dscolor` |
+| TinyASR (paquet image, surcharge `_audio.py` ffmpeg, modèle fr-de) | `src/tinyasr/AGENTS.md` | modifier `src/tinyasr/`, `build-tinyasr` ou le cache système des modèles |
 | Audio des manettes (`dualsense-neo` DualSense BT, `gablue-ds4bt` DS4 BT, `hid-playstation-kmod`, WirePlumber USB) | `src/dualsense-neo/AGENTS.md` et `files/system/AGENTS.md` | modifier l'audio DualSense/DS4, leurs services, la règle WirePlumber ou le module `hid-playstation` |
 | lgplaunch (modules Bash `lib/`) | `src/lgplaunch/AGENTS.md` | modifier `src/lgplaunch/` |
 | RetroPlayer (dépôt séparé : source, zxtune, image OCI) | `elgabo86/retroplayer` (`AGENTS.md` là-bas) | modifier RetroPlayer côté Gablue : `Containerfile-gablue`, `bump-image-digests.yml`, `.desktop`/icône |

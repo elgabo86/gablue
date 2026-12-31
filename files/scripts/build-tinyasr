@@ -1,0 +1,88 @@
+#!/usr/bin/bash
+
+# Installation de TinyASR (reconnaissance vocale locale) dans l'image
+# - paquet Python + platformdirs dans /usr/lib/tinyasr (sans av/PyAV)
+# - surcharge _audio.py : décodage des fichiers par le ffmpeg système
+# - modèles fr-de + silero_vad pré-téléchargés dans /usr/share/tinyasr/cache
+# - lanceur /usr/bin/tinyasr sur le Python système (3.15)
+
+set -eoux pipefail
+
+SRC_DIR="/src/tinyasr"
+TARGET="/usr/lib/tinyasr"
+MODEL_CACHE_ROOT="/usr/share/tinyasr/cache"
+TINYASR_VERSION="0.2.0"
+PLATFORMDIRS_VERSION="4.16.0"
+
+if [ ! -f "$SRC_DIR/_audio.py" ]; then
+    echo "ATTENTION: source _audio.py introuvable dans $SRC_DIR"
+    exit 1
+fi
+
+# =============================================================================
+# INSTALLATION
+# =============================================================================
+
+rm -rf "$TARGET" "$MODEL_CACHE_ROOT"
+install -d "$TARGET" "$MODEL_CACHE_ROOT"
+
+# Sans dépendances : av n'est pas installé (notre _audio.py appelle ffmpeg).
+export UV_LINK_MODE=copy
+uv pip install --python /usr/bin/python3 --no-deps --target "$TARGET" \
+    "tinyasr==${TINYASR_VERSION}" "platformdirs==${PLATFORMDIRS_VERSION}"
+
+install -Dm644 "$SRC_DIR/_audio.py" "$TARGET/tinyasr/_audio.py"
+rm -rf "$TARGET/bin"
+find "$TARGET" -name '__pycache__' -type d -prune -exec rm -rf {} +
+
+# Télécharge et vérifie les modèles dans le cache système (lecture seule
+# ensuite ; le lanceur force XDG_CACHE_HOME vers ce dossier).
+XDG_CACHE_HOME="$MODEL_CACHE_ROOT" PYTHONPATH="$TARGET" PYTHONDONTWRITEBYTECODE=1 \
+    /usr/bin/python3 -c 'from tinyasr._models import _cached; _cached("fr-de", False); _cached("silero_vad", False)'
+chmod -R a+rX /usr/share/tinyasr
+
+# =============================================================================
+# LANCEUR
+# =============================================================================
+
+cat > /usr/bin/tinyasr <<'EOF'
+#!/bin/sh
+export XDG_CACHE_HOME=/usr/share/tinyasr/cache
+export PYTHONPATH=/usr/lib/tinyasr
+export PYTHONDONTWRITEBYTECODE=1
+exec /usr/bin/python3 -c 'import sys; from tinyasr.cli import main; raise SystemExit(main())' "$@"
+EOF
+chmod 755 /usr/bin/tinyasr
+
+# =============================================================================
+# TEST DE FUMÉE
+# =============================================================================
+
+# Génère un WAV court sans dépendre d'un filtre ffmpeg, vérifie que
+# _audio.chunks() décode via ffmpeg système puis que le modèle répond offline.
+TMP_DIR=$(mktemp -d)
+/usr/bin/python3 - "$TMP_DIR/test.wav" <<'PYEOF'
+import math, struct, sys, wave
+with wave.open(sys.argv[1], 'wb') as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(16000)
+    w.writeframes(b''.join(struct.pack('<h', int(4000 * math.sin(2 * math.pi * 440 * i / 16000))) for i in range(4800)))
+PYEOF
+PYTHONPATH="$TARGET" XDG_CACHE_HOME="$MODEL_CACHE_ROOT" PYTHONDONTWRITEBYTECODE=1 \
+    /usr/bin/python3 - "$TMP_DIR/test.wav" <<'PYEOF'
+import sys
+from pathlib import Path
+from tinyasr import _audio
+data = b''.join(_audio.chunks(Path(sys.argv[1])))
+assert len(data) > 1000 and len(data) % 4 == 0, len(data)
+PYEOF
+/usr/bin/tinyasr transcribe "$TMP_DIR/test.wav" --model fr-de --language fr --offline >/dev/null
+rm -rf "$TMP_DIR"
+
+# =============================================================================
+# NETTOYAGE
+# =============================================================================
+
+rm -rf "$SRC_DIR"
+rmdir /src 2>/dev/null || true

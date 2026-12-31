@@ -1,0 +1,26 @@
+#!/usr/bin/bash
+
+# Installation de la commande dscolor (couleurs vocales lightbar DualSense)
+# Script Python unique (stdlib) installé dans /usr/bin/dscolor.
+
+set -eoux pipefail
+
+SRC_DIR="/src/dscolor"
+
+if [ ! -f "$SRC_DIR/dscolor" ]; then
+    echo "ATTENTION: source dscolor introuvable dans $SRC_DIR"
+    exit 1
+fi
+
+# =============================================================================
+# INSTALLATION
+# =============================================================================
+
+install -Dm755 "$SRC_DIR/dscolor" /usr/bin/dscolor
+
+# =============================================================================
+# NETTOYAGE
+# =============================================================================
+
+rm -rf "$SRC_DIR"
+rmdir /src 2>/dev/null || true
