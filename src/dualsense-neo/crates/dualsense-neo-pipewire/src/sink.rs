@@ -792,6 +792,16 @@ pub(crate) fn paced_interval(nominal_us: u64, fill: usize, target: usize) -> u64
     (nominal_us as i64 - adj).max(1000) as u64
 }
 
+/// Vrai si l'erreur (y compris enveloppée par anyhow) est une interruption
+/// signal (EINTR) : lecture à retenter, ce n'est pas une panne du micro.
+fn est_interrompue(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::Interrupted)
+    })
+}
+
 /// Consume the pad's ~478 Hz input-report stream: decode mic Opus into the
 /// mic ring (only while a client captures) and follow the jack from the
 /// gamepad-state reports.
@@ -809,26 +819,30 @@ fn reader_loop(
     select: TargetSelect,
     target: Arc<SharedTarget>,
     stop: Arc<AtomicBool>,
-) {
-    let mut dec = match opus::Decoder::new(encoder::SAMPLE_RATE, opus::Channels::Mono) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("reader: no Opus decoder ({e}); mic capture disabled");
-            return;
-        }
-    };
+) -> Result<()> {
+    let mut dec = opus::Decoder::new(encoder::SAMPLE_RATE, opus::Channels::Mono)
+        .context("reader: no Opus decoder")?;
     let mut decbuf = vec![0i16; 5760];
     let mut inbuf = [0u8; 256];
 
     while !stop.load(Ordering::Relaxed) {
         // Blocking, but the pad streams continuously so this wakes in ~2 ms;
-        // `stop` is therefore observed promptly. On error the device is gone -
-        // the writer hits it too and takes the process down.
+        // `stop` is therefore observed promptly. Ne jamais sortir en silence
+        // sur une erreur de lecture (une seule EINTR tuait le décodeur micro
+        // pour de bon : sink actif, source ds-mic à zéro jusqu'au redémarrage) :
+        // EINTR se retente, toute autre erreur est propagée pour que le daemon
+        // relance le sink.
         let n = match dev.read_input(&mut inbuf) {
             Ok(n) => n,
-            Err(_) => break,
+            Err(e) if est_interrompue(&e) => continue,
+            Err(e) => {
+                return Err(e.context("reader: hidraw read failed"));
+            }
         };
-        if n == 0 || inbuf[0] != 0x31 {
+        if n == 0 {
+            anyhow::bail!("reader: hidraw EOF (device gone)");
+        }
+        if inbuf[0] != 0x31 {
             continue;
         }
         if (inbuf[1] >> 1) & 1 == 1 {
@@ -848,6 +862,7 @@ fn reader_loop(
             muted.store(s.mic_muted);
         }
     }
+    Ok(())
 }
 
 /// Start the unified sink: register the audio sink plus (by default) the
@@ -987,7 +1002,7 @@ pub fn run(
                     thread::Builder::new()
                         .name("ds-reader".into())
                         .spawn(move || {
-                            reader_loop(
+                            if let Err(e) = reader_loop(
                                 rdev,
                                 mic_pair,
                                 mic_active,
@@ -995,7 +1010,13 @@ pub fn run(
                                 cfg.select,
                                 target,
                                 stop,
-                            )
+                            ) {
+                                eprintln!("reader thread error: {e:#}");
+                                // Sans reader, la source ds-mic ne sortirait que
+                                // du silence : relancer le sink (le daemon le
+                                // respawn) plutôt que rester muet pour toujours.
+                                request_shutdown();
+                            }
                         })
                         .context("spawning reader thread")?,
                 )
@@ -1076,6 +1097,24 @@ pub(crate) fn block_shutdown_signals() {
 mod tests {
     use super::*;
     use dualsense_neo_audio::report::report_size;
+
+    #[test]
+    fn interrupted_hidraw_read_is_retried_not_fatal() {
+        let interrupted = anyhow::Context::context(
+            Result::<(), std::io::Error>::Err(std::io::Error::from(
+                std::io::ErrorKind::Interrupted,
+            )),
+            "reading input reports",
+        )
+        .unwrap_err();
+        assert!(est_interrompue(&interrupted));
+        let other = anyhow::Context::context(
+            Result::<(), std::io::Error>::Err(std::io::Error::from(std::io::ErrorKind::Other)),
+            "reading input reports",
+        )
+        .unwrap_err();
+        assert!(!est_interrompue(&other));
+    }
 
     #[test]
     fn idle_gate_needs_quiet_time_and_can_be_disabled() {

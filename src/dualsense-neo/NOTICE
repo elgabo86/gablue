@@ -33,5 +33,10 @@ Modifications Gablue (30/12/2026) :
   audio, haptique ni capture micro ; le sink reste exposé et le premier son
   réarme le routage `0x31` puis relance le prébuffer. `main.rs` ajoute
   `--idle-ms` à `sink` et `daemon` (0 = pause désactivée).
+- Micro durable (31/12/2026) : `sink.rs` (`reader_loop`) ne sort plus en
+  silence sur `Err(_)` (une erreur de lecture hidraw, EINTR comprise, arrêtait
+  définitivement le décodeur Opus micro : source `ds-mic` à zéro jusqu'au
+  redémarrage du service). EINTR est retenté, EOF/erreur sont journalisés et
+  propagés jusqu'à `request_shutdown()` pour que le daemon relance le sink.
 - Le reste du code amont (crates/, Cargo.lock) est inchangé ; SPEC.md et
   README.md amont sont conservés tels quels pour la référence du protocole.

@@ -85,6 +85,15 @@ ne touche ni `POWER_SAVE_CONTROL` ni `MIC_MUTE_LED` ; le writer lit
 micro `0xFF` (bit 0 de la sous-trame `0x11`) que si une application capture et
 que le bouton n'est pas muet.
 
+**Lecture hidraw du reader (`sink.rs`, 31/12/2026)** : ne jamais quitter le
+`reader_loop` en silence sur une erreur de lecture — une seule erreur (EINTR
+ou hoquet BT) tuait le décodeur Opus micro pour de bon : sink et capture
+actifs, trames micro reçues, mais source `ds-mic` à zéro jusqu'au redémarrage
+du service (symptôme : micro mort aussi dans l'applet KDE). EINTR est retenté,
+EOF et toute autre erreur sont journalisés puis propagés (`reader thread
+error`) avec `request_shutdown()` : le daemon relance le sink. Test unitaire
+`interrupted_hidraw_read_is_retried_not_fatal`.
+
 ## Applet son KDE et latence
 
 - **Volume meters PlasmaPA-VolumeMeter (KDE 6.8+)** : ouvrir l'applet crée des
