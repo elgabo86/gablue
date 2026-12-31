@@ -16,7 +16,7 @@ import unittest
 import zlib
 
 RACINE = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = RACINE / "dscolor"
+SCRIPT = RACINE / "dstest"
 
 from importlib.machinery import SourceFileLoader
 

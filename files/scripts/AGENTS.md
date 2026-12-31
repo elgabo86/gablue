@@ -104,18 +104,18 @@ Supprimés : firefox, firefox-langpacks, htop, plasma-welcome-fedora, plasma-wel
 - `terminaltexteffects` via `uv` (appelé après rpm)
 - **Conflit site-packages** : un RPM peut poser un fichier/symlink à n'importe quel niveau de `/usr/local/lib/pythonX.Y/site-packages/` (transition majeure Python) → `uv pip install` échoue (`File exists, os error 17`) ; le script remonte la hiérarchie, supprime ce qui n'est pas un répertoire, `mkdir -p` avant install. `X.Y` est déduit du Python de l'image (`python3 -c`), jamais codé en dur : un chemin figé visait 3.14 et serait resté muet sur 3.15 en fc45
 
-### build-tinyasr / build-dscolor — TinyASR et commande dscolor
+### build-tinyasr / build-dstest — TinyASR et commande dstest
 
-**build-tinyasr** (après pypi, avant build-dscolor) :
+**build-tinyasr** (après pypi, avant build-dstest) :
 - Installe `tinyasr==0.2.0` + `platformdirs==4.16.0` dans `/usr/lib/tinyasr` via `uv pip install --python /usr/bin/python3 --no-deps --target` (Python système, aucun runtime uv dans l'image), **sans `av`/PyAV** : le paquet ne fait que ~2,4 Mio disque.
 - Écrase `tinyasr/_audio.py` par `src/tinyasr/_audio.py` (notre version appelle le `ffmpeg` système pour `transcribe` ; pas de patch textuel à réappliquer aux bumps de version, le contrat est `chunks(path)`).
 - Télécharge et vérifie les modèles `fr-de` (30,8 Mio) + `silero_vad` (1,9 Mio) dans `/usr/share/tinyasr/cache/tinyasr/` ; le lanceur `/usr/bin/tinyasr` force `XDG_CACHE_HOME=/usr/share/tinyasr/cache` (cache lecture seule, `--offline` fonctionne pour tout utilisateur).
 - **Test de fumée au build** : génère un WAV court, vérifie `_audio.chunks()` via ffmpeg puis `tinyasr transcribe --model fr-de --language fr --offline` : une rupture de contrat/API ou de modèle casse le build (build rouge).
 - `ffmpeg` système déjà dans l'image (`files/scripts/rpm`) ; modèle unique `fr-de` (seul pack contenant le français, pas de découpage fr/de fiable) → `src/tinyasr/AGENTS.md`.
 
-**build-dscolor** (après build-tinyasr) :
-- Installe `src/dscolor/dscolor` (script Python unique, stdlib) en `/usr/bin/dscolor` (755) ; sources nettoyées.
-- S'appuie sur `/usr/bin/tinyasr` et le modèle `fr-de` de l'image, `parecord` (PipeWire) et la règle udev hidraw uaccess existante ; contrat → `src/dscolor/AGENTS.md`.
+**build-dstest** (après build-tinyasr) :
+- Installe `src/dstest/dstest` (script Python unique, stdlib) en `/usr/bin/dstest` (755) ; sources nettoyées.
+- S'appuie sur `/usr/bin/tinyasr` et le modèle `fr-de` de l'image, `parecord` (PipeWire) et la règle udev hidraw uaccess existante ; contrat → `src/dstest/AGENTS.md`.
 
 **build-gablue-tts / gablue-tts-install — synthèse vocale Piper** :
 - **build-gablue-tts** (étape jetée `gablue-tts-build`) : `dnf5 install cmake gcc gcc-c++ make git perl curl tar bzip2 unzip onnxruntime` (dépôts fedora/updates rafraîchis pour aligner la version d'onnxruntime sur celle de l'image finale) ; télécharge et vérifie par sha256 `piper1-gpl` v1.9.3, les en-têtes `onnxruntime` 1.26.0 (la lib du zip a le SONAME `libonnxruntime.so`, absent de l'image → lien vers `/usr/lib64/libonnxruntime.so.1` du paquet système) et la voix `vits-piper-fr_FR-siwis-medium-int8` (archive k2-fsa épinglée, 18,6 Mio ONNX). Compile `libpiper` avec `CMAKE_INSTALL_RPATH=$ORIGIN` + `BUILD_WITH_INSTALL_RPATH`, strippe `piper_exe` (~0,15 Mio) et `libpiper.so` (~2,69 Mio), dépose aussi `/out/voices/` (ONNX + json + MODEL_CARD) → la voix est **dans l'image** (comme TinyASR), aucun téléchargement au lancement.

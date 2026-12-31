@@ -997,7 +997,7 @@ class Couleurs:
                         return
             except Exception as exc:
                 if not arret.is_set():
-                    print(f"dscolor : animation interrompue : {exc}", file=sys.stderr, flush=True)
+                    print(f"dstest : animation interrompue : {exc}", file=sys.stderr, flush=True)
                 self.effet_courant = None
 
         self._fil = threading.Thread(target=anime, daemon=True)
@@ -1018,7 +1018,7 @@ class Couleurs:
                         return
             except Exception as exc:
                 if not arret.is_set():
-                    print(f"dscolor : sirène interrompue : {exc}", file=sys.stderr, flush=True)
+                    print(f"dstest : sirène interrompue : {exc}", file=sys.stderr, flush=True)
                 self.effet_courant = None
 
         self._fil = threading.Thread(target=anime, daemon=True)
@@ -1049,7 +1049,7 @@ class Couleurs:
                         self.effet_courant = None
             except Exception as exc:
                 if not arret.is_set():
-                    print(f"dscolor : flash interrompu : {exc}", file=sys.stderr, flush=True)
+                    print(f"dstest : flash interrompu : {exc}", file=sys.stderr, flush=True)
                 self.effet_courant = None
 
         self._fil = threading.Thread(target=flashe, daemon=True)
@@ -1078,7 +1078,7 @@ class Couleurs:
                     self.effet_courant = None
             except Exception as exc:
                 if not arret.is_set():
-                    print(f"dscolor : vibration interrompue : {exc}", file=sys.stderr, flush=True)
+                    print(f"dstest : vibration interrompue : {exc}", file=sys.stderr, flush=True)
                 self.effet_courant = None
             finally:
                 if moteur_actif:
@@ -1108,7 +1108,7 @@ class Couleurs:
                         "aucune sortie audio DualSense trouvée pour les bips "
                         "(manette branchée en Bluetooth ou USB ?)"
                     )
-                fd, wav = tempfile.mkstemp(prefix="dscolor-bip-", suffix=".wav")
+                fd, wav = tempfile.mkstemp(prefix="dstest-bip-", suffix=".wav")
                 os.close(fd)
                 generer_wav_bips(wav, nb)
                 commande = [self.bip_joueur]
@@ -1129,7 +1129,7 @@ class Couleurs:
                     self.effet_courant = None
             except Exception as exc:
                 if not arret.is_set():
-                    print(f"dscolor : bip : {exc}", file=sys.stderr, flush=True)
+                    print(f"dstest : bip : {exc}", file=sys.stderr, flush=True)
                 self.effet_courant = None
             finally:
                 if proc is not None:
@@ -1273,7 +1273,7 @@ def session(args, etat, source):
         commande_capture = [
             "parecord", "--raw", "--format=s16le", "--rate=16000", "--channels=1",
             "--latency-msec=40", f"--device={source}",
-            "--client-name=dscolor", "--stream-name=Commandes couleur DualSense",
+            "--client-name=dstest", "--stream-name=Commandes couleur DualSense",
         ]
         capture = subprocess.Popen(commande_capture, stdout=subprocess.PIPE)
         fichier = capture.stdout
@@ -1432,10 +1432,10 @@ def main(argv=None):
             etat.arreter()
         return 0
     except RuntimeError as exc:
-        print(f"dscolor : {exc}", file=sys.stderr)
+        print(f"dstest : {exc}", file=sys.stderr)
         return 1
     except FileNotFoundError as exc:
-        print(f"dscolor : {exc}", file=sys.stderr)
+        print(f"dstest : {exc}", file=sys.stderr)
         return 1
 
 

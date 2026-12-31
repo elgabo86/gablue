@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 RACINE = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = RACINE / "dscolor"
+SCRIPT = RACINE / "dstest"
 FIXTURE = RACINE / "tests" / "fixtures" / "rouge.pcm"
 
 

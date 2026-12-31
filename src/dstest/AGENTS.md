@@ -1,6 +1,6 @@
-# dscolor — couleurs vocales pour la lightbar DualSense
+# dstest — couleurs vocales pour la lightbar DualSense
 
-Commande Gablue `/usr/bin/dscolor` (source unique `src/dscolor/dscolor`,
+Commande Gablue `/usr/bin/dstest` (source unique `src/dstest/dstest`,
 stdlib `/usr/bin/python3` uniquement) : on parle dans le micro de la DualSense,
 TinyASR (`tinyasr`, installé dans l'image, modèle `fr-de` en français)
 transcrit en continu, le script reconnaît la couleur en français et l'écrit
@@ -9,8 +9,8 @@ supplémentaire.
 
 ## Fichiers
 
-- `dscolor` — script principal, installé en `/usr/bin/dscolor` par
-  `files/scripts/build-dscolor`.
+- `dstest` — script principal, installé en `/usr/bin/dstest` par
+  `files/scripts/build-dstest`.
 - `tests/test_couleurs.py` — parseur de couleurs + rapports hidraw + écriture factice.
 - `tests/test_e2e.py` — bout en bout sur PCM français (`tests/fixtures/rouge.pcm`).
 - `tests/fixtures/rouge.pcm` — « Mets la lumière en rouge, s'il te plaît. »
@@ -19,17 +19,17 @@ supplémentaire.
 ## Utilisation
 
 ```bash
-dscolor                                   # écoute le micro DualSense (auto-détecté)
-dscolor --verbose                         # affiche aussi les transcriptions partielles
-dscolor --dry-run                         # montre les couleurs sans écrire la manette
-dscolor --source <nom>                    # force une source PipeWire (test)
-dscolor --sink <nom>                      # force la sortie des bips (défaut : DualSense BT/USB auto)
-dscolor --hidraw /dev/hidraw10            # force une DualSense précise
-dscolor --list                            # hidraw DualSense, micros, tinyasr
-dscolor --set "bleu ciel"                 # applique une couleur et quitte
-dscolor --set 255,128,0                   # RGB direct
-dscolor --set off                         # éteint la lightbar
-dscolor --input-pcm fichier.pcm           # rejoue un PCM 16 kHz mono s16le
+dstest                                   # écoute le micro DualSense (auto-détecté)
+dstest --verbose                         # affiche aussi les transcriptions partielles
+dstest --dry-run                         # montre les couleurs sans écrire la manette
+dstest --source <nom>                    # force une source PipeWire (test)
+dstest --sink <nom>                      # force la sortie des bips (défaut : DualSense BT/USB auto)
+dstest --hidraw /dev/hidraw10            # force une DualSense précise
+dstest --list                            # hidraw DualSense, micros, tinyasr
+dstest --set "bleu ciel"                 # applique une couleur et quitte
+dstest --set 255,128,0                   # RGB direct
+dstest --set off                         # éteint la lightbar
+dstest --input-pcm fichier.pcm           # rejoue un PCM 16 kHz mono s16le
 ```
 
 Commandes vocales : ~140 couleurs simples françaises (rouge, vert, bleu, jaune,
@@ -92,7 +92,7 @@ blancs » → « Six flash blancs… », « blanc »/« blancs », « flash »/�
 
 ## Vérifications faites (31/12/2026)
 
-- `/usr/bin/python3 -m unittest discover -s src/dscolor/tests` → 37 tests OK
+- `/usr/bin/python3 -m unittest discover -s src/dstest/tests` → 37 tests OK
   (parseur, choix multi-manette par clignotements, effets arc-en-ciel/sirène/
   flash + nombre de flashs + vibration + nombre et arrêt/stop + bips (parseur,
   WAV, lecteur factice, arrêt par stop), rapports 0x31/0x02 + CRC + moteurs,
