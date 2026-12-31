@@ -95,6 +95,13 @@ ne touche ni `POWER_SAVE_CONTROL` ni `MIC_MUTE_LED` ; le writer lit
 micro `0xFF` (bit 0 de la sous-trame `0x11`) que si une application capture et
 que le bouton n'est pas muet.
 
+**Exemption du gate pendant le menu (31/12/2026)** : le gate BPF de
+`gablue-pad` coupe les lectures `hidraw` des manettes pendant l'overlay ; il
+exempte le processus de `comm` `dualsense-neo` (`est_audio_manette()` dans
+`src/gablue-pad/gate/gpad-gate.bpf.c`). Sans cette exemption, le reader prenait
+`EAGAIN` → le sink quittait → plus de son et sink absent de la page `OPTIONS
+AUDIO`. Ne pas renommer le binaire/service sans mettre à jour le gate.
+
 **Lecture hidraw du reader (`sink.rs`, 31/12/2026)** : ne jamais quitter le
 `reader_loop` en silence sur une erreur de lecture — une seule erreur (EINTR
 ou hoquet BT) tuait le décodeur Opus micro pour de bon : sink et capture

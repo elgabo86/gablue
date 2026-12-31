@@ -435,7 +435,24 @@ def stream(device: DS4AudioDevice, volume: int,
         encoder.close()
 
 
+PR_SET_NAME = 15
+
+
+def _set_process_name(name=b"gablue-ds4bt"):
+    """Nom de processus (`comm`) lu par le gate BPF : l'audio de la manette
+    doit rester exempté pendant que l'overlay coupe les lectures hidraw des
+    jeux. Sans ça, le processus s'appelle « python3 » et ne serait pas
+    reconnu comme démon audio."""
+    try:
+        ctypes.CDLL(None).prctl(
+            PR_SET_NAME, ctypes.c_char_p(name), 0, 0, 0
+        )
+    except Exception:
+        pass
+
+
 def main() -> int:
+    _set_process_name()
     parser = argparse.ArgumentParser(
         description="Audio Bluetooth DualShock 4 (jack 3.5 mm) — Gablue"
     )

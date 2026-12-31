@@ -1578,6 +1578,11 @@ nettoyer à la main.
   de la page `SORTIE` vers `OPTIONS AUDIO` (curseur sur l'application),
   `L1`/`R1` reviennent à l'accueil. Titres `OPTIONS AUDIO` et `SORTIE` (page
   de choix de sortie d'une application).
+- **Les démons audio des manettes restent visibles pendant le menu** : le gate
+  BPF exempte `dualsense-neo` et `gablue-ds4bt` par leur `comm` (sinon le sink
+  DualSense quittait sur `EAGAIN` et disparaissait de `pactl list sinks`,
+  `sorties=2` au lieu de 3 — constaté le 31/12/2026 ; détail →
+  `../gate/AGENTS.md`).
 - **Source unique `pactl`** (`src/audio.rs`, `LC_ALL=C`, `LANGUAGE=C`,
   surcharge `PACTL` pour le banc ; aucun démon, aucun root) : `pactl info`
   (sortie/entrée par défaut), `list sinks`, `list sources` (les sources

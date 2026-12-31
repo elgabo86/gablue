@@ -42,10 +42,38 @@ struct {
     __type(value, __u64);
 } stats SEC(".maps");
 
+/* Les démons audio des manettes lisent/écrivent le MÊME hidraw que les jeux
+ * (dualsense-neo : rapports 0x31/0x35 pour son + micro + jack ; gablue-ds4bt :
+ * écriture SBC). Sans exemption, le thread lecteur de dualsense-neo prend
+ * EAGAIN -> le sink quitte -> le son coupe et le sink disparaît de PipeWire
+ * (donc de la page OPTIONS AUDIO) tant que le menu est ouvert. Comparaison sur
+ * `comm` (16 octets, NUL final) : survit aux redémarrages du sink et ne prend
+ * pas d'emplacement dans les exemptions par pid. */
+static __always_inline int est_audio_manette(const char *c)
+{
+    if (c[0] == 'd' && c[1] == 'u' && c[2] == 'a' && c[3] == 'l' &&
+        c[4] == 's' && c[5] == 'e' && c[6] == 'n' && c[7] == 's' &&
+        c[8] == 'e' && c[9] == '-' && c[10] == 'n' && c[11] == 'e' &&
+        c[12] == 'o' && c[13] == 0)
+        return 1;
+    if (c[0] == 'g' && c[1] == 'a' && c[2] == 'b' && c[3] == 'l' &&
+        c[4] == 'u' && c[5] == 'e' && c[6] == '-' && c[7] == 'd' &&
+        c[8] == 's' && c[9] == '4' && c[10] == 'b' && c[11] == 't' &&
+        c[12] == 0)
+        return 1;
+    return 0;
+}
+
 SEC("lsm/file_permission")
 int BPF_PROG(hid_gate, struct file *file, int mask)
 {
     if (!(mask & MAY_READ))
+        return 0;
+
+    /* exemption : les démons audio des manettes (voir ci-dessus) */
+    char comm[16] = {};
+    bpf_get_current_comm(&comm, sizeof(comm));
+    if (est_audio_manette(comm))
         return 0;
 
     /* exemption : le pid du menu (il doit continuer à lire la manette) */
