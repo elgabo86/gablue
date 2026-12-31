@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Audio Bluetooth du DualShock 4 vers son jack 3.5 mm (daemon Gablue).
+"""Audio Bluetooth du DualShock 4 : haut-parleur interne ou jack 3,5 mm (Gablue).
 
 Le kernel hid-playstation ne gère pas l'audio du DS4 en Bluetooth (HID seul) :
-ce démon en espace utilisateur crée un sink PipeWire « DualShock 4 Headphones »,
+ce démon en espace utilisateur crée un sink PipeWire « DualShock 4 (Bluetooth) »,
 capture son moniteur avec `parec`, encode en SBC (libsbc via ctypes) et écrit
 les rapports HID 0x11 (armement/volume) puis 0x17 (4 trames SBC de 4 ms, une
 toutes les 16 ms) sur le hidraw Bluetooth de la manette, sans toucher à
 l'appairage BlueZ ni aux entrées manette du kernel.
+
+Sortie (31/12/2026) : le statut de la manette (rapport d'entrée 0x11, octet 32,
+bit 5) indique si un casque est branché. Sans casque → **haut-parleur interne**
+(cible 0x02, mix mono des deux canaux dupliqué sur L/R) ; casque branché →
+**jack stéréo** (cible 0x24, volume casque bytes 21/22, haut-parleur muet par
+volume byte 24 à 0). Le daemon suit le branchement à chaud.
 
 Protocole et corrections validées le 30/12/2026 sur CUH-ZCT2 (054C:09CC) :
 - SBC 32 kHz, 16 blocs, 8 sous-bandes, joint stereo, allocation SNR, bitpool 48
@@ -14,9 +20,12 @@ Protocole et corrections validées le 30/12/2026 sur CUH-ZCT2 (054C:09CC) :
   paramètres exacts de DS4Windows (`DualShock4BluetoothAudioProtocol`) ;
 - rapport 0x11 : byte2 = 0xA0 (plan audio armé, entrée manette préservée),
   byte3 = 0xF3 (moteurs + volumes), volumes casque bytes 21/22 (0..0x4F),
-  LED courante relue dans sysfs pour ne pas l'éteindre, intervalle 4 ms (0xC4) ;
+  volume haut-parleur interne byte 24 (0..0x4F), LED courante relue dans sysfs
+  pour ne pas l'éteindre, intervalle 4 ms (0xC4) ;
 - rapport 0x17 : byte1 = 0x44 (intervalle 4 ms), byte2 = 0xA0, compteur de
-  trame LE (+4 par rapport), cible 0x24 (jack écouteurs), CRC seed 0xA2.
+  trame LE (+4 par rapport), cible 0x02 (haut-parleur) ou 0x24 (jack), CRC seed
+  0xA2. Le haut-parleur DS4 joue une seule voie d'un flux stéréo (doc DS4
+  Sound Link/DSZ) : on lui envoie le mix (L+R)/2 sur les deux canaux.
 
 Le rapport 0x11 du kernel (LED/rumble) force aussi audio_control=0xA0 depuis
 le patch Gablue de hid-playstation (src/hid-playstation-kmod/NOTICE), sinon il
@@ -40,6 +49,7 @@ import ctypes
 import ctypes.util
 import errno
 import glob
+import json
 import logging
 import os
 import signal
@@ -150,8 +160,15 @@ BT_BUS = 0x0005
 AUDIO_REPORT_ID = 0x17
 AUDIO_FRAMES_PER_REPORT = 4
 AUDIO_PAYLOAD_SIZE = 452  # 436 B SBC (4×109) + 16 B padding ; 6 B d'en-tête + 452 + CRC 4 = 462 B
-AUDIO_HEADER = 0x24  # routage jack écouteurs (0x02 = haut-parleur interne)
+TARGET_SPEAKER = 0x02  # haut-parleur interne (mono)
+TARGET_HEADPHONES = 0x24  # jack 3,5 mm (stéréo)
 BT_POLL_RATE = 4  # intervalle 4 ms (défaut kernel DS4_BT_DEFAULT_POLL_INTERVAL_MS)
+AUDIO_VOLUME_MAX = 0x4F  # volumes casque et haut-parleur (0..0x4F)
+
+# Statut d'entrée Bluetooth : octet brut 32, bit 5 = casque branché (ds4drv,
+# PadForge, ds4mac ; même octet que batterie 0x0F / câble 0x10 / micro 0x40).
+STATUS_OFFSET_BT = 32
+STATUS1_HEADPHONES = 0x20
 
 # Veille du flux : aucun rapport 0x17 n'est émis quand le sink est inutilisé.
 DEFAULT_IDLE_MS = 2000
@@ -192,15 +209,71 @@ def find_ds4_hidraw():
 
 
 class DS4AudioDevice:
-    """Écrit les rapports audio/volume DS4 Bluetooth sur le hidraw."""
+    """Écrit les rapports audio/volume DS4 Bluetooth sur le hidraw et suit le
+    branchement du casque par une seconde poignée en lecture non bloquante."""
 
     def __init__(self, hidraw_path):
         self.path = hidraw_path
         self.fd = os.open(hidraw_path, os.O_WRONLY)
         self.frame_number = 0
+        self.headphones = False
+        self.seen_status = False
+        try:
+            self.rfd = os.open(
+                hidraw_path, os.O_RDONLY | os.O_NONBLOCK
+            )
+        except OSError as err:
+            self.rfd = None
+            log.warning(
+                "Lecture du statut hidraw impossible (%s) : haut-parleur par défaut",
+                err,
+            )
 
     def _write_report(self, report: bytes):
         os.write(self.fd, report)
+
+    def poll_headphones(self) -> bool:
+        """Draine les rapports d'entrée et met à jour `headphones`.
+
+        Ne lève jamais : une lecture EAGAIN (gate ouvert sans exemption,
+        absence de rapport) est normale, on garde l'état courant."""
+        if self.rfd is None:
+            return self.headphones
+        while True:
+            try:
+                data = os.read(self.rfd, 256)
+            except BlockingIOError:
+                break
+            except OSError as err:
+                if err.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    log.debug("lecture statut hidraw : %s", err)
+                break
+            if not data:
+                break
+            if (
+                len(data) > STATUS_OFFSET_BT
+                and 0x11 <= data[0] <= 0x19
+                and (data[1] & 0x80)
+            ):
+                hp = bool(data[STATUS_OFFSET_BT] & STATUS1_HEADPHONES)
+                self.seen_status = True
+                if hp != self.headphones:
+                    self.headphones = hp
+                    log.info(
+                        "Sortie audio : %s",
+                        "casque (jack 3,5 mm)" if hp else "haut-parleur interne",
+                    )
+        return self.headphones
+
+    def wait_initial_status(self, timeout: float = 0.3):
+        """Attend le premier rapport d'état (≤ timeout) pour choisir la sortie
+        avant d'armer ; sans rapport, reste sur le haut-parleur interne."""
+        end = time.monotonic() + timeout
+        while not self.seen_status and time.monotonic() < end:
+            self.poll_headphones()
+            if not self.seen_status:
+                time.sleep(0.01)
+        return self.headphones
 
     def _led_state(self):
         vals = {"red": 0, "green": 0, "blue": 0, "global": 1}
@@ -227,16 +300,24 @@ class DS4AudioDevice:
             pkt[8] = leds.get("red", 0)
             pkt[9] = leds.get("green", 0)
             pkt[10] = leds.get("blue", 0)
-        pkt[21] = volume  # casque gauche (0x00..0x4F)
-        pkt[22] = volume  # casque droit
+        volume = max(0, min(AUDIO_VOLUME_MAX, volume))
+        if self.headphones:
+            pkt[21] = volume  # casque gauche
+            pkt[22] = volume  # casque droit
+            pkt[24] = 0  # haut-parleur interne muet
+        else:
+            pkt[21] = 0  # casque muet
+            pkt[22] = 0
+            pkt[24] = volume  # haut-parleur interne
         pkt[23] = 0
-        pkt[24] = 0  # haut-parleur interne muet : on cible le jack
         pkt[74:78] = bt_crc(bytes(pkt[:74]))
         self._write_report(bytes(pkt))
 
     def set_volume(self, volume_percent: int):
-        """Rapport 0x11 d'armement : mode A0, volumes casque, LED préservée."""
-        volume = max(0, min(100, volume_percent)) * 0x4F // 100
+        """Rapport 0x11 d'armement : mode A0, volume de la sortie courante,
+        LED préservée (l'autre sortie est muette par volume)."""
+        volume = max(0, min(100, volume_percent)) * AUDIO_VOLUME_MAX // 100
+        self._control_report(0xA0, 0xF3, volume)
         self._control_report(0xA0, 0xF3, volume)
 
     def disarm(self):
@@ -244,48 +325,112 @@ class DS4AudioDevice:
         self._control_report(0x00, 0xF0, 0)
 
     def send_audio(self, sbc_data: bytes):
-        """Rapport 0x17 : 4 trames SBC (436 B) vers le jack (0x24)."""
+        """Rapport 0x17 : 4 trames SBC (436 B) vers la cible courante."""
         self.frame_number = (
             self.frame_number + AUDIO_FRAMES_PER_REPORT
         ) & 0xFFFF
+        target = TARGET_HEADPHONES if self.headphones else TARGET_SPEAKER
         report = (
             bytes((AUDIO_REPORT_ID, 0x40 | BT_POLL_RATE, 0xA0))
             + struct.pack("<H", self.frame_number)
-            + bytes((AUDIO_HEADER,))
+            + bytes((target,))
             + sbc_data
             + bytes(AUDIO_PAYLOAD_SIZE - len(sbc_data))
         )
         self._write_report(report + bt_crc(report))
 
     def close(self):
+        if self.rfd is not None:
+            try:
+                os.close(self.rfd)
+            except OSError:
+                pass
+            self.rfd = None
         os.close(self.fd)
 
 
 # ---------------------------------------------------------------------------
-# Sink PipeWire (null sink) + capture
+# Sink PipeWire (nœud null-audio-sink) + capture
 # ---------------------------------------------------------------------------
 
-class PulseSink:
-    """Null sink PipeWire dont le moniteur est capturé à 32 kHz s16le."""
+class PipeWireSink:
+    """Null sink PipeWire `ds4_headphones` dont le moniteur est capturé à
+    32 kHz s16le.
+
+    Créé par `pw-cli create-node adapter` et non `pactl load-module
+    module-null-sink` : le parseur proplist de ce dernier coupe le libellé aux
+    espaces (`device.description='DualShock 4 (Bluetooth)'` devenait
+    « DualShock » dans l'applet KDE, constaté le 31/12/2026). `pw-cli` accepte
+    la valeur entre guillemets et pose `node.description` / `device.description`
+    complets ; `object.linger=true` garde le nœud après la sortie du client,
+    on le détruit par son id à la fermeture."""
 
     SAMPLE_RATE = 32000
 
     def __init__(self, name="ds4_headphones",
-                 description="DualShock 4 Headphones"):
+                 description="DualShock 4 (Bluetooth)"):
         self.name = name
-        self.module_id = subprocess.check_output(
-            [
-                "pactl", "load-module", "module-null-sink",
-                f"sink_name={name}",
-                f"rate={self.SAMPLE_RATE}",
-                "channels=2",
-                "sink_properties=device.description='"
-                + description
-                + "' device.icon_name='audio-headphones'",
-            ],
-            text=True,
-        ).strip()
+        self.description = description
+        self.node_id = self._find_node_id()
+        if self.node_id is not None:
+            # Nœud périmé laissé par un daemon tué net (SIGKILL).
+            self._destroy_node(self.node_id)
+            self.node_id = None
+        props = (
+            "{ factory.name=support.null-audio-sink "
+            f"node.name={name} "
+            f'node.description="{description}" '
+            f'device.description="{description}" '
+            "device.icon_name=audio-headphones "
+            "media.class=Audio/Sink "
+            f"audio.rate={self.SAMPLE_RATE} "
+            "audio.channels=2 audio.position=[FL,FR] "
+            "monitor.channel-volumes=true monitor.passthrough=true "
+            "object.linger=true }"
+        )
+        result = subprocess.run(
+            ["pw-cli", "create-node", "adapter", props],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                "pw-cli create-node a échoué : "
+                + (result.stderr or result.stdout).strip()
+            )
+        deadline = time.monotonic() + 2.0
+        while self.node_id is None and time.monotonic() < deadline:
+            self.node_id = self._find_node_id()
+            if self.node_id is None:
+                time.sleep(0.02)
+        if self.node_id is None:
+            raise RuntimeError(
+                f"nœud PipeWire {name} introuvable après création"
+            )
         self.parec = None
+
+    def _find_node_id(self):
+        try:
+            dump = subprocess.check_output(
+                ["pw-dump"], text=True, stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            for obj in json.loads(dump):
+                if (
+                    obj.get("type") == "PipeWire:Interface:Node"
+                    and obj.get("info", {}).get("props", {}).get("node.name")
+                    == self.name
+                ):
+                    return obj["id"]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def _destroy_node(node_id):
+        subprocess.call(
+            ["pw-cli", "destroy", str(node_id)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
 
     def start_capture(self):
         self.parec = subprocess.Popen(
@@ -319,10 +464,9 @@ class PulseSink:
             except subprocess.TimeoutExpired:
                 self.parec.kill()
             self.parec = None
-        subprocess.call(
-            ["pactl", "unload-module", self.module_id],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        if self.node_id is not None:
+            self._destroy_node(self.node_id)
+            self.node_id = None
 
 
 # ---------------------------------------------------------------------------
@@ -353,6 +497,21 @@ def fade_in_pcm(pcm: bytes, frames: int = FADE_IN_FRAMES) -> bytes:
     return samples.tobytes()
 
 
+def fold_stereo_to_mono(pcm: bytes) -> bytes:
+    """Mix s16le stéréo -> mono dupliqué sur L et R (haut-parleur DS4 mono)."""
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    for i in range(0, len(samples) - 1, 2):
+        m = (samples[i] + samples[i + 1]) // 2
+        samples[i] = m
+        samples[i + 1] = m
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
+
+
 def stream(device: DS4AudioDevice, volume: int,
            idle_ms: int = DEFAULT_IDLE_MS) -> bool:
     """Streame jusqu'à la déconnexion ; True si le flux a démarré normalement."""
@@ -360,15 +519,18 @@ def stream(device: DS4AudioDevice, volume: int,
     pcm_per_report = encoder.codesize * AUDIO_FRAMES_PER_REPORT
     sbc_per_report = encoder.frame_length * AUDIO_FRAMES_PER_REPORT
 
-    sink = PulseSink()
+    sink = PipeWireSink()
     armed = False
     try:
         sink.start_capture()
+        device.wait_initial_status()
         device.set_volume(volume)
         armed = True
         log.info(
-            "Streaming vers %s (volume casque %d%%, veille %d ms)",
-            device.path, volume, idle_ms,
+            "Streaming vers %s (%s, volume %d%%, veille %d ms)",
+            device.path,
+            "casque" if device.headphones else "haut-parleur interne",
+            volume, idle_ms,
         )
         silent_since = None
         fade_next = True  # fondu sur le premier son réellement émis
@@ -378,6 +540,10 @@ def stream(device: DS4AudioDevice, volume: int,
             if not pcm:
                 log.warning("Flux de capture terminé")
                 return False
+            before_route = device.headphones
+            device.poll_headphones()
+            if device.headphones != before_route and armed:
+                device.set_volume(volume)
             silent = is_silent(pcm) if idle_ms > 0 else False
 
             if armed and idle_ms > 0:
@@ -419,6 +585,11 @@ def stream(device: DS4AudioDevice, volume: int,
                     pcm = fade_in_pcm(pcm)
                     fade_next = False
 
+            if not device.headphones:
+                # Le haut-parleur DS4 ne joue qu'une voie d'un flux stéréo :
+                # on lui envoie le mix des deux canaux, dupliqué sur L/R.
+                pcm = fold_stereo_to_mono(pcm)
+
             sbc = b"".join(
                 encoder.encode_frame(pcm[i:i + encoder.codesize])
                 for i in range(0, len(pcm), encoder.codesize)
@@ -454,11 +625,12 @@ def _set_process_name(name=b"gablue-ds4bt"):
 def main() -> int:
     _set_process_name()
     parser = argparse.ArgumentParser(
-        description="Audio Bluetooth DualShock 4 (jack 3.5 mm) — Gablue"
+        description="Audio Bluetooth DualShock 4 (haut-parleur / jack 3,5 mm) — Gablue"
     )
     parser.add_argument(
         "--volume", type=int, default=70,
-        help="volume matériel du jack, 0-100 %% (défaut : 70)",
+        help="volume matériel de la sortie (haut-parleur ou jack), "
+             "0-100 %% (défaut : 70)",
     )
     parser.add_argument(
         "--idle-ms", type=int, default=DEFAULT_IDLE_MS,

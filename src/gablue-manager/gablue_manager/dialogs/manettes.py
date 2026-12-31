@@ -1,8 +1,8 @@
 """Audio Bluetooth des manettes : activation / désactivation par famille.
 
 Deux cases, activées par défaut, qui pilotent les path units utilisateur
-`dualsense-neo.path` (audio DualSense BT) et `ds4bt.path` (jack du DualShock 4
-BT). L'USB n'est pas concerné : les cartes snd-usb-audio du kernel restent
+`dualsense-neo.path` (audio DualSense BT) et `ds4bt.path` (audio du DualShock 4
+BT : haut-parleur interne ou jack). L'USB n'est pas concerné : les cartes snd-usb-audio du kernel restent
 toujours disponibles. L'état persiste dans ~/.config/gablue/*.off (marqueur
 relu par ConditionPathExists dans les unités), sans redémarrage ni root.
 """
@@ -57,7 +57,7 @@ class ManettesAudioDialog(QDialog):
         self.ds4_check = self._add_row(
             frame_layout,
             "DualShock 4 (Bluetooth)",
-            "Jack 3.5 mm (écouteurs) via PipeWire ; l'USB reste natif.",
+            "Haut-parleur / jack 3.5 mm via PipeWire ; l'USB reste natif.",
         )
         frame_layout.addStretch(1)
         root_layout.addWidget(frame, 1)

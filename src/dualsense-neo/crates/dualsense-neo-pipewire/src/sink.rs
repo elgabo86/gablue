@@ -292,7 +292,10 @@ impl ReportStream {
     ) -> Result<Produced> {
         // 512 input samples/ch → exactly 480 output frames at the 45 kHz DAC rate.
         let step = encoder::SAMPLE_RATE as f64 / encoder::DAC_RATE as f64;
-        let pcm = encoder::resample_stereo_n(chunk, step, encoder::FRAME_SAMPLES);
+        let mut pcm = encoder::resample_stereo_n(chunk, step, encoder::FRAME_SAMPLES);
+        if target == Target::Speaker {
+            downmix_stereo_to_mono(&mut pcm);
+        }
         let opus = self.enc.encode(&pcm)?;
 
         let mut b = Builder::new(self.report_id, self.seq)?;
@@ -312,6 +315,21 @@ impl ReportStream {
         self.counter = self.counter.wrapping_add(1); // 0xFE variant steps by 1
         self.reports += 1;
         Ok(Produced { bytes, underrun })
+    }
+}
+
+/// Mix each stereo frame to mono and duplicate it on both channels.
+///
+/// The controller's internal-speaker path is `X-X-R` (control.rs `PATH_SPEAKER`,
+/// kernel comment: "Mute HP and route R channel to SP"): only the **right**
+/// channel reaches the mono transducer. Sending `(L+R)/2` on both channels makes
+/// the speaker play the full stereo mix instead of dropping left-panned sounds;
+/// the headset path (`L-R-X`) is left untouched stereo.
+fn downmix_stereo_to_mono(pcm: &mut [i16]) {
+    for frame in pcm.chunks_exact_mut(encoder::CHANNELS) {
+        let mix = ((frame[0] as i32 + frame[1] as i32) / 2) as i16;
+        frame[0] = mix;
+        frame[1] = mix;
     }
 }
 
@@ -1126,6 +1144,20 @@ mod tests {
         assert!(!should_enter_idle(false, Some(Instant::now()), 2000));
         assert!(!should_enter_idle(false, None, 2000));
         assert!(!should_enter_idle(false, Some(old), 0), "0 disables idle");
+    }
+
+    #[test]
+    fn speaker_downmix_keeps_left_only_content_on_right_channel() {
+        // Frame 1 : L seul (panné à gauche), frame 2 : stéréo asymétrique.
+        let mut pcm = [10_000i16, 0, 4_000, 8_000, -3_000, 1_000];
+        downmix_stereo_to_mono(&mut pcm);
+        assert_eq!(pcm, [5_000, 5_000, 6_000, 6_000, -1_000, -1_000]);
+        // Le canal droit seul suffit désormais (chemin X-X-R du haut-parleur).
+        assert!(pcm.chunks_exact(2).all(|f| f[0] == f[1]));
+        // Taille impaire : la trame incomplète reste intacte.
+        let mut odd = [7i16, 9, 11];
+        downmix_stereo_to_mono(&mut odd);
+        assert_eq!(odd, [8, 8, 11]);
     }
 
     #[test]

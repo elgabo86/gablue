@@ -1615,9 +1615,10 @@ nettoyer à la main.
     (`dualsense`, `dualshock`, `ds4`, `playstation`, `dualsense-neo`),
     jamais d'après le libellé/le moniteur (un téléviseur « Sony » ne doit
     pas devenir une manette). Même sink que le son sorte par le haut-parleur
-    interne ou par le jack 3,5 mm (le driver suit le jack, `gablue-ds4bt`
-    cible le jack) : l'icône manette est la même dans les deux cas, elle
-    identifie l'appareil et pas le transducteur.
+    interne ou par le jack 3,5 mm (`dualsense-neo` et `gablue-ds4bt` suivent
+    tous deux le jack ; le DS4 joue par son haut-parleur interne sans casque,
+    son libellé est `DualShock 4 (Bluetooth)`) : l'icône manette est la même
+    dans les deux cas, elle identifie l'appareil et pas le transducteur.
   - **libellés** : `EntreeAudio` sépare le suffixe de port ` Internal
     Microphone` de la description PipeWire (« DualSense wireless controller
     (PS5) » en titre, « Internal Microphone » en détail) pour éviter un

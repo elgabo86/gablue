@@ -111,7 +111,7 @@ systemctl --global enable gpad-rec.service
 # hid-playstation patché pour le micro BT. Désactivable depuis Gablue Manager
 # (marqueur ~/.config/gablue/dualsense-bt.off).
 systemctl --global enable dualsense-neo.path
-# Audio DualShock 4 Bluetooth (jack 3.5 mm) : même schéma, path unit sur les
+# Audio DualShock 4 Bluetooth (haut-parleur interne / jack 3,5 mm) : même schéma, path unit sur les
 # noeuds HID BT 05C4/09CC et service arrêté à la déconnexion ; marqueur
 # ~/.config/gablue/ds4-bt.off pour la case Gablue Manager.
 systemctl --global enable ds4bt.path

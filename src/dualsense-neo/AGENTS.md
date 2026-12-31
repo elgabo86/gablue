@@ -72,6 +72,19 @@ kernel patché (~30 Ko de code en plus du driver in-tree remplacé) restent.
   aussi pour le micro Bluetooth (le bit `MIC_MUTE` du rapport `0x31` reste
   cohérent : 1 = muet = LED éteinte).
 
+## Haut-parleur interne mono : mix des deux canaux (31/12/2026)
+
+Le flux Opus est stéréo, mais le chemin de sortie du **haut-parleur interne**
+est `3 = X-X-R` (le contrôleur ne route que le canal **droit** vers le
+transducteur ; le jack reste `0 = L-R-X`, stéréo). Sans traitement, tout
+contenu panné à gauche était donc perdu sur le haut-parleur (constaté en direct
+sur VacuumTube : moniteur stéréo RMS L≈3176 / R≈3005, seul R jouait).
+`ReportStream::produce` (`sink.rs`) applique `downmix_stereo_to_mono` —
+`(L+R)/2` dupliqué sur les deux canaux — **uniquement quand la cible est
+`Target::Speaker`** ; le jack n'est pas touché. Test unitaire
+`speaker_downmix_keeps_left_only_content_on_right_channel`. Le haut-parleur
+USB est déjà un sink mono (downmix PipeWire / UCM), rien à faire côté daemon.
+
 ## Micro Bluetooth et dépendance kernel OBLIGATOIRE
 
 Le micro BT voyage dans le **même rapport HID `0x31`** que la manette (bit 1

@@ -22,8 +22,10 @@ des manettes Sony lisent/écrivent le même hidraw que les jeux :
   gate) ;
 - `gablue-ds4bt` (comm `gablue-ds4bt`, posé par `prctl(PR_SET_NAME)` dans le
   script Python — sinon il s'appelle `python3`) : écrit les rapports audio SBC
-  du DualShock 4. L'écriture n'est pas refusée par le gate, mais il est exempté
-  par cohérence et pour tout futur accès en lecture.
+  du DualShock 4 **et lit** une seconde poignée hidraw non bloquante pour
+  suivre le branchement du casque (statut octet 32 bit 5) ; sans exemption,
+  cette lecture prend `EAGAIN` pendant le menu et la sortie ne suit plus le
+  jack (le son continue en revanche sur la cible courante).
 
 Le programme BPF `gpad-gate.bpf.c` exempte ces deux `comm` par comparaison
 exacte (`bpf_get_current_comm`) **avant** la vérification des cibles : aucune
