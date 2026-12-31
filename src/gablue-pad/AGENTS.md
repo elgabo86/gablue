@@ -477,6 +477,17 @@ la ligne du panneau n'est plus proposée) ; la liste des fenêtres est relue à
 cet instant, `self.fenetres` n'étant remplie que par la page FENETRES (sinon
 glauncher n'y était jamais et la bascule cyclait, 29/11/2026).
 
+**Mode jeu : `RELANCER LE JEU` et fermeture de l'app compagne** (31/12/2026) :
+quand un jeu tourne, l'accueil console propose `RELANCER LE JEU` sous
+`FERMER LE JEU` / `FORCER LA FERMETURE DU JEU` (confirmation armée) : ferme le
+jeu puis relance le même paquet via `glauncher --launch <paquet>` (ou la même
+cmdline gwine/lgplaunch/gablue-steam-run), après la mort des anciens processus
+(script `scripts/relancer-jeu`, portée `systemd-run --user`). Une app compagne
+ouverte derrière la partie (YOUTUBE, GABLUE TV, JELLYFIN) ajoute
+`FERMER YOUTUBE` / `FERMER GABLUE TV` / `FERMER JELLYFIN` (ou nomme la ligne
+`FERMER L'APPLICATION` quand l'app est active), ferme son arbre de PID sans
+toucher au jeu. Les deux gestes n'existent qu'en console (mode jeu).
+
 **Captures d'écran : format et qualité** (page CAPTURE, `FORMAT PHOTO` /
 `QUALITE PHOTO`) sont écrits dans `~/.config/gablue/recorder.conf`
 (`shot_format` = `jpeg|png`, `shot_qualite` = `basse|moyenne|haute`) et lus par

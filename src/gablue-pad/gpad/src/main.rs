@@ -972,6 +972,9 @@ enum Entree {
     /// sélecteur jeu ⇄ application compagne (n'existe que si une app est
     /// ouverte à côté d'un jeu)
     Basculer,
+    /// ferme l'application compagne ouverte derrière le jeu (libellé dynamique
+    /// FERMER YOUTUBE / FERMER GABLUE TV / FERMER JELLYFIN)
+    FermerAppli,
     Mango,
     Fps,
     /// durée du buffer de replay (secondes)
@@ -1222,7 +1225,12 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
     // l'état des fenêtres.
     let mut items = if dispo.console {
         let mut v = Vec::new();
-        if dispo.jeu_publie {
+        let jeu_en_cours = dispo.fenetre_jeu || dispo.jeu_publie;
+        if dispo.app_active.is_some() {
+            // l'application compagne est devant (même pendant une partie) :
+            // la fermer ne touche pas au jeu ; le libellé est dynamique
+            v.push(Entree::Action("FERMER L'APPLICATION"));
+        } else if dispo.jeu_publie {
             // partie en cours sans fenêtre de jeu (fenêtre déjà détruite
             // pendant une sortie lente, lanceur lancé sans lui) : aucune
             // fenêtre à fermer, on force la FIN du jeu
@@ -1233,6 +1241,16 @@ fn accueil_items(dispo: Dispo) -> Vec<Entree> {
             // L'APPLICATION` y annonçait qu'on allait fermer la bibliothèque
             // (vécu 01/12/2026)
             v.push(Entree::Action(libelle_fermer(dispo.fenetre_jeu)));
+        }
+        if jeu_en_cours {
+            // « fermer le jeu » puis relancer la même partie, sans quitter la
+            // session ; le geste existe dans cette session jeu seulement
+            v.push(Entree::Action("RELANCER LE JEU"));
+            // une appli compagne ouverte derrière le jeu : on peut la fermer
+            // sans quitter la partie (le jeu reste devant)
+            if dispo.app_compagne.is_some() && dispo.app_active.is_none() {
+                v.push(Entree::FermerAppli);
+            }
         }
         if dispo.bascule {
             v.push(Entree::Basculer);
@@ -1373,6 +1391,9 @@ fn applis_selon_jeu(applis: &mut Vec<Entree>, jeu: bool) -> bool {
 /// jamais `killthemall`, qui emporterait les autres jeux et émulateurs —
 /// `TOUT FERMER` reste le geste large du menu système.
 const FORCER_FERMETURE: &str = "FORCER LA FERMETURE DU JEU";
+/// Clé d'armement de la fermeture de l'application compagne derrière le jeu
+/// (`Entree::FermerAppli`), distincte des actions statiques.
+const CLE_FERMER_APPLI: &str = "FERMER APPLI";
 
 /// Libellé de la ligne de fermeture de l'accueil console : elle **dit ce
 /// qu'elle ferme** (demandé le 29/11/2026) — un jeu publié ou une application.
@@ -1553,6 +1574,12 @@ struct Dispo {
     /// propre bibliothèque, pas une cible — l'accueil console ne propose pas
     /// de la fermer (constaté le 01/12/2026)
     fenetre_lanceur: bool,
+    /// nom court de l'application compagne **active** (YOUTUBE, GABLUE TV,
+    /// JELLYFIN) : la ligne de fermeture dit alors FERMER YOUTUBE, etc.
+    app_active: Option<&'static str>,
+    /// nom court de l'application compagne **ouverte**, même derrière le jeu :
+    /// une ligne dédiée permet de la fermer sans quitter la partie
+    app_compagne: Option<&'static str>,
     /// session console (`GablueGaming`, KWin nu) : le menu propose de revenir
     /// au bureau au lieu d'y passer, et la page FENETRE n'offre pas la bascule
     /// de plein écran (tout y est plein écran)
@@ -1661,6 +1688,7 @@ impl Entree {
     fn nom(self) -> &'static str {
         match self {
             Entree::Action(n) | Entree::Appli(n) => n,
+            Entree::FermerAppli => "FERMER L'APPLICATION",
             Entree::Volume => "VOLUME GENERAL",
             Entree::VolumeJeu => "VOLUME JEU",
             Entree::VolumeApp => "VOLUME APP",
@@ -2360,6 +2388,23 @@ fn motifs_appli(nom: &str) -> &'static [&'static str] {
     }
 }
 
+/// Nom court d'une application compagne, pour un libellé dynamique
+/// (`FERMER YOUTUBE`, `FERMER GABLUE TV`, `FERMER JELLYFIN`). `None` pour une
+/// application inconnue : la ligne garde alors `FERMER L'APPLICATION`.
+fn nom_compagne_fenetre(class: &str, desktop: &str, caption: &str) -> Option<&'static str> {
+    let texte = format!("{class} {desktop} {caption}").to_lowercase();
+    let contient = |motifs: &[&str]| motifs.iter().any(|motif| texte.contains(motif));
+    if contient(&["vacuumtube", "youtube"]) {
+        Some("YOUTUBE")
+    } else if contient(&["tvqt", "gablue_tv", "gablue-tv", "gablue tv"]) {
+        Some("GABLUE TV")
+    } else if contient(&["jellyfin"]) {
+        Some("JELLYFIN")
+    } else {
+        None
+    }
+}
+
 /// Ce qu'un événement bouton devient : une frappe neuve (agir), ou la raison
 /// pour laquelle c'est la **même** pression physique que la précédente.
 #[derive(Debug, PartialEq, Eq)]
@@ -2430,6 +2475,7 @@ fn demande_confirmation(nom: &str) -> bool {
             | "ETEINDRE"
             | "TOUT FERMER"
             | FORCER_FERMETURE
+            | "RELANCER LE JEU"
     )
 }
 
@@ -2505,6 +2551,183 @@ fn classer_pid(pid: i32) -> Option<Lanceur> {
         return Some(Lanceur::Lgplaunch);
     }
     None
+}
+
+/// Arrête un jeu publié **comme l'action fermer le jeu** (mêmes signaux :
+/// SIGTERM au lanceur gwine, enfants de lgplaunch tués, arbre des PID sinon).
+/// Renvoie le nombre de signaux partis et les PID à attendre avant de
+/// relancer le même jeu (le lanceur doit avoir démonté son paquet).
+fn arreter_jeu(jeu: &JeuActif) -> (usize, Vec<i32>) {
+    let mut faits = 0;
+    let mut attendre: Vec<i32> = jeu.pids.iter().copied().filter(|p| *p > 1).collect();
+    let lanceur = jeu
+        .pids
+        .iter()
+        .find_map(|pid| classer_pid(*pid).map(|sorte| (*pid, sorte)));
+    match lanceur {
+        Some((pid, Lanceur::Gwine)) => {
+            attendre.push(pid);
+            if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+                faits += 1;
+            }
+        }
+        Some((pid, Lanceur::Lgplaunch)) => {
+            attendre.push(pid);
+            // enfants d'abord (le jeu, puis ses sous-processus) — sauf
+            // `squashfuse`, qui tient le montage du pack : c'est le launcher
+            // qui le démonte proprement en sortant
+            for p in descendants(pid).iter().rev() {
+                if cmdline_pid(*p).contains("squashfuse") {
+                    continue;
+                }
+                if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
+                    faits += 1;
+                }
+            }
+        }
+        None => {
+            for pid in &jeu.pids {
+                if *pid <= 1 {
+                    continue;
+                }
+                for p in descendants(*pid).iter().rev() {
+                    if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
+                        faits += 1;
+                    }
+                }
+                if unsafe { libc::kill(*pid, libc::SIGKILL) } == 0 {
+                    faits += 1;
+                }
+            }
+            // même précaution que la fermeture d'une fenêtre : un débogueur
+            // Wine orphelin garderait le wineserver en vie
+            tuer_winedbg_orphelins();
+        }
+    }
+    attendre.sort_unstable();
+    attendre.dedup();
+    (faits, attendre)
+}
+
+/// Ligne de commande d'un processus en arguments séparés (NUL → liste).
+fn argv_pid(pid: i32) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/cmdline"))
+        .map(|brut| {
+            brut.split(|octet| *octet == 0)
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Commande complète de relance du jeu : programme et arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommandeRelance {
+    programme: String,
+    args: Vec<String>,
+}
+
+fn est_programme(arg: &str, nom: &str) -> bool {
+    arg == nom || arg.ends_with(&format!("/{nom}"))
+}
+
+/// Extrait la commande de lancement d'une cmdline de processus : lanceur
+/// gwine/lgplaunch (avec ses options et son paquet) ou `gablue-steam-run --
+/// <commande…>` (jeu Steam déclaré). Pure, testée.
+fn commande_dans_argv(argv: &[String]) -> Option<CommandeRelance> {
+    for (i, token) in argv.iter().enumerate() {
+        if est_programme(token, "gwine") || est_programme(token, "lgplaunch") {
+            return Some(CommandeRelance {
+                programme: token.clone(),
+                args: argv[i + 1..].to_vec(),
+            });
+        }
+        if est_programme(token, "gablue-steam-run") {
+            let apres = &argv[i + 1..];
+            if let Some(j) = apres.iter().position(|arg| arg == "--") {
+                let debut = i + 1 + j + 1;
+                if debut < argv.len() {
+                    return Some(CommandeRelance {
+                        programme: argv[debut].clone(),
+                        args: argv[debut + 1..].to_vec(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Chemin du paquet `.wgp`/`.lgp` d'un jeu publié : celui publié par
+/// gwine/lgplaunch, sinon lu dans l'environnement (`GWINE_WGP_FILE`,
+/// `LGPACK_FILE`) ou la cmdline d'un PID publié (publication glauncher).
+fn paquet_du_jeu(jeu: &JeuActif) -> Option<String> {
+    if !jeu.paquet.is_empty() {
+        return Some(jeu.paquet.clone());
+    }
+    for pid in &jeu.pids {
+        if let Some(paquet) = paquet_du_processus(*pid) {
+            return Some(paquet);
+        }
+        for arg in argv_pid(*pid) {
+            if (arg.ends_with(".wgp") || arg.ends_with(".lgp"))
+                && std::path::Path::new(&arg).is_file()
+            {
+                return Some(arg);
+            }
+        }
+    }
+    None
+}
+
+/// Commande de relance du jeu : passe par `glauncher --launch <paquet>` quand
+/// le paquet est connu (mêmes options du jeu, plein écran KWin et publication
+/// `running.txt` que le lanceur normal), sinon rejoue la cmdline du lanceur
+/// (gwine/lgplaunch direct ou jeu Steam déclaré).
+fn commande_relance_pour(jeu: &JeuActif, glauncher: Option<&str>) -> Option<CommandeRelance> {
+    if let Some(paquet) = paquet_du_jeu(jeu) {
+        let chemin = std::path::Path::new(&paquet);
+        let ext = chemin
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "wgp" | "lgp")
+            && chemin.is_file()
+            && let Some(glauncher) = glauncher
+        {
+            return Some(CommandeRelance {
+                programme: glauncher.to_string(),
+                args: vec!["--launch".to_string(), paquet],
+            });
+        }
+    }
+    for pid in &jeu.pids {
+        if let Some(commande) = commande_dans_argv(&argv_pid(*pid)) {
+            return Some(commande);
+        }
+    }
+    None
+}
+
+/// Lance le script de relance détaché : il attend la mort des PID (lanceur qui
+/// démonte le paquet), puis relance la commande dans une portée systemd.
+fn lancer_relance(pids: &[i32], commande: &CommandeRelance) -> std::io::Result<()> {
+    let scripts = std::env::var("SCRIPTS")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("/usr/libexec/gablue-pad/scripts"));
+    let script = scripts.join("relancer-jeu");
+    let mut cmd = std::process::Command::new(script);
+    for pid in pids {
+        cmd.arg(pid.to_string());
+    }
+    cmd.arg("--")
+        .arg(&commande.programme)
+        .args(&commande.args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ())
 }
 
 /// Débogueurs Wine **orphelins** (jeu planté, puis son processus disparu) :
@@ -5722,7 +5945,7 @@ impl App {
             Entree::VolumeJeu => self.regler_flux(Cible::Jeu, 5 * sens),
             Entree::VolumeApp => self.regler_flux(Cible::App, 5 * sens),
             // action ponctuelle : rien à régler au curseur
-            Entree::Basculer => {}
+            Entree::Basculer | Entree::FermerAppli => {}
             // séparateur / lignes d'état : jamais réglées au curseur
             Entree::Titre(_) | Entree::ScanEtat | Entree::ScanTrouves => {}
             Entree::Fps => {
@@ -6120,8 +6343,14 @@ impl App {
     /// Rend `true` si le kill a été envoyé : l'appelant retire alors le
     /// panneau, sa cible n'existant plus (demandé le 01/12/2026).
     fn fermer_fenetre(&mut self) -> bool {
-        let pid = self.win.pid;
         self.arme = None;
+        let pid = self.win.pid;
+        self.tuer_arbre_pid(pid)
+    }
+
+    /// Tue un PID **et tous ses descendants** (SIGKILL, enfants d'abord) — le
+    /// geste de `FERMER` / `FERMER L'APPLICATION`.
+    fn tuer_arbre_pid(&mut self, pid: i32) -> bool {
         if pid <= 1 {
             self.status = "FERMER: PID INCONNU".to_string();
             return false;
@@ -6154,6 +6383,25 @@ impl App {
         rc == 0
     }
 
+    /// Ferme l'application compagne ouverte **derrière le jeu** (YOUTUBE,
+    /// GABLUE TV, JELLYFIN) sans toucher à la partie : même mise à mort que
+    /// `FERMER L'APPLICATION` (arbre du PID de sa fenêtre).
+    fn fermer_appli_compagne(&mut self) -> bool {
+        self.arme = None;
+        let Some(app) = self.bascule_app.clone() else {
+            self.status = "FERMER: AUCUNE APPLICATION".to_string();
+            return false;
+        };
+        let nom = nom_compagne_fenetre(&app.class, &app.desktop, &app.caption)
+            .unwrap_or("APPLICATION");
+        let ok = self.tuer_arbre_pid(app.pid);
+        if ok {
+            self.status = format!("{nom}: FERMEE");
+        }
+        println!("FERMER APPLI {nom} pid={} ok={ok}", app.pid);
+        ok
+    }
+
     /// Force la fin du jeu **publié** quand sa fenêtre n'est plus là, sans
     /// `killthemall` (qui tuerait tous les jeux Windows et émulateurs de
     /// l'utilisateur, alors qu'un seul est visé). Trois cas, selon ce que le
@@ -6177,48 +6425,7 @@ impl App {
         }
         let mut faits = 0;
         for jeu in &jeux {
-            let lanceur = jeu
-                .pids
-                .iter()
-                .find_map(|pid| classer_pid(*pid).map(|sorte| (*pid, sorte)));
-            match lanceur {
-                Some((pid, Lanceur::Gwine)) => {
-                    if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
-                        faits += 1;
-                    }
-                }
-                Some((pid, Lanceur::Lgplaunch)) => {
-                    // enfants d'abord (le jeu, puis ses sous-processus) — sauf
-                    // `squashfuse`, qui tient le montage du pack : c'est le
-                    // launcher qui le démonte proprement en sortant
-                    for p in descendants(pid).iter().rev() {
-                        if cmdline_pid(*p).contains("squashfuse") {
-                            continue;
-                        }
-                        if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
-                            faits += 1;
-                        }
-                    }
-                }
-                None => {
-                    for pid in &jeu.pids {
-                        if *pid <= 1 {
-                            continue;
-                        }
-                        for p in descendants(*pid).iter().rev() {
-                            if unsafe { libc::kill(*p, libc::SIGKILL) } == 0 {
-                                faits += 1;
-                            }
-                        }
-                        if unsafe { libc::kill(*pid, libc::SIGKILL) } == 0 {
-                            faits += 1;
-                        }
-                    }
-                    // même précaution que la fermeture d'une fenêtre : un
-                    // débogueur Wine orphelin garderait le wineserver en vie
-                    tuer_winedbg_orphelins();
-                }
-            }
+            faits += arreter_jeu(jeu).0;
         }
         self.status = if faits > 0 {
             format!("FORCER: {faits} PROCESSUS")
@@ -6227,6 +6434,76 @@ impl App {
         };
         println!("FORCE FERMETURE: {faits} processus");
         faits > 0
+    }
+
+    /// `RELANCER LE JEU` : utilise l'action fermer le jeu puis relance la même
+    /// partie (même paquet via `glauncher --launch`, ou même commande), sans
+    /// attendre la sortie du panneau. La relance attend la mort des processus
+    /// de l'ancienne partie (démontage du paquet) dans un script détaché.
+    fn relancer_jeu(&mut self) -> bool {
+        let jeux = lire_jeux_actifs();
+        if jeux.is_empty() {
+            self.status = "RELANCER: AUCUN JEU".to_string();
+            return false;
+        }
+        // le jeu de la fenêtre active (ou le premier publié) ; ses deux
+        // publications éventuelles (glauncher et gwine/lgplaunch) sont réunies
+        let cible = self
+            .jeu
+            .as_ref()
+            .and_then(|actif| jeux.iter().find(|jeu| meme_jeu(jeu, actif)).cloned())
+            .unwrap_or_else(|| jeux[0].clone());
+        let glauncher = std::env::var("GPAD_GLAUNCHER")
+            .ok()
+            .or_else(|| {
+                let defaut = "/usr/bin/glauncher";
+                std::path::Path::new(defaut)
+                    .is_file()
+                    .then(|| defaut.to_string())
+            });
+        let commande = jeux
+            .iter()
+            .filter(|jeu| meme_jeu(jeu, &cible))
+            .find_map(|jeu| commande_relance_pour(jeu, glauncher.as_deref()))
+            .or_else(|| commande_relance_pour(&cible, glauncher.as_deref()));
+        let Some(commande) = commande else {
+            self.status = "RELANCER: COMMANDE INCONNUE".to_string();
+            println!("RELANCER: commande inconnue");
+            return false;
+        };
+        // fermer d'abord (comme FERMER LE JEU), puis relancer une fois les
+        // processus partis
+        let mut faits = 0;
+        let mut attendre = Vec::new();
+        for jeu in &jeux {
+            let (n, pids) = arreter_jeu(jeu);
+            faits += n;
+            attendre.extend(pids);
+        }
+        attendre.sort_unstable();
+        attendre.dedup();
+        if faits == 0 {
+            self.status = "RELANCER: ECHEC".to_string();
+            println!("RELANCER: echec de la fermeture");
+            return false;
+        }
+        match lancer_relance(&attendre, &commande) {
+            Ok(()) => {
+                self.status = "RELANCER: EN COURS".to_string();
+                println!(
+                    "RELANCER pid={:?} cmd={} {}",
+                    attendre,
+                    commande.programme,
+                    commande.args.join(" ")
+                );
+                true
+            }
+            Err(e) => {
+                self.status = format!("RELANCER: ECHEC ({e})");
+                println!("RELANCER: echec {e}");
+                false
+            }
+        }
     }
 
     /// Volume du sink par défaut, appliqué en direct (5 % par cran).
@@ -6765,6 +7042,14 @@ impl App {
             fenetre_jeu: self.jeu.is_some(),
             jeu_publie: self.jeu_publie,
             fenetre_lanceur: fenetre_lanceur(&self.win.class, &self.win.desktop),
+            app_active: nom_compagne_fenetre(
+                &self.win.class,
+                &self.win.desktop,
+                &self.win.caption,
+            ),
+            app_compagne: self.bascule_app.as_ref().and_then(|f| {
+                nom_compagne_fenetre(&f.class, &f.desktop, &f.caption)
+            }),
             console: self.session_console,
         }
     }
@@ -6813,6 +7098,9 @@ impl App {
             self.bascule_jeu.is_some(),
             self.bascule_app.is_some(),
             self.bascule_launcher.is_some(),
+            self.bascule_app.as_ref().and_then(|f| {
+                nom_compagne_fenetre(&f.class, &f.desktop, &f.caption)
+            }),
         );
         self.bascule_app = None;
         self.bascule_jeu = None;
@@ -6914,6 +7202,9 @@ impl App {
                 self.bascule_jeu.is_some(),
                 self.bascule_app.is_some(),
                 self.bascule_launcher.is_some(),
+                self.bascule_app.as_ref().and_then(|f| {
+                    nom_compagne_fenetre(&f.class, &f.desktop, &f.caption)
+                }),
             )
         {
             // une app ouverte/fermée change la tête de l'accueil (et son
@@ -7231,7 +7522,11 @@ impl App {
         if let Entree::Action(nom) = item {
             if demande_confirmation(nom) && self.arme.as_deref() != Some(nom) {
                 self.arme = Some(nom.to_string());
-                self.status = format!("{nom} ? (A pour confirmer)");
+                let libelle = match (nom, self.dispo().app_active) {
+                    ("FERMER L'APPLICATION", Some(app)) => format!("FERMER {app}"),
+                    _ => nom.to_string(),
+                };
+                self.status = format!("{libelle} ? (A pour confirmer)");
                 println!("ARME {nom}");
                 return;
             }
@@ -7266,6 +7561,15 @@ impl App {
                     return;
                 }
             }
+        }
+        // Fermer l'application compagne derrière le jeu : même confirmation
+        // armée que les autres fermetures (second appui).
+        if item == Entree::FermerAppli && self.arme.as_deref() != Some(CLE_FERMER_APPLI) {
+            let nom = self.dispo().app_compagne.unwrap_or("L'APPLICATION");
+            self.arme = Some(CLE_FERMER_APPLI.to_string());
+            self.status = format!("FERMER {nom} ? (A pour confirmer)");
+            println!("ARME {CLE_FERMER_APPLI} ({nom})");
+            return;
         }
         self.arme = None;
         match item {
@@ -7303,6 +7607,11 @@ impl App {
             Entree::VolumeJeu => self.muter_flux(Cible::Jeu),
             Entree::VolumeApp => self.muter_flux(Cible::App),
             Entree::Basculer => self.basculer(),
+            Entree::FermerAppli => {
+                if self.fermer_appli_compagne() {
+                    self.request_close();
+                }
+            }
             Entree::Fps => self.status = "FPS: GAUCHE/DROITE".to_string(),
             Entree::Duree => self.status = "DUREE REPLAY: GAUCHE/DROITE".to_string(),
             Entree::Codec
@@ -7509,6 +7818,14 @@ impl App {
                     // `killthemall` (qui emporterait les autres jeux et les
                     // émulateurs) ; le panneau se retire si le geste a porté
                     if self.forcer_fermeture() {
+                        self.request_close();
+                    }
+                }
+                "RELANCER LE JEU" => {
+                    // ferme le jeu (même logique que FERMER LE JEU) puis
+                    // relance la même partie ; le panneau se retire, la
+                    // relance attend la mort des processus dans le script
+                    if self.relancer_jeu() {
                         self.request_close();
                     }
                 }
@@ -8966,7 +9283,11 @@ impl App {
                     cv.text(px0 + pad + inner - w, y, ">", 3, cc_dim);
                 }
                 Entree::Action(
-                    nom @ ("FERMER" | "FERMER LE JEU" | "FERMER L'APPLICATION" | FORCER_FERMETURE),
+                    nom @ ("FERMER"
+                    | "FERMER LE JEU"
+                    | "FERMER L'APPLICATION"
+                    | FORCER_FERMETURE
+                    | "RELANCER LE JEU"),
                 ) => {
                     let arme = self.arme.as_deref() == Some(nom);
                     let c = if arme { cc_warn } else { color };
@@ -8975,7 +9296,30 @@ impl App {
                     } else {
                         inner - 36
                     };
-                    cv.text_fit(px0 + pad + 36, y, nom, 3, c, max);
+                    // libellé dynamique : l'application compagne nommée
+                    // (FERMER YOUTUBE / FERMER GABLUE TV / FERMER JELLYFIN)
+                    let libelle = match (nom, self.dispo().app_active) {
+                        ("FERMER L'APPLICATION", Some(app)) => format!("FERMER {app}"),
+                        _ => nom.to_string(),
+                    };
+                    cv.text_fit(px0 + pad + 36, y, &libelle, 3, c, max);
+                    if arme {
+                        self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
+                    }
+                }
+                Entree::FermerAppli => {
+                    let arme = self.arme.as_deref() == Some(CLE_FERMER_APPLI);
+                    let c = if arme { cc_warn } else { color };
+                    let max = if arme {
+                        inner - 36 - self.hint_ok_largeur(&cv) - 10
+                    } else {
+                        inner - 36
+                    };
+                    let libelle = match self.dispo().app_compagne {
+                        Some(app) => format!("FERMER {app}"),
+                        None => "FERMER L'APPLICATION".to_string(),
+                    };
+                    cv.text_fit(px0 + pad + 36, y, &libelle, 3, c, max);
                     if arme {
                         self.dessiner_hint_ok(&mut cv, px0 + pad + inner, y, cc_warn);
                     }
@@ -12802,6 +13146,9 @@ fn main() {
         // jeu lancé par glauncher : logo, nom et icône suivent la fenêtre active
         if fenetre_changee {
             app.rafraichir_jeu();
+            // la ligne de fermeture nomme l'appli compagne active (FERMER
+            // YOUTUBE…) : elle suit aussi le changement de fenêtre
+            app.maj_accueil();
         }
         // la page APPLIS suit l'état : GLAUNCHER disparaît pendant une partie
         if app.visible && !app.attente {
@@ -14399,6 +14746,8 @@ mod tests {
             fenetre_jeu: false,
             jeu_publie: false,
             fenetre_lanceur: false,
+            app_active: None,
+            app_compagne: None,
             console: true,
         };
         let menu = liste_accueil(true, true, false, false, false, dispo_console);
@@ -14425,5 +14774,151 @@ mod tests {
         assert!(!est_session_console(None, None));
         // un nom qui CONTIENT le nôtre ne compte pas
         assert!(!est_session_console(None, Some("NotGablueGaming")));
+    }
+
+    /// Mode jeu : en plus de FERMER LE JEU, RELANCER LE JEU juste dessous ;
+    /// une application compagne ouverte derrière la partie (YOUTUBE, GABLUE TV,
+    /// JELLYFIN) ajoute sa propre fermeture, au libellé dynamique. Au bureau
+    /// aucune de ces lignes.
+    #[test]
+    fn relancer_et_fermer_appli_en_mode_jeu() {
+        let console_jeu = accueil_items(Dispo {
+            console: true,
+            fenetre_jeu: true,
+            ..Dispo::default()
+        });
+        assert_eq!(console_jeu[0], Entree::Action("FERMER LE JEU"));
+        assert_eq!(console_jeu[1], Entree::Action("RELANCER LE JEU"));
+        assert!(!console_jeu.contains(&Entree::FermerAppli));
+        assert!(demande_confirmation("RELANCER LE JEU"));
+
+        let avec_app = accueil_items(Dispo {
+            console: true,
+            fenetre_jeu: true,
+            app_compagne: Some("YOUTUBE"),
+            bascule: true,
+            ..Dispo::default()
+        });
+        let i_relance = avec_app
+            .iter()
+            .position(|e| *e == Entree::Action("RELANCER LE JEU"))
+            .expect("RELANCE presente");
+        let i_app = avec_app
+            .iter()
+            .position(|e| *e == Entree::FermerAppli)
+            .expect("FERMER APPLI presente");
+        assert!(i_relance < i_app, "fermer l'app vient sous RELANCER");
+        assert!(avec_app.contains(&Entree::Basculer));
+
+        // application compagne active + jeu qui tourne : la ligne de fermeture
+        // de tête la nomme dynamiquement, sans doublon derrière le jeu
+        let app_active = accueil_items(Dispo {
+            console: true,
+            jeu_publie: true,
+            app_active: Some("GABLUE TV"),
+            app_compagne: Some("GABLUE TV"),
+            bascule: true,
+            ..Dispo::default()
+        });
+        assert_eq!(app_active[0], Entree::Action("FERMER L'APPLICATION"));
+        assert!(!app_active.contains(&Entree::FermerAppli));
+        assert!(app_active.contains(&Entree::Action("RELANCER LE JEU")));
+
+        // sans jeu : pas de RELANCER
+        let sans_jeu = accueil_items(Dispo {
+            console: true,
+            app_compagne: Some("YOUTUBE"),
+            ..Dispo::default()
+        });
+        assert!(!sans_jeu.contains(&Entree::Action("RELANCER LE JEU")));
+        // au bureau : ni RELANCER ni FermerAppli
+        let bureau = accueil_items(Dispo {
+            fenetre_jeu: true,
+            app_compagne: Some("YOUTUBE"),
+            ..Dispo::default()
+        });
+        assert!(!bureau.contains(&Entree::Action("RELANCER LE JEU")));
+        assert!(!bureau.contains(&Entree::FermerAppli));
+
+        assert_eq!(
+            nom_compagne_fenetre("rocks.shy.VacuumTube", "", ""),
+            Some("YOUTUBE")
+        );
+        assert_eq!(
+            nom_compagne_fenetre("gablue-tv", "", "Gablue TV"),
+            Some("GABLUE TV")
+        );
+        assert_eq!(
+            nom_compagne_fenetre("org.jellyfin.JellyfinDesktop", "", ""),
+            Some("JELLYFIN")
+        );
+        assert_eq!(nom_compagne_fenetre("org.kde.konsole", "", "Konsole"), None);
+    }
+
+    /// RELANCER LE JEU retrouve la commande du jeu : `glauncher --launch
+    /// <paquet>` quand le paquet est connu, sinon la cmdline du lanceur
+    /// (gwine/lgplaunch avec ses options, ou `gablue-steam-run -- …`).
+    #[test]
+    fn commande_relance_du_jeu() {
+        let pack = bac("relance").join("Celeste.wgp");
+        std::fs::write(&pack, "paquet factice").unwrap();
+        let jeu = JeuActif {
+            slug: "celeste".to_string(),
+            nom: "Celeste".to_string(),
+            paquet: pack.display().to_string(),
+            pids: vec![std::process::id() as i32],
+            ..JeuActif::default()
+        };
+        assert_eq!(
+            commande_relance_pour(&jeu, Some("/usr/bin/glauncher")),
+            Some(CommandeRelance {
+                programme: "/usr/bin/glauncher".to_string(),
+                args: vec!["--launch".to_string(), pack.display().to_string()],
+            })
+        );
+
+        let args = |liste: &[&str]| liste.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            commande_dans_argv(&args(&[
+                "/usr/bin/bash",
+                "/usr/bin/gwine",
+                "--gamescope",
+                "--resolution",
+                "1080",
+                "/jeux/Celeste.wgp",
+            ])),
+            Some(CommandeRelance {
+                programme: "/usr/bin/gwine".to_string(),
+                args: args(&[
+                    "--gamescope",
+                    "--resolution",
+                    "1080",
+                    "/jeux/Celeste.wgp",
+                ]),
+            })
+        );
+        assert_eq!(
+            commande_dans_argv(&args(&[
+                "/usr/bin/bash",
+                "/usr/bin/gablue-steam-run",
+                "--nom",
+                "Hades II",
+                "--",
+                "steam",
+                "-applaunch",
+                "1145350",
+            ])),
+            Some(CommandeRelance {
+                programme: "steam".to_string(),
+                args: args(&["-applaunch", "1145350"]),
+            })
+        );
+        assert_eq!(
+            commande_dans_argv(&args(&["/usr/bin/lgplaunch", "/jeux/Jeu.lgp"])),
+            Some(CommandeRelance {
+                programme: "/usr/bin/lgplaunch".to_string(),
+                args: args(&["/jeux/Jeu.lgp"]),
+            })
+        );
     }
 }

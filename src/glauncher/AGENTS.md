@@ -77,6 +77,7 @@ cargo run -- --windowed --simulate 5 --dir demo-games   # test rapide (idem ./te
 cargo test                  # tests unitaires (slug, extensions, troncature)
 cargo build --release
 glauncher --art "$HOME/Windows/Games/Jeu.wgp"   # logo + icône d'un paquet (overlay manette)
+glauncher --launch "$HOME/Windows/Games/Jeu.wgp" # relance headless (overlay manette)
 glauncher --descriptions    # descriptions FR manquantes de toute la bibliothèque
 glauncher --shrink          # allège le cache existant (une passe après coup)
 GLAUNCHER_NOTIFY_DEMO=info,succes,erreur GLAUNCHER_NOTIFY_DEMO_DUREE=30 \
@@ -85,6 +86,11 @@ GLAUNCHER_NOTIFY_DEMO=info,succes,erreur GLAUNCHER_NOTIFY_DEMO_DUREE=30 \
 
 `--simulate` remplace la commande de lancement par un `sleep N` : on teste
 l'écran noir, le retour au launcher et le code de sortie sans `gwine`.
+`--launch <paquet>` (`launch::run_pack`) est le point d'entrée **headless** de
+`RELANCER LE JEU` (overlay manette) : mêmes options propres au jeu
+(`games.txt`), même plein écran KWin (`kwin::watch`), même `running.txt` et même
+masquage du curseur que le lancement normal, sans fenêtre iced ; bloquant
+jusqu'à la fin de la partie.
 `demo-games/` contient des paquets **factices** (fichiers texte renommés) et
 leurs icônes, pour l'interface.
 

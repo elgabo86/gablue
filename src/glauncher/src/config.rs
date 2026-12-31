@@ -470,6 +470,8 @@ pub struct Options {
     pub list: bool,
     /// Récupère le logo et l'icône d'UN paquet (overlay manette), puis sort.
     pub art: Option<PathBuf>,
+    /// Relance un paquet sans interface (overlay manette : RELANCER LE JEU).
+    pub launch: Option<PathBuf>,
     /// Ramène tout le cache `assets/` au format et à la taille cibles, puis sort.
     pub shrink: bool,
     /// Ouvre le menu « choisir une image » au démarrage (crochet de test).
@@ -509,6 +511,8 @@ Usage : glauncher [options]
   --list               liste numérotée des jeux (pour --play), puis quitte
   --art <paquet>       récupère le logo et l'icône d'un seul paquet pour
                        l'overlay manette (PNG dans le cache), puis quitte
+  --launch <paquet>    lance un paquet sans interface (relance demandée par
+                       l'overlay manette : mêmes options, plein écran, running.txt)
   --shrink             allège le cache (héros 1920 px en JPEG, grilles
                        600x900, logos 1000 px, icônes 256 px), puis quitte
   --picker             ouvre le menu de choix d'image au démarrage
@@ -597,6 +601,13 @@ impl Options {
                     opts.art = Some(PathBuf::from(
                         args.get(index)
                             .ok_or("--art attend un paquet (.wgp/.lgp)")?,
+                    ));
+                    index += 1;
+                }
+                "--launch" => {
+                    opts.launch = Some(PathBuf::from(
+                        args.get(index)
+                            .ok_or("--launch attend un paquet (.wgp/.lgp)")?,
                     ));
                     index += 1;
                 }
@@ -897,6 +908,17 @@ mod tests {
         let opts = Options::parse(vec!["--windowed".into()]).unwrap();
         assert!(opts.windowed);
         assert!(!opts.fullscreen);
+    }
+
+    #[test]
+    fn option_launch_du_paquet() {
+        let opts = Options::parse(vec![
+            "--launch".into(),
+            "/jeux/Celeste.wgp".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.launch, Some(PathBuf::from("/jeux/Celeste.wgp")));
+        assert!(Options::parse(vec!["--launch".into()]).is_err());
     }
 
     #[test]

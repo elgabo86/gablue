@@ -180,6 +180,9 @@ OPTIONS DE CAPTURE  ▸  — VIDEO —  QUALITE · CODEC · RESOLUTION · FPS RE
 CONSOLE (GablueGaming)
 FERMER LE JEU | FERMER L'APPLICATION   (selon la fenêtre active ; absente si
                                         c'est un LANCEUR de jeux : glauncher, ES-DE)
+RELANCER LE JEU                         (si un jeu tourne : ferme puis relance)
+FERMER YOUTUBE | FERMER GABLUE TV | FERMER JELLYFIN   (app compagne ouverte
+                                        derrière le jeu ; libellé dynamique)
 BASCULER SUR L'APPLICATION | BASCULER SUR LE JEU | BASCULER SUR GLAUNCHER
   (dès qu'une app compagne est ouverte : jeu ET app, ou app seule ⇄ glauncher)
 VOLUME GENERAL · VOLUME JEU · VOLUME APP   (curseur posé ICI à l'ouverture)
@@ -193,6 +196,25 @@ Pourquoi : `MODE SOURIS`, `CAPTURE ECRAN` et `ENREGISTRER` sont des **gestes
 de partie**, pas des réglages — ils ne doivent pas coûter un sous-menu. Les
 **volumes ouvrent la liste**, juste sous le nom de la fenêtre : c'est le seul
 réglage qu'on touche en jouant (demandé le 25/11/2026).
+**Mode jeu : `RELANCER LE JEU` et fermeture de l'app compagne** (31/12/2026).
+Quand un jeu tourne (`fenetre_jeu` ou `jeu_publie`), l'accueil console porte
+`RELANCER LE JEU` juste sous la ligne de fermeture : confirmation armée (comme
+`FERMER LE JEU`), puis l'action **ferme le jeu** (mêmes signaux que
+`arreter_jeu`, partagé avec `forcer_fermeture`) et relance le même jeu par
+`glauncher --launch <paquet>` (mêmes options propres au jeu, plein écran KWin
+et `running.txt` ; repli sur la cmdline gwine/lgplaunch ou
+`gablue-steam-run -- …`). Un script détaché `scripts/relancer-jeu` attend la
+mort des anciens PID (démontage du paquet) puis lance la commande dans une
+portée `systemd-run --user` pour que le jeu ne meure pas avec le service
+`gablue-pad`. Le jeu relancé n'a pas de fenêtre de bibliothèque : l'ancien
+glauncher revient derrière, le nouveau lanceur headless force le plein écran.
+Une application compagne ouverte **derrière le jeu** (YOUTUBE, GABLUE TV,
+JELLYFIN) ajoute `Entree::FermerAppli` (`FERMER YOUTUBE`, `FERMER GABLUE TV`,
+`FERMER JELLYFIN` selon `nom_compagne_fenetre`, confirmation armée) qui ferme
+son arbre de PID sans toucher au jeu ; quand l'app compagne est elle-même
+active, la ligne `FERMER L'APPLICATION` prend le même libellé dynamique. Les
+deux lignes n'existent qu'en **console** et pas au bureau.
+
 `FERMER` et `PLEIN ECRAN` **ne sont plus sur l'accueil du BUREAU** (demandé le
 25/11/2026) : ce sont des actions de la fenêtre, elles vivent dans la page
 `FENETRE` (A sur l'en-tête) — sans fenêtre active, l'accueil n'a ainsi aucune

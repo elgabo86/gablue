@@ -401,6 +401,15 @@ fn main() -> iced::Result {
     if let Some(pack) = &options.art {
         return art(&config, pack);
     }
+    if let Some(pack) = &options.launch {
+        match launch::run_pack(&config, pack) {
+            Ok(code) => std::process::exit(code),
+            Err(err) => {
+                eprintln!("glauncher : {err}");
+                std::process::exit(1);
+            }
+        }
+    }
     if options.shrink {
         return shrink(&config);
     }

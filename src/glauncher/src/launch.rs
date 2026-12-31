@@ -59,6 +59,63 @@ fn build_avec(program: String, game: &Game, options: crate::pergame::Options) ->
     Launch { program, args }
 }
 
+/// Relance **headless** d'un paquet `.wgp`/`.lgp` (bouton RELANCER LE JEU de
+/// l'overlay manette) : mêmes options propres au jeu, même plein écran KWin et
+/// même publication `running.txt` que le launcher normal, sans ouvrir la
+/// fenêtre de la bibliothèque. Bloquant jusqu'à la fin de la partie.
+pub fn run_pack(config: &Config, pack: &Path) -> Result<i32, String> {
+    let ext = pack
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let kind = match ext.as_str() {
+        "wgp" => Kind::Wgp,
+        "lgp" => Kind::Lgp,
+        _ => {
+            return Err(format!(
+                "paquet attendu (.wgp/.lgp) : {}",
+                pack.display()
+            ));
+        }
+    };
+    if !pack.is_file() {
+        return Err(format!("paquet introuvable : {}", pack.display()));
+    }
+    let nom = pack
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if nom.is_empty() {
+        return Err(format!("nom de paquet illisible : {}", pack.display()));
+    }
+    let slug = crate::library::slugify(&nom);
+    let identities =
+        crate::covers::load_identities(&crate::covers::identities_path(&config.assets_dir()));
+    let key = crate::covers::key_of(&identities, &slug);
+    let game = Game {
+        path: pack.to_path_buf(),
+        name: nom.clone(),
+        kind,
+        slug: slug.clone(),
+        mtime: 0,
+        icon: None,
+        cover: None,
+        hero: None,
+        logo: None,
+        thumb: None,
+    };
+    let commande = build(config, &game);
+    let mode = crate::mode::Mode::detect();
+    run(
+        &commande,
+        &config.cache_dir(),
+        &slug,
+        &key,
+        &nom,
+        !mode.is_console(),
+    )
+}
+
 /// Une **autre** partie est-elle en cours ? Renvoie son nom, pour le message.
 ///
 /// `running.txt` est la seule vérité partagée : ce launcher l'écrit pour un

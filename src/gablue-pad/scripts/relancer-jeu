@@ -1,0 +1,44 @@
+#!/usr/bin/bash
+# relancer-jeu - relance le jeu qui vient d'être fermé par l'overlay gpad.
+#
+# Usage : relancer-jeu <pid> [pid…] -- <commande…>
+#
+# Attend la mort des processus de l'ancienne partie (le lanceur gwine/lgplaunch
+# démonte son paquet avant de sortir), tue ceux qui traînent au-delà du délai,
+# puis lance la commande dans une portée systemd utilisateur pour que le jeu
+# ne meure pas avec gablue-pad.service (qui peut redémarrer à chaud).
+set -uo pipefail
+
+DELAI=${RELANCE_ATTENTE_MS:-5000}
+PAUSE=${RELANCE_PAUSE_MS:-200}
+pas=$((DELAI / 50))
+[ "$pas" -ge 1 ] || pas=1
+
+pids=()
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    pids+=("$1")
+    shift
+done
+[ "${1:-}" = "--" ] && shift
+[ $# -gt 0 ] || { echo "relancer-jeu : commande absente" >&2; exit 2; }
+
+for p in "${pids[@]}"; do
+    i=0
+    while kill -0 "$p" 2>/dev/null && [ "$i" -lt "$pas" ]; do
+        sleep 0.05
+        i=$((i + 1))
+    done
+    if kill -0 "$p" 2>/dev/null; then
+        kill -9 "$p" 2>/dev/null || true
+    fi
+done
+# laisse au lanceur le temps de finir son nettoyage (running.txt, KWin)
+sleep "$(awk -v ms="$PAUSE" 'BEGIN { printf "%.3f", ms / 1000 }')"
+
+# --scope : le jeu hérite de l'environnement de l'overlay (WAYLAND_DISPLAY,
+# DISPLAY, session) tout en vivant dans sa propre portée, hors du cgroup de
+# gablue-pad.service ; `exec` remplace ce script par le jeu (aucun zombie).
+if command -v systemd-run >/dev/null 2>&1; then
+    exec systemd-run --user --scope --quiet --collect -- "$@"
+fi
+exec "$@"
