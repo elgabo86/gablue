@@ -1567,11 +1567,12 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   seulement si une description française existe, donc jamais vide), le
   raccourci clavier `D` ou le bouton manette **Triangle/Y** (`PageAction::
   Description`, `Message::DescriptionOpen`) ouvrent `description_view` :
-  voile sombre léger, carte centrée de largeur bornée par
-  `description_geometrie` (~70 % de l'écran, max 880 px, hauteur max 75 %,
-  coins arrondis `desc_card_style`), en-tête nom du jeu + « Description » +
-  bouton `Fermer`, texte 15,5 px interligne 1,5 en colonne ~65-75 caractères
-  (620 px max). Apparition et sortie en **fondu** par le mécanisme existant
+  voile sombre (0,68), carte centrée opaque et **épurée** — ni en-tête, ni
+  nom du jeu répété, ni bouton `Fermer`, ni ligne de commandes (retirés le
+  31/12/2026) — bornée par `description_geometrie` (~60 % de l'écran, max
+  760 px, hauteur max 82 %, coins arrondis 20 px, `desc_card_style`), texte
+  16,5 px interligne 1,6 en colonne ~65-75 caractères (640 px max).
+  Apparition et sortie en **fondu** par le mécanisme existant
   (`overlay_fade` / `FONDU_MENUS`, 0,18 s ; `Sortie::Description` et
   `sortie_fade` pour la fermeture, la carte monte de `DESCRIPTION_MONTEE` 12 px
   pendant le fondu) ; aucun recalcul par image une fois ouvert. Défilement :
@@ -1581,9 +1582,8 @@ menu Tri saute la valeur quand aucun partage n'est monté.
   (pause en haut, descente lente, pause en bas, retour en haut avec easing
   cubique — `desc_auto_offset`, `DescScrolled { offset, max }`) et un
   défilement manuel met l'auto en pause (`desc_auto_pause`) jusqu'à la
-  réouverture. Fermeture : `Échap`, `B/Rond`, clic hors de la carte ou bouton
-  `Fermer` (`Message::DescriptionClose`), la page garde sa sélection et son
-  état. Sans description, aucune pastille et rien ne change. Banc :
+  réouverture. Fermeture : `Échap`, `B/Rond` ou clic hors de la carte
+  (`Message::DescriptionClose`), la page garde sa sélection et son état. Sans description, aucune pastille et rien ne change. Banc :
   `GLAUNCHER_PAGE_DEMO=<n>` + `GLAUNCHER_DESCRIPTION_DEMO=1`. Tests purs :
   `page_actions_description_conditionnelle`,
   `description_geometrie_et_defilement_bornes`. Une description existante se

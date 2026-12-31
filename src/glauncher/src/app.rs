@@ -12508,12 +12508,11 @@ impl App {
         stack![fond, image, container(pied).width(Fill).height(Fill).align_y(Alignment::End)].into()
     }
 
-    /// Panneau centré de la description du jeu de la page : voile sombre
-    /// léger, carte de largeur bornée (`description_geometrie`), texte en
-    /// colonne lisible (~65-75 caractères) qui défile seul si nécessaire ou à
-    /// la main. Fondu d'apparition et de sortie via `overlay_fade` /
-    /// `sortie_fade` ; la carte monte de quelques pixels pendant le fondu.
-    /// Fermé par Échap/B/Rond, un clic hors de la carte ou « Fermer ».
+    /// Panneau centré de la description du jeu de la page : carte opaque
+    /// épurée, sans en-tête ni commandes — juste le texte en colonne lisible,
+    /// qui défile seul si nécessaire ou à la main. Fondu d'apparition et de
+    /// sortie via `overlay_fade` / `sortie_fade` ; la carte monte de quelques
+    /// pixels pendant le fondu. Fermé par Échap/B/Rond ou un clic hors carte.
     fn description_view(&self) -> Element<'_, Message> {
         let Some(game) = self.page_game() else {
             return Row::new().into();
@@ -12523,45 +12522,16 @@ impl App {
         };
         let (card_w, card_h, texte_w) =
             description_geometrie(self.viewport.0, self.viewport.1);
-        let fermer = mouse_area(
-            container(text("Fermer").size(13.5).color(TEXT))
-                .padding([7.0, 14.0])
-                .style(|_| container::Style {
-                    background: Some(Background::Color(CELL_BG)),
-                    border: Border {
-                        color: CELL_BORDER,
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    ..container::Style::default()
-                }),
-        )
-        .on_press(Message::DescriptionClose);
-        let entete = row![
-            container(menu_title(
-                short(&game.name, 60),
-                Some("Description".to_string())
-            ))
-            .width(Fill),
-            fermer,
-        ]
-        .align_y(Alignment::Start);
         let corps = scrollable(
             container(
                 text(desc)
-                    .size(15.5)
-                    .line_height(1.5)
-                    .color(Color::from_rgb(0.82, 0.85, 0.92))
+                    .size(16.5)
+                    .line_height(1.6)
+                    .color(Color::from_rgb(0.86, 0.88, 0.93))
                     .width(Length::Fixed(texte_w)),
             )
             .width(Fill)
-            .align_x(Alignment::Center)
-            .padding(Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 4.0,
-                left: 0.0,
-            }),
+            .align_x(Alignment::Center),
         )
         .id(self.desc_scroll_id.clone())
         .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
@@ -12570,28 +12540,10 @@ impl App {
             offset: viewport.absolute_offset().y,
             max: (viewport.content_bounds().height - viewport.bounds().height).max(0.0),
         });
-        let aide: Element<'_, Message> = if self.pad_hints() {
-            row![
-                hint(self.glyphs.back.clone(), "Fermer"),
-                text("Stick ou flèches : défiler").size(13).color(MUTED),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            row![
-                key_hint(&["↑↓", "Page↑↓"], "défiler"),
-                key_hint(&["Échap"], "fermer"),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .into()
-        };
-        let contenu = column![entete, corps, aide].spacing(14).width(Fill);
-        let carte: Element<'_, Message> = container(contenu)
+        let carte: Element<'_, Message> = container(corps)
             .width(Length::Fixed(card_w))
             .max_height(card_h)
-            .padding([26.0, 30.0])
+            .padding([38.0, 40.0])
             .style(|_| desc_card_style())
             .into();
         // pendant le fondu (apparition ou sortie), la carte glisse de quelques
@@ -12602,8 +12554,7 @@ impl App {
         } else {
             carte
         };
-        // la carte absorbe les clics (bouton « Fermer » compris) ; un clic
-        // sur le voile hors carte referme
+        // la carte absorbe les clics ; un clic sur le voile hors carte referme
         let carte = mouse_area(carte).on_press(Message::Nothing);
         let fond = container(carte)
             .width(Fill)
@@ -12613,7 +12564,7 @@ impl App {
             .center_y(Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(Color {
-                    a: 0.55,
+                    a: 0.68,
                     ..Color::BLACK
                 })),
                 ..container::Style::default()
@@ -15019,15 +14970,15 @@ const DESCRIPTION_PAS: f32 = 72.0;
 const DESCRIPTION_MONTEE: f32 = 12.0;
 
 /// Géométrie de la carte centrée de description : (largeur carte, hauteur
-/// max, largeur de la colonne de texte). Largeur ~70 % de l'écran bornée à
-/// 880 px, hauteur max 75 %, texte ~65-75 caractères.
+/// max, largeur de la colonne de texte). Largeur ~60 % de l'écran bornée à
+/// 760 px, hauteur max 82 %, texte ~65-75 caractères.
 fn description_geometrie(largeur: f32, hauteur: f32) -> (f32, f32, f32) {
-    let card_w = (largeur * 0.70)
-        .clamp(300.0, 880.0)
+    let card_w = (largeur * 0.60)
+        .clamp(320.0, 760.0)
         .min((largeur - 32.0).max(260.0));
-    let card_h = (hauteur * 0.75)
-        .clamp(180.0, (hauteur - 32.0).max(160.0));
-    let texte_w = (card_w - 60.0).clamp(220.0, 620.0);
+    let card_h = (hauteur * 0.82)
+        .clamp(200.0, (hauteur - 32.0).max(160.0));
+    let texte_w = (card_w - 80.0).clamp(200.0, 640.0);
     (card_w, card_h, texte_w)
 }
 
@@ -15099,16 +15050,16 @@ fn desc_auto_offset(elapsed: f32, max: f32) -> f32 {
 /// filet d'accent discret, coins ronds comme les autres panneaux.
 fn desc_card_style() -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.07, 0.08, 0.11, 0.88))),
+        background: Some(Background::Color(Color::from_rgba(0.055, 0.062, 0.082, 0.97))),
         border: Border {
-            color: Color::from_rgba(0.31, 0.60, 1.0, 0.22),
+            color: Color::from_rgba(0.31, 0.60, 1.0, 0.16),
             width: 1.0,
-            radius: 14.0.into(),
+            radius: 20.0.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 22.0,
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 32.0,
         },
         ..container::Style::default()
     }
@@ -15722,20 +15673,20 @@ mod tests {
 
     #[test]
     fn description_geometrie_et_defilement_bornes() {
-        // 1280×720 : largeur 880, hauteur 75 %, colonne 620 px
+        // 1280×720 : largeur 760, hauteur 82 %, colonne 640 px
         let (w, h, t) = description_geometrie(1280.0, 720.0);
-        assert_eq!(w, 880.0);
-        assert_eq!(h, 540.0);
-        assert_eq!(t, 620.0);
-        // fenêtre plus étroite : la carte suit ~70 %, sans déborder
+        assert_eq!(w, 760.0);
+        assert!((h - 590.4).abs() < 0.01, "{h}");
+        assert_eq!(t, 640.0);
+        // fenêtre plus étroite : la carte suit ~60 %, sans déborder
         let (w, h, t) = description_geometrie(1000.0, 600.0);
-        assert!((w - 700.0).abs() < 0.01, "{w}");
-        assert!((h - 450.0).abs() < 0.01, "{h}");
-        assert!(t <= 620.0 && t > 400.0, "{t}");
+        assert!((w - 600.0).abs() < 0.01, "{w}");
+        assert!((h - 492.0).abs() < 0.01, "{h}");
+        assert!(t <= 640.0 && t > 400.0, "{t}");
         // très petite fenêtre : jamais plus large que la fenêtre utile
         let (w, _, t) = description_geometrie(320.0, 240.0);
         assert!(w <= 288.0, "{w}");
-        assert!(t >= 220.0, "{t}");
+        assert!(t >= 200.0, "{t}");
         // défilement manuel : borné en haut et en bas, pas de mouvement sur
         // un texte qui tient dans la carte
         assert_eq!(description_defilement(0.0, -DESCRIPTION_PAS, 500.0), 0.0);
