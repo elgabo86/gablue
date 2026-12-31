@@ -27,9 +27,12 @@ Protocole et corrections validées le 30/12/2026 sur CUH-ZCT2 (054C:09CC) :
   0xA2. Le haut-parleur DS4 joue une seule voie d'un flux stéréo (doc DS4
   Sound Link/DSZ) : on lui envoie le mix (L+R)/2 sur les deux canaux.
 
-Le rapport 0x11 du kernel (LED/rumble) force aussi audio_control=0xA0 depuis
-le patch Gablue de hid-playstation (src/hid-playstation-kmod/NOTICE), sinon il
-désarmerait le flux audio au premier rumble ou changement de LED.
+Le rapport 0x11 du kernel (LED/rumble) réinjecte l'état audio publié par ce
+daemon dans l'attribut sysfs `gablue_ds4_audio` du module hid-playstation
+patché (src/hid-playstation-kmod/NOTICE) : mode 0xA0/0x00 et volumes. Sans ça,
+un rapport kernel ne portant pas les volumes valides (ou mode 0) coupe/troue
+le flux SBC pendant un rumble (coupures quand le jeu vibre, constaté
+31/12/2026 ; sans le patch le son disparaît carrément au premier rumble/LED).
 
 Repos Bluetooth (Gablue, 31/12/2026) : après `--idle-ms` (2000 ms par défaut)
 de silence numérique, le daemon envoie un rapport 0x11 de désarmement
@@ -218,6 +221,16 @@ class DS4AudioDevice:
         self.frame_number = 0
         self.headphones = False
         self.seen_status = False
+        # État audio publié au module kernel (champs du rapport 0x11).
+        self._sysfs_audio = (
+            hidraw_path.replace("/dev/", "/sys/class/hidraw/")
+            + "/device/gablue_ds4_audio"
+        )
+        self._audio_mode = 0
+        self._audio_hp = 0
+        self._audio_sp = 0
+        self._kernel_audio_pushed = False
+        self._kernel_audio_retry = 0.0
         try:
             self.rfd = os.open(
                 hidraw_path, os.O_RDONLY | os.O_NONBLOCK
@@ -313,15 +326,47 @@ class DS4AudioDevice:
         pkt[74:78] = bt_crc(bytes(pkt[:74]))
         self._write_report(bytes(pkt))
 
+    def _push_audio_state(self):
+        """Publie mode + volumes au module kernel pour ses rapports 0x11
+        (rumble/LED) ; absorbe un module non patché (attribut absent)."""
+        try:
+            with open(self._sysfs_audio, "w") as stream:
+                stream.write(
+                    "%02x %d %d\n"
+                    % (self._audio_mode, self._audio_hp, self._audio_sp)
+                )
+            self._kernel_audio_pushed = True
+        except OSError:
+            self._kernel_audio_pushed = False
+            self._kernel_audio_retry = time.monotonic() + 1.0
+
+    def sync_kernel_audio(self):
+        """Réessaie la publication si l'attribut n'existait pas encore."""
+        if (
+            not self._kernel_audio_pushed
+            and time.monotonic() >= self._kernel_audio_retry
+        ):
+            self._push_audio_state()
+
     def set_volume(self, volume_percent: int):
         """Rapport 0x11 d'armement : mode A0, volume de la sortie courante,
         LED préservée (l'autre sortie est muette par volume)."""
         volume = max(0, min(100, volume_percent)) * AUDIO_VOLUME_MAX // 100
+        self._audio_mode = 0xA0
+        if self.headphones:
+            self._audio_hp, self._audio_sp = volume, 0
+        else:
+            self._audio_hp, self._audio_sp = 0, volume
+        self._push_audio_state()
         self._control_report(0xA0, 0xF3, volume)
         self._control_report(0xA0, 0xF3, volume)
 
     def disarm(self):
         """Rapport 0x11 de désarmement avant la pause (plan audio off)."""
+        self._audio_mode = 0
+        self._audio_hp = 0
+        self._audio_sp = 0
+        self._push_audio_state()
         self._control_report(0x00, 0xF0, 0)
 
     def send_audio(self, sbc_data: bytes):
@@ -544,6 +589,8 @@ def stream(device: DS4AudioDevice, volume: int,
             device.poll_headphones()
             if device.headphones != before_route and armed:
                 device.set_volume(volume)
+            if armed:
+                device.sync_kernel_audio()
             silent = is_silent(pcm) if idle_ms > 0 else False
 
             if armed and idle_ms > 0:

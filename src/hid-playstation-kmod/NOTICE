@@ -30,13 +30,21 @@ micro. Le bit MUTE du rapport d'entrée et la LED restent cohérents entre eux
 et continue de gater sur !Status.mic_muted. Comme le module pilote le mute
 matériel, le comportement vaut aussi pour le micro USB (carte ALSA).
 
-Modification Gablue (30/12/2026) — DS4 Bluetooth, plan audio préservé :
-dans dualshock4_output_worker(), branche Bluetooth du DualShock 4, forcer
-`audio_control = 0xA0` (octet 2 du rapport 0x11) sur chaque rapport 0x11 émis
-par le kernel (LED, vibration). Sans ce bit, un rapport kernel écrase le mode
-audio armé par gablue-ds4bt par 0x00 : les rapports SBC 0x17 sont ignorés et
-le son du jack disparaît au premier rumble ou changement de LED. 0xA0 est le
-mode « audio actif, micro coupé » qui préserve les rapports d'entrée manette.
+Modification Gablue (30/12/2026, complétée 31/12/2026) — DS4 Bluetooth,
+plan audio préservé :
+dans dualshock4_output_worker(), branche Bluetooth du DualShock 4, `audio_control`
+(octet 2 du rapport 0x11) et les volumes audio sont lus depuis l'attribut
+sysfs `gablue_ds4_audio` du device (0644, "mode hp sp", publié par
+gablue-ds4bt avant chaque rapport 0x11 d'armement/désarmement). Quand le mode
+vaut 0xA0 (audio actif), le rapport 0x11 kernel (LED/vibration) inclut aussi
+`valid_flag0 |= 0xF0`, les volumes casque gauche/droit et haut-parleur (octets
+21/22/24, `reserved[8..11]`) et la cadence 4 ms (`hw_control |= 4`). Sinon il
+envoie `audio_control = 0x00` et volumes nuls.
+Historique : le 30/12/2026 ce code forçait `audio_control = 0xA0` sans volumes
+(0xA0 seul ne désarmait plus, mais chaque rumble coupait brièvement le flux
+SBC 0x17 — coupures audibles pendant les vibrations du jeu, constatées le
+31/12/2026) ; le rapport kernel mettait aussi `hw_control = 0xC0` (polling
+1 ms) après le premier rapport, saturant le lien BT pendant l'audio.
 
 Le module remplace le module in-tree via /lib/modules/<ver>/extra/ (depmod le
 résout avant kernel/drivers/hid/). À la mise à jour du kernel OGC, reprendre le

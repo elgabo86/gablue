@@ -12,6 +12,7 @@
 #include <linux/device.h>
 #include <linux/hid.h>
 #include <linux/idr.h>
+#include <linux/kernel.h>
 #include <linux/input/mt.h>
 #include <linux/leds.h>
 #include <linux/led-class-multicolor.h>
@@ -399,6 +400,11 @@ struct dualsense_output_report {
 #define DS4_OUTPUT_VALID_FLAG0_MOTOR		0x01
 #define DS4_OUTPUT_VALID_FLAG0_LED		0x02
 #define DS4_OUTPUT_VALID_FLAG0_LED_BLINK	0x04
+/* Gablue : volumes casque gauche/droit, micro et haut-parleur valides
+ * (octets 21..24 du rapport 0x11), comme les rapports d'armement de
+ * gablue-ds4bt. Un rapport kernel sans ces bits (rumble/LED) interrompt le
+ * flux audio côté manette (coupures au moment où le jeu vibre). */
+#define DS4_OUTPUT_VALID_FLAG0_AUDIO_VOLUME	0xF0
 
 /* DualShock4 hardware limits */
 #define DS4_ACC_RES_PER_G	8192
@@ -458,6 +464,14 @@ struct dualshock4 {
 	struct work_struct output_worker;
 	bool output_worker_initialized;
 	void *output_report_dmabuf;
+
+	/* Gablue : champs audio (rapport 0x11) publiés par gablue-ds4bt via
+	 * l'attribut sysfs gablue_ds4_audio, réinjectés dans chaque 0x11 du
+	 * kernel (rumble/LED) pour ne pas perturber le flux SBC 0x17. */
+	u8 gablue_audio_mode;
+	u8 gablue_audio_hp;
+	u8 gablue_audio_sp;
+	bool gablue_attr_created;
 };
 
 struct dualshock4_touch_point {
@@ -2339,6 +2353,51 @@ static void dualshock4_init_output_report(struct dualshock4 *ds4,
 	}
 }
 
+static ssize_t gablue_ds4_audio_show(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct hid_device *hdev = to_hid_device(dev);
+	struct dualshock4 *ds4 = hid_get_drvdata(hdev);
+
+	return sysfs_emit(buf, "%02x %u %u\n",
+			  ds4->gablue_audio_mode,
+			  ds4->gablue_audio_hp,
+			  ds4->gablue_audio_sp);
+}
+
+static ssize_t gablue_ds4_audio_store(struct device *dev,
+				      struct device_attribute *attr,
+				      const char *buf, size_t count)
+{
+	struct hid_device *hdev = to_hid_device(dev);
+	struct dualshock4 *ds4 = hid_get_drvdata(hdev);
+	unsigned int mode, hp, sp;
+
+	if (sscanf(buf, "%x %u %u", &mode, &hp, &sp) != 3)
+		return -EINVAL;
+	if (mode != 0x00 && mode != DS4_OUTPUT_AUDIO_MODE_A0)
+		return -EINVAL;
+	if (hp > 0x7f || sp > 0x7f)
+		return -EINVAL;
+
+	scoped_guard(spinlock_irqsave, &ds4->base.lock) {
+		ds4->gablue_audio_mode = mode;
+		ds4->gablue_audio_hp = hp;
+		ds4->gablue_audio_sp = sp;
+	}
+	return count;
+}
+static DEVICE_ATTR(gablue_ds4_audio, 0644, gablue_ds4_audio_show,
+		   gablue_ds4_audio_store);
+
+static struct attribute *gablue_ds4_attrs[] = {
+	&dev_attr_gablue_ds4_audio.attr,
+	NULL,
+};
+static const struct attribute_group gablue_ds4_attr_group = {
+	.attrs = gablue_ds4_attrs,
+};
+
 static void dualshock4_output_worker(struct work_struct *work)
 {
 	struct dualshock4 *ds4 = container_of(work, struct dualshock4, output_worker);
@@ -2406,7 +2465,35 @@ static void dualshock4_output_worker(struct work_struct *work)
 		 * there is HID data as well as CRC.
 		 */
 		report.bt->hw_control = DS4_OUTPUT_HWCTL_HID | DS4_OUTPUT_HWCTL_CRC32;
-		report.bt->audio_control = DS4_OUTPUT_AUDIO_MODE_A0;
+		/*
+		 * Gablue : rejouer l'état audio publié par gablue-ds4bt. Un
+		 * rapport 0x11 sans volume valide (ou avec mode 0) coupe/troue
+		 * le flux audio de la manette pendant un rumble ; en gardant
+		 * mode + volumes cohérents, le 0x11 du kernel ne perturbe plus
+		 * le décodage SBC.
+		 */
+		{
+			u8 mode, hp, sp;
+
+			scoped_guard(spinlock_irqsave, &ds4->base.lock) {
+				mode = ds4->gablue_audio_mode;
+				hp = ds4->gablue_audio_hp;
+				sp = ds4->gablue_audio_sp;
+			}
+			report.bt->audio_control = mode;
+			if (mode == DS4_OUTPUT_AUDIO_MODE_A0) {
+				common->valid_flag0 |= DS4_OUTPUT_VALID_FLAG0_AUDIO_VOLUME;
+				/* Octets 21..24 du rapport 0x11 (reserved[8..11]). */
+				report.bt->reserved[8] = hp;
+				report.bt->reserved[9] = hp;
+				report.bt->reserved[10] = 0;
+				report.bt->reserved[11] = sp;
+				/* Même cadence 4 ms que les rapports 0x11/0x17 audio :
+				 * sans les bits d'intervalle le 0x11 kernel repasse la
+				 * manette en polling 1 ms et sature le lien BT. */
+				report.bt->hw_control |= DS4_BT_DEFAULT_POLL_INTERVAL_MS;
+			}
+		}
 
 		if (ds4->update_bt_poll_interval) {
 			report.bt->hw_control |= ds4->bt_poll_interval;
@@ -2713,6 +2800,12 @@ static void dualshock4_remove(struct ps_device *ps_dev)
 
 	cancel_work_sync(&ds4->output_worker);
 
+	if (ds4->gablue_attr_created) {
+		sysfs_remove_group(&ps_dev->hdev->dev.kobj,
+				   &gablue_ds4_attr_group);
+		ds4->gablue_attr_created = false;
+	}
+
 	if (ps_dev->hdev->product == USB_DEVICE_ID_SONY_PS4_CONTROLLER_DONGLE)
 		cancel_work_sync(&ds4->dongle_hotplug_worker);
 }
@@ -2883,6 +2976,12 @@ static struct ps_device *dualshock4_create(struct hid_device *hdev)
 	}
 
 	dualshock4_set_default_lightbar_colors(ds4);
+
+	/* Gablue : attribut d'état audio pour gablue-ds4bt (échec non fatal). */
+	ds4->gablue_attr_created =
+		sysfs_create_group(&hdev->dev.kobj, &gablue_ds4_attr_group) == 0;
+	if (!ds4->gablue_attr_created)
+		hid_warn(hdev, "Gablue: gablue_ds4_audio sysfs unavailable\n");
 
 	/*
 	 * Reporting hardware and firmware is important as there are frequent updates, which
