@@ -856,20 +856,8 @@ def trouver_source(source_forcee=None):
         return source_forcee, source_forcee
     candidats = lister_sources_dualsense()
     if candidats:
-        # Respecte la source choisie comme défaut dans Plasma si c'est un micro
-        # DualSense (interne/casque) ; sinon priorité Bluetooth puis ordre.
-        try:
-            sortie = subprocess.run(
-                ["pactl", "get-default-source"],
-                capture_output=True, text=True, check=False,
-                env={**os.environ, "LC_ALL": "C"},
-            )
-            defaut = sortie.stdout.strip() if sortie.returncode == 0 else ""
-        except OSError:
-            defaut = ""
-        for nom, desc in candidats:
-            if nom == defaut:
-                return nom, desc
+        # Toujours le micro DualSense, jamais le défaut Plasma (qui peut être
+        # un autre périphérique) ; priorité Bluetooth puis ordre.
         return candidats[0]
     noms = ", ".join(nom for nom, _ in lister_sources_audio()) or "aucune"
     raise RuntimeError(

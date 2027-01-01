@@ -68,9 +68,9 @@ blancs » → « Six flash blancs… », « blanc »/« blancs », « flash »/�
 - **Micro** : source PipeWire détectée par `pw-dump` (nom ou description contenant
   DualSense + micro) : USB `…DualSense…Headset__source` / `…Mic__source` /
   `dualsense_usb_internal_mic` ou Bluetooth `ds-mic` (interne) /
-  `ds-mic-headset` (casque). Si la source par défaut PipeWire
-  (`pactl get-default-source`) est une de ces sources DualSense, elle est
-  suivie (choix fait dans Plasma) ; sinon priorité au Bluetooth. `parecord`
+  `ds-mic-headset` (casque), priorité au Bluetooth. Ne suit **jamais** le
+  défaut Plasma (`pactl get-default-source` : rien à voir avec le bip sur le
+  haut-parleur interne). `parecord`
   sort du PCM 16 kHz mono s16le, poussé par blocs de
   100 ms dans `tinyasr stream --model fr-de --language fr`.
 - **TinyASR** : commande `/usr/bin/tinyasr` et modèle `fr-de` fournis par
