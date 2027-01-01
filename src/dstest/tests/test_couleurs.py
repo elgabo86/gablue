@@ -379,6 +379,94 @@ class TestSourceMicro(unittest.TestCase):
         self.assertEqual(mod.trouver_source("ma-source"), ("ma-source", "ma-source"))
 
 
+class _ManetteCtx:
+    def __init__(self, bus, sysfs="", noeud="/dev/hidraw3"):
+        self.bus = bus
+        self.sysfs = sysfs
+        self.noeud = pathlib.Path(noeud)
+
+
+class TestAssociationAudio(unittest.TestCase):
+    """La DualSense choisie dans dstest impose son micro et sa sortie (bips)."""
+
+    def test_usb_suit_la_manette_choisie(self):
+        from unittest import mock
+        sources = [
+            ("alsa_input.usb-Sony_...DualSense...A.Default__Headset__source",
+             "DualSense Headset Microphone (USB)"),
+            ("ds-mic", "DualSense Internal Microphone (Bluetooth)"),
+        ]
+        sysfs = {
+            "alsa_input.usb-Sony_...DualSense...A.Default__Headset__source":
+                "/devices/pci0000:00/0000:00:08.1/0000:c6:00.3/usb1/1-1/1-1:1.0/sound/card2",
+        }
+        manette = _ManetteCtx(
+            0x0003,
+            sysfs="/sys/devices/pci0000:00/0000:00:08.1/0000:c6:00.3/usb1/1-1/1-1:1.0/0003:054C:0CE6.0010/hidraw/hidraw3",
+        )
+        with mock.patch.object(mod, "lister_sources_audio", return_value=sources), \
+             mock.patch.object(mod, "_noeuds_audio_sysfs", return_value=sysfs):
+            nom, _desc = mod.trouver_source(manette=manette)
+        self.assertEqual(nom, "alsa_input.usb-Sony_...DualSense...A.Default__Headset__source")
+
+    def test_deux_usb_chaque_manette_son_micro(self):
+        from unittest import mock
+        sources = [
+            ("alsa_input.usb-Sony_...DualSense...A.Default__Headset__source",
+             "DualSense Headset Microphone (USB)"),
+            ("alsa_input.usb-Sony_...DualSense...B.Default__Headset__source",
+             "DualSense Headset Microphone (USB)"),
+        ]
+        sysfs = {
+            sources[0][0]: "/devices/pci0000:00/usb1/1-1/1-1:1.0/sound/card2",
+            sources[1][0]: "/devices/pci0000:00/usb1/1-2/1-2:1.0/sound/card3",
+        }
+        manette_b = _ManetteCtx(
+            0x0003,
+            sysfs="/sys/devices/pci0000:00/usb1/1-2/1-2:1.0/0003:054C:0CE6.0006/hidraw/hidraw4",
+        )
+        with mock.patch.object(mod, "lister_sources_audio", return_value=sources), \
+             mock.patch.object(mod, "_noeuds_audio_sysfs", return_value=sysfs):
+            nom, _desc = mod.trouver_source(manette=manette_b)
+        self.assertEqual(nom, sources[1][0])
+
+    def test_bluetooth_choisit_le_micro_bt(self):
+        from unittest import mock
+        sources = [
+            ("alsa_input.usb-Sony_...DualSense...Mic__source",
+             "DualSense Internal Microphone (USB)"),
+            ("ds-mic", "DualSense Internal Microphone (Bluetooth)"),
+        ]
+        manette = _ManetteCtx(0x0005)
+        with mock.patch.object(mod, "lister_sources_audio", return_value=sources), \
+             mock.patch.object(mod, "_noeuds_audio_sysfs", return_value={}):
+            self.assertEqual(mod.trouver_source(manette=manette)[0], "ds-mic")
+
+    def test_sink_bips_suit_la_manette_choisie(self):
+        from unittest import mock
+        sinks = [
+            ("dualsense-neo", "DualSense (Bluetooth)"),
+            ("alsa_output.usb-Sony_...DualSense...Default__Speaker__sink",
+             "DualSense (USB)"),
+        ]
+        sysfs = {
+            sinks[1][0]: "/devices/pci0000:00/usb1/1-1/1-1:1.0/sound/card2",
+        }
+        usb = _ManetteCtx(
+            0x0003,
+            sysfs="/sys/devices/pci0000:00/usb1/1-1/1-1:1.0/0003:054C:0CE6.0010/hidraw/hidraw3",
+        )
+        bt = _ManetteCtx(0x0005)
+        with mock.patch.object(mod, "_noeuds_audio_sysfs", return_value=sysfs):
+            self.assertEqual(
+                mod.choisir_sink_manette(sinks, usb), sinks[1][0]
+            )
+            self.assertEqual(
+                mod.choisir_sink_manette(sinks, bt), "dualsense-neo"
+            )
+            self.assertEqual(mod.choisir_sink_manette(sinks), "dualsense-neo")
+
+
 class TestChoixManette(unittest.TestCase):
     @staticmethod
     def _candidats():

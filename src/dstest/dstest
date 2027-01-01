@@ -616,6 +616,10 @@ def lister_hidraw():
         if vendeur != 0x054C or produit not in (0x0CE6, 0x0DF2):
             continue
         noeud = Path("/dev") / Path(chemin).name
+        try:
+            sysfs = str(Path(chemin).resolve())
+        except OSError:
+            sysfs = ""
         resultat.append({
             "noeud": noeud,
             "bus": bus,
@@ -623,6 +627,7 @@ def lister_hidraw():
             "driver": props.get("DRIVER", "?"),
             "nom": props.get("HID_NAME", "DualSense"),
             "uniq": props.get("HID_UNIQ", ""),
+            "sysfs": sysfs,
         })
     return resultat
 
@@ -753,6 +758,7 @@ class Manette:
         self.dry_run = dry_run
         self.noeud = None
         self.bus = 0x0005
+        self.sysfs = ""
         self._verrou = threading.Lock()
         if hidraw:
             demandee = Path(hidraw)
@@ -764,6 +770,7 @@ class Manette:
             if choisi is None:
                 raise RuntimeError(f"hidraw {hidraw!r} introuvable parmi les DualSense détectées")
             self.noeud, self.bus = choisi["noeud"], choisi["bus"]
+            self.sysfs = choisi.get("sysfs", "")
             return
         force = os.environ.get("DUALSENSE_HIDRAW")
         if force:
@@ -789,6 +796,7 @@ class Manette:
             candidats = [choisir_manette(candidats, dry_run=dry_run)]
         choisi = candidats[0]
         self.noeud, self.bus = choisi["noeud"], choisi["bus"]
+        self.sysfs = choisi.get("sysfs", "")
 
     def ecrire(self, rgb):
         if self.dry_run:
@@ -837,24 +845,137 @@ def lister_sources_audio():
     return []
 
 
-def lister_sources_dualsense():
+def _noeuds_audio_sysfs(classe):
+    """{node.name: device.sysfs.path} des nœuds PipeWire d'une media.class."""
+    try:
+        sortie = subprocess.run(["pw-dump"], capture_output=True, text=True, check=False)
+        if sortie.returncode != 0:
+            return {}
+        objets = json.loads(sortie.stdout)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    appareils = {}
+    for objet in objets:
+        if objet.get("type") != "PipeWire:Interface:Device":
+            continue
+        props = objet.get("info", {}).get("props", {})
+        chemin = props.get("device.sysfs.path")
+        if chemin:
+            appareils[str(objet.get("id"))] = chemin
+    resultat = {}
+    for objet in objets:
+        if objet.get("type") != "PipeWire:Interface:Node":
+            continue
+        props = objet.get("info", {}).get("props", {})
+        if props.get("media.class") != classe:
+            continue
+        chemin = appareils.get(str(props.get("device.id")))
+        if chemin:
+            resultat[props.get("node.name", "")] = chemin
+    return resultat
+
+
+def _interface_usb(chemin_sysfs):
+    """Chemin canonique du périphérique USB (…/1-1) d'un chemin sysfs.
+
+    Pas l'interface : la DualSense expose le HID sur 1-1:1.3 et l'audio sur
+    1-1:1.0 ; seul le port USB (1-1) est commun aux deux.
+    """
+    if not chemin_sysfs:
+        return None
+    chemin = str(chemin_sysfs)
+    if chemin.startswith("/devices/"):
+        chemin = "/sys" + chemin
+    try:
+        noeud = Path(chemin).resolve()
+    except OSError:
+        noeud = Path(chemin)
+    for parent in (noeud, *noeud.parents):
+        if re.search(r"/\d+-[\d.]+$", str(parent)):
+            return str(parent)
+    return None
+
+
+def _interface_usb_manette(manette):
+    if manette is None:
+        return None
+    sysfs = getattr(manette, "sysfs", "") or ""
+    if not sysfs:
+        noeud = getattr(manette, "noeud", None)
+        if noeud is None:
+            return None
+        sysfs = str(Path("/sys/class/hidraw") / Path(noeud).name)
+    return _interface_usb(sysfs)
+
+
+def _transport_manette(manette):
+    """0x0003 = USB, 0x0005 = Bluetooth, None si inconnu."""
+    if manette is None:
+        return None
+    return getattr(manette, "bus", None)
+
+
+def _texte_source(source):
+    return f"{source[0]} {source[1]}".lower()
+
+
+def lister_sources_dualsense(manette=None):
+    sources = lister_sources_audio()
+    sysfs = _noeuds_audio_sysfs("Audio/Source")
     resultat = []
-    for nom, desc in lister_sources_audio():
+    for nom, desc in sources:
         if "monitor" in nom.lower() or desc.lower().startswith("monitor"):
             continue
         texte = f"{nom} {desc}".lower()
         if "dualsense" in texte and ("mic" in texte or "micro" in texte):
             resultat.append((nom, desc))
+    # La source remap interne (gablue-ds5usb) n'a pas de device.sysfs propre :
+    # la rattacher à l'unique carte USB DualSense présente (le daemon ne gère
+    # qu'une USB ; avec deux cartes le remap reste sans sysfs).
+    usb_interfaces = {
+        _interface_usb(chemin)
+        for nom, chemin in sysfs.items()
+        if "dualsense" in nom.lower()
+        and ".usb-" in nom.lower()
+        and _interface_usb(chemin)
+    }
+    if len(usb_interfaces) == 1 and any(
+        nom == "dualsense_usb_internal_mic" for nom, _ in resultat
+    ):
+        seule = next(iter(usb_interfaces))
+        chemin_carte = next(
+            (c for n, c in sysfs.items()
+             if "dualsense" in n.lower() and _interface_usb(c) == seule),
+            "",
+        )
+        sysfs["dualsense_usb_internal_mic"] = chemin_carte
+    if manette is not None and resultat:
+        transport = _transport_manette(manette)
+        if transport == 0x0003:
+            interface = _interface_usb_manette(manette)
+            if interface:
+                resultat = [
+                    s for s in resultat
+                    if _interface_usb(sysfs.get(s[0])) == interface
+                ]
+            else:
+                resultat = [s for s in resultat if "usb" in _texte_source(s)]
+        elif transport == 0x0005:
+            resultat = [
+                s for s in resultat
+                if "bluetooth" in _texte_source(s)
+                or s[0] in ("ds-mic", "ds-mic-headset")
+            ]
     # Priorité au micro Bluetooth (dualsense-neo) quand il existe : c'est lui
     # que PipeWire choisit par défaut quand la manette BT est aussi sur câble.
-    resultat.sort(key=lambda source: 0 if "bluetooth" in f"{source[0]} {source[1]}".lower() else 1)
+    resultat.sort(key=lambda source: 0 if "bluetooth" in _texte_source(source) else 1)
     return resultat
 
 
-def trouver_source(source_forcee=None):
+def trouver_source(source_forcee=None, manette=None):
     if source_forcee:
         return source_forcee, source_forcee
-    candidats = lister_sources_dualsense()
+    candidats = lister_sources_dualsense(manette)
     if candidats:
         # Toujours le micro DualSense, jamais le défaut Plasma (qui peut être
         # un autre périphérique) ; priorité Bluetooth puis ordre.
@@ -889,29 +1010,58 @@ def lister_sinks_audio():
         return []
 
 
-def choisir_sink_manette(sinks):
-    """Sink de la DualSense : Bluetooth prioritaire, sinon USB DualSense.
+def choisir_sink_manette(sinks, manette=None):
+    """Sink de la DualSense choisie : Bluetooth prioritaire, sinon USB.
 
+    Avec une manette sélectionnée (clignotement/--hidraw), suit son transport
+    et — en USB — la carte ALSA de cette manette (association par interface
+    USB sysfs), pour que bips et micro restent sur la même DualSense.
     Ne jamais retomber sur un DualShock 4 (son sink Bluetooth « DualShock 4
     (Bluetooth) » contient « bluetooth » et passait avant la DualSense USB :
     les bips de dstest sortaient sur la DS4 au lieu de la DualSense)."""
-    for nom, desc in sinks:
+    candidats = [
+        (nom, desc) for nom, desc in sinks
+        if "dualsense" in f"{nom} {desc}".lower()
+    ]
+    if not candidats:
+        return None
+    if manette is not None:
+        transport = _transport_manette(manette)
+        if transport == 0x0003:
+            sysfs = _noeuds_audio_sysfs("Audio/Sink")
+            interface = _interface_usb_manette(manette)
+            if interface:
+                candidats = [
+                    c for c in candidats
+                    if _interface_usb(sysfs.get(c[0])) == interface
+                ]
+            else:
+                candidats = [
+                    c for c in candidats
+                    if "usb" in f"{c[0]} {c[1]}".lower()
+                    and "bluetooth" not in f"{c[0]} {c[1]}".lower()
+                ]
+        elif transport == 0x0005:
+            candidats = [
+                c for c in candidats
+                if "bluetooth" in f"{c[0]} {c[1]}".lower()
+                or c[0] == "dualsense-neo"
+            ]
+    for nom, desc in candidats:
         texte = f"{nom} {desc}".lower()
-        if "dualsense" in texte and (
-            "bluetooth" in texte or nom == "dualsense-neo"
-        ):
+        if "bluetooth" in texte or nom == "dualsense-neo":
             return nom
-    for nom, desc in sinks:
+    for nom, desc in candidats:
         texte = f"{nom} {desc}".lower()
-        if "dualsense" in texte and ("usb" in texte or "internal" in texte or "speaker" in texte):
+        if "usb" in texte or "internal" in texte or "speaker" in texte:
             return nom
     return None
 
 
-def trouver_sink_manette(sink_force=None):
+def trouver_sink_manette(sink_force=None, manette=None):
     if sink_force:
         return sink_force
-    return choisir_sink_manette(lister_sinks_audio())
+    return choisir_sink_manette(lister_sinks_audio(), manette)
 
 
 def generer_wav_bips(chemin, nb=NB_BIP_DEFAUT, frequence=BIP_FREQUENCE,
@@ -1108,7 +1258,7 @@ class Couleurs:
             proc = None
             wav = None
             try:
-                sink = trouver_sink_manette(self.bip_sink)
+                sink = trouver_sink_manette(self.bip_sink, self.manette)
                 if not sink:
                     raise RuntimeError(
                         "aucune sortie audio DualSense trouvée pour les bips "
@@ -1414,7 +1564,7 @@ def main(argv=None):
 
         source_nom = source_desc = None
         if not args.input_pcm:
-            source_nom, source_desc = trouver_source(args.source)
+            source_nom, source_desc = trouver_source(args.source, manette)
             print(f"Micro    : {source_desc} [{source_nom}]")
         else:
             print(f"Entrée   : PCM {args.input_pcm}")

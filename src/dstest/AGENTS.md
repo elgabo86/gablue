@@ -49,11 +49,14 @@ plafonné à 30) — impulsions moteurs 180 ms allumé / 300 ms éteint, lightba
 touchée. Bips sonores : `bip`, `1 bip`, `3 bips`, `trois bips`, `bip 2 fois`,
 `2 fois bip` (1 par défaut, plafonné à 30) — WAV mono 48 kHz s16le généré en
 stdlib (sinus 1 kHz, 90 ms, pause 90 ms, fondu 5 ms, volume 0,35), joué par
-`pw-play --target=<sink>` ; sink = **DualSense uniquement** : `dualsense-neo`
-prioritaire (Bluetooth), sinon carte USB DualSense (`alsa_output.usb-…DualSense…`) ;
-jamais un sink DualShock 4 (corrigé 01/01/2027 : « DualShock 4 (Bluetooth) »
-contenait « bluetooth » et passait avant la DualSense USB, les bips partaient
-sur la DS4) ; erreur si aucune DualSense ; `stop`/`arrête` tuent le `pw-play` en cours. `stop`/`arrête` coupent
+`pw-play --target=<sink>` ; sink = **DualSense choisie uniquement** (celle
+sélectionnée par clignotement ou `--hidraw`) : en Bluetooth `dualsense-neo`,
+en USB la carte ALSA du **même port USB** (sysfs `…/1-1` commun au HID
+`1-1:1.3` et à l'audio `1-1:1.0` ; deux DualSense → chacune ses bips et son
+micro) ; sans manette choisie, `dualsense-neo` prioritaire puis USB ; jamais un
+sink DualShock 4 (corrigé 01/01/2027 : « DualShock 4 (Bluetooth) » contenait
+« bluetooth » et passait avant la DualSense USB, les bips partaient sur la
+DS4) ; erreur si aucune sortie DualSense pour la manette choisie ; `stop`/`arrête` tuent le `pw-play` en cours. `stop`/`arrête` coupent
 aussi vibration et bips en cours. Le dernier effet prononcé gagne
 (vibration/bip/couleur/flash/sirène). `stop`,
 `arrête`, `éteins`, `off`, `noir` coupent toute animation et éteignent la LED.
@@ -68,7 +71,11 @@ blancs » → « Six flash blancs… », « blanc »/« blancs », « flash »/�
 - **Micro** : source PipeWire détectée par `pw-dump` (nom ou description contenant
   DualSense + micro) : USB `…DualSense…Headset__source` / `…Mic__source` /
   `dualsense_usb_internal_mic` ou Bluetooth `ds-mic` (interne) /
-  `ds-mic-headset` (casque), priorité au Bluetooth. Ne suit **jamais** le
+  `ds-mic-headset` (casque). Même association que le sink à la DualSense
+  choisie : Bluetooth → `ds-mic`/`ds-mic-headset` (jamais un micro USB si le
+  BT a été choisi), USB → carte du même port USB (sysfs ; le remap
+  `dualsense_usb_internal_mic` est rattaché à l'unique carte USB DualSense) ;
+  priorité au Bluetooth sinon. Ne suit **jamais** le
   défaut Plasma (`pactl get-default-source` : rien à voir avec le bip sur le
   haut-parleur interne). `parecord`
   sort du PCM 16 kHz mono s16le, poussé par blocs de
