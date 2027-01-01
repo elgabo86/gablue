@@ -2,11 +2,12 @@
 """Audio Bluetooth du DualShock 4 : haut-parleur interne ou jack 3,5 mm (Gablue).
 
 Le kernel hid-playstation ne gère pas l'audio du DS4 en Bluetooth (HID seul) :
-ce démon en espace utilisateur crée un sink PipeWire « DualShock 4 (Bluetooth) »,
-capture son moniteur avec `parec`, encode en SBC (libsbc via ctypes) et écrit
-les rapports HID 0x11 (armement/volume) puis 0x17 (4 trames SBC de 4 ms, une
-toutes les 16 ms) sur le hidraw Bluetooth de la manette, sans toucher à
-l'appairage BlueZ ni aux entrées manette du kernel.
+ce démon en espace utilisateur crée un sink PipeWire « DualShock 4 (Bluetooth) »
+via `module-pipe-sink` (sink serveur + FIFO PCM 32 kHz s16le, sans flux client
+donc invisible comme application dans l'applet KDE), encode en SBC (libsbc via
+ctypes) et écrit les rapports HID 0x11 (armement/volume) puis 0x17 (4 trames
+SBC de 4 ms, une toutes les 16 ms) sur le hidraw Bluetooth de la manette, sans
+toucher à l'appairage BlueZ ni aux entrées manette du kernel.
 
 Sortie (31/12/2026) : le statut de la manette (rapport d'entrée 0x11, octet 32,
 bit 5) indique si un casque est branché. Sans casque → **haut-parleur interne**
@@ -57,6 +58,7 @@ import glob
 import json
 import logging
 import os
+import select
 import signal
 import struct
 import subprocess
@@ -403,16 +405,18 @@ class DS4AudioDevice:
 # ---------------------------------------------------------------------------
 
 class PipeWireSink:
-    """Null sink PipeWire `ds4_headphones` dont le moniteur est capturé à
-    32 kHz s16le.
+    """Sink PipeWire `ds4_headphones` dont le PCM 32 kHz s16le est lu dans un
+    FIFO.
 
-    Créé par `pw-cli create-node adapter` et non `pactl load-module
-    module-null-sink` : le parseur proplist de ce dernier coupe le libellé aux
-    espaces (`device.description='DualShock 4 (Bluetooth)'` devenait
-    « DualShock » dans l'applet KDE, constaté le 31/12/2026). `pw-cli` accepte
-    la valeur entre guillemets et pose `node.description` / `device.description`
-    complets ; `object.linger=true` garde le nœud après la sortie du client,
-    on le détruit par son id à la fermeture."""
+    Créé par le module serveur `module-pipe-sink` de pipewire-pulse (chargé par
+    `pactl load-module`) : le sink n'est pas un flux client, l'applet KDE
+    n'affiche donc aucune application de capture (l'ancien `parec` visible
+    dans l'applet a été remplacé le 01/01/2027). Le FIFO reçoit directement le
+    mix du sink (volume du sink appliqué). `sink_properties` imbrique
+    guillemets simples/doubles (`sink_properties='device.description="..."'`)
+    : le parseur Pulse de pipewire-pulse coupe sinon le libellé aux espaces
+    (« DualShock » seul). Le module est déchargé à la fermeture ; les restes
+    d'un daemon tué net sont nettoyés au démarrage."""
 
     SAMPLE_RATE = 32000
 
@@ -420,44 +424,102 @@ class PipeWireSink:
                  description="DualShock 4 (Bluetooth)"):
         self.name = name
         self.description = description
-        self.node_id = self._find_node_id()
-        if self.node_id is not None:
-            # Nœud périmé laissé par un daemon tué net (SIGKILL).
-            self._destroy_node(self.node_id)
-            self.node_id = None
+        self.module_id = None
+        self.fifo_fd = None
+        self._rxbuf = bytearray()
+        self.fifo_path = os.path.join(
+            os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
+            f"gablue-ds4bt-{os.getuid()}.fifo",
+        )
+        self._cleanup_stale()
+        try:
+            os.unlink(self.fifo_path)
+        except FileNotFoundError:
+            pass
         props = (
-            "{ factory.name=support.null-audio-sink "
-            f"node.name={name} "
-            f'node.description="{description}" '
-            f'device.description="{description}" '
-            "device.icon_name=audio-headphones "
-            "media.class=Audio/Sink "
-            f"audio.rate={self.SAMPLE_RATE} "
-            "audio.channels=2 audio.position=[FL,FR] "
-            "monitor.channel-volumes=true monitor.passthrough=true "
-            "object.linger=true }"
+            f"""sink_properties='device.description="{description}" """
+            """device.icon_name="audio-headphones"'"""
         )
         result = subprocess.run(
-            ["pw-cli", "create-node", "adapter", props],
+            [
+                "pactl", "load-module", "module-pipe-sink",
+                f"sink_name={name}",
+                f"file={self.fifo_path}",
+                "format=s16le",
+                f"rate={self.SAMPLE_RATE}",
+                "channels=2",
+                props,
+            ],
             capture_output=True, text=True, timeout=5,
+            env=dict(os.environ, LC_ALL="C"),
         )
         if result.returncode != 0:
             raise RuntimeError(
-                "pw-cli create-node a échoué : "
+                "pactl load-module module-pipe-sink a échoué : "
                 + (result.stderr or result.stdout).strip()
             )
-        deadline = time.monotonic() + 2.0
-        while self.node_id is None and time.monotonic() < deadline:
-            self.node_id = self._find_node_id()
-            if self.node_id is None:
-                time.sleep(0.02)
-        if self.node_id is None:
+        lines = result.stdout.strip().splitlines()
+        module_id = lines[-1].strip() if lines else ""
+        if not module_id.isdigit():
             raise RuntimeError(
-                f"nœud PipeWire {name} introuvable après création"
+                f"module-pipe-sink: id de module invalide ({result.stdout.strip()})"
             )
-        self.parec = None
+        self.module_id = module_id
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if os.path.exists(self.fifo_path) and self._sink_present():
+                break
+            time.sleep(0.02)
+        if not os.path.exists(self.fifo_path):
+            self.close()
+            raise RuntimeError(
+                f"FIFO {self.fifo_path} non créé par module-pipe-sink"
+            )
+        self.fifo_fd = os.open(self.fifo_path, os.O_RDWR | os.O_NONBLOCK)
 
-    def _find_node_id(self):
+    @staticmethod
+    def _pactl_env():
+        return dict(os.environ, LC_ALL="C")
+
+    def _sink_present(self):
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "sinks", "short"], text=True,
+                stderr=subprocess.DEVNULL, timeout=5,
+                env=self._pactl_env(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == self.name:
+                return True
+        return False
+
+    def _cleanup_stale(self):
+        """Décharge un module-pipe-sink ou détruit un nœud pw-cli laissé par
+        un daemon tué net (SIGKILL)."""
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "sinks"], text=True,
+                stderr=subprocess.DEVNULL, timeout=5,
+                env=self._pactl_env(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        for block in out.split("Sink #")[1:]:
+            if f"\n\tName: {self.name}\n" not in block + "\n":
+                continue
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Owner Module:"):
+                    owner = stripped.split(":", 1)[1].strip()
+                    if owner.isdigit():
+                        subprocess.call(
+                            ["pactl", "unload-module", owner],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
         try:
             dump = subprocess.check_output(
                 ["pw-dump"], text=True, stderr=subprocess.DEVNULL,
@@ -469,137 +531,61 @@ class PipeWireSink:
                     and obj.get("info", {}).get("props", {}).get("node.name")
                     == self.name
                 ):
-                    return obj["id"]
+                    subprocess.call(
+                        ["pw-cli", "destroy", str(obj["id"])],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-        return None
 
-    @staticmethod
-    def _destroy_node(node_id):
-        subprocess.call(
-            ["pw-cli", "destroy", str(node_id)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
-
-    def _monitor_source_id(self):
-        """Index Pulse du moniteur `ds4_headphones.monitor`, ou None."""
-        try:
-            out = subprocess.check_output(
-                ["pactl", "list", "sources", "short"], text=True,
-                stderr=subprocess.DEVNULL, timeout=5,
-                env=dict(os.environ, LC_ALL="C"),
-            )
-        except (OSError, subprocess.SubprocessError):
+    def read_exact(self, n, timeout=None):
+        """Lit n octets PCM ; None si timeout sans données complètes (sink au
+        repos, aucun client ne joue). Un reliquat éventuel est conservé."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        if self.fifo_fd is None:
             return None
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == f"{self.name}.monitor":
-                return int(parts[0])
-        return None
-
-    def _wait_monitor_source(self, timeout=3.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self._monitor_source_id() is not None:
-                return True
-            time.sleep(0.05)
-        return False
-
-    @staticmethod
-    def _capture_source_for_pid(pid):
-        """Source réellement liée au stream `parec` du PID donné."""
-        try:
-            out = subprocess.check_output(
-                ["pactl", "list", "source-outputs"], text=True,
-                stderr=subprocess.DEVNULL, timeout=5,
-                env=dict(os.environ, LC_ALL="C"),
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        for block in out.split("Source Output #")[1:]:
-            if f'application.process.id = "{pid}"' not in block:
-                continue
-            for line in block.splitlines():
-                stripped = line.strip()
-                if stripped.startswith("Source:"):
-                    try:
-                        return int(stripped.split(":", 1)[1])
-                    except ValueError:
-                        return None
-        return None
-
-    def _stop_parec(self):
-        if self.parec:
-            self.parec.terminate()
+        while len(self._rxbuf) < n:
             try:
-                self.parec.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.parec.kill()
-            self.parec = None
-
-    def start_capture(self):
-        """Capture le moniteur du sink DS4, jamais une autre source.
-
-        Au démarrage, WirePlumber n'a pas encore exposé le moniteur du nœud
-        `pw-cli` : `parec --device=ds4_headphones.monitor` retombait alors sur
-        la source par défaut (moniteur HDMI) et le daemon rejouait tout le son
-        HDMI sur la DS4 (son sorti des deux côtés, constaté 01/01/2027). On
-        attend la source puis on vérifie la liaison effective ; relance sinon.
-        """
-        expected = None
-        for attempt in range(5):
-            self._wait_monitor_source()
-            expected = self._monitor_source_id()
-            if expected is None:
-                time.sleep(0.1)
+                chunk = os.read(self.fifo_fd, max(4096, n - len(self._rxbuf)))
+            except BlockingIOError:
+                chunk = None
+            if chunk:
+                self._rxbuf.extend(chunk)
                 continue
-            self.parec = subprocess.Popen(
-                [
-                    "parec",
-                    "--device", f"{self.name}.monitor",
-                    "--format=s16le",
-                    f"--rate={self.SAMPLE_RATE}",
-                    "--channels=2",
-                    "--latency-msec=20",
-                    "--raw",
-                    "--client-name=DualShock 4 (Bluetooth)",
-                    "--stream-name=Audio manette",
-                ],
-                stdout=subprocess.PIPE,
-            )
-            deadline = time.monotonic() + 1.0
-            actual = None
-            while time.monotonic() < deadline:
-                actual = self._capture_source_for_pid(self.parec.pid)
-                if actual is not None:
-                    break
-                time.sleep(0.05)
-            if actual == expected:
-                return self.parec.stdout
-            log.warning(
-                "Capture DS4 liée à la source %s au lieu de %s — relance",
-                actual, expected,
-            )
-            self._stop_parec()
-            time.sleep(0.1)
-        raise RuntimeError(
-            f"capture du moniteur {self.name}.monitor impossible"
-        )
-
-    def read_exact(self, n):
-        buf = b""
-        while len(buf) < n:
-            chunk = self.parec.stdout.read(n - len(buf))
-            if not chunk:
-                return b""
-            buf += chunk
-        return buf
+            if deadline is not None:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    return None
+            else:
+                wait = None
+            try:
+                ready, _, _ = select.select([self.fifo_fd], [], [], wait)
+            except InterruptedError:
+                continue
+            if not ready:
+                return None
+        data = bytes(self._rxbuf[:n])
+        del self._rxbuf[:n]
+        return data
 
     def close(self):
-        self._stop_parec()
-        if self.node_id is not None:
-            self._destroy_node(self.node_id)
-            self.node_id = None
+        if self.fifo_fd is not None:
+            try:
+                os.close(self.fifo_fd)
+            except OSError:
+                pass
+            self.fifo_fd = None
+        if self.module_id is not None:
+            subprocess.call(
+                ["pactl", "unload-module", self.module_id],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.module_id = None
+        try:
+            os.unlink(self.fifo_path)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -655,7 +641,6 @@ def stream(device: DS4AudioDevice, volume: int,
     sink = PipeWireSink()
     armed = False
     try:
-        sink.start_capture()
         device.wait_initial_status()
         device.set_volume(volume)
         armed = True
@@ -669,16 +654,42 @@ def stream(device: DS4AudioDevice, volume: int,
         fade_next = True  # fondu sur le premier son réellement émis
         last_device_check = time.monotonic()
         while True:
-            pcm = sink.read_exact(pcm_per_report)
-            if not pcm:
-                log.warning("Flux de capture terminé")
-                return False
+            pcm = sink.read_exact(
+                pcm_per_report, timeout=IDLE_DEVICE_CHECK_S
+            )
             before_route = device.headphones
             device.poll_headphones()
             if device.headphones != before_route and armed:
                 device.set_volume(volume)
             if armed:
                 device.sync_kernel_audio()
+            if pcm is None:
+                # Sink au repos (aucun client) : le FIFO ne reçoit rien.
+                now = time.monotonic()
+                if armed and idle_ms > 0:
+                    if silent_since is None:
+                        silent_since = now
+                    elif now - silent_since >= idle_ms / 1000.0:
+                        device.disarm()
+                        armed = False
+                        silent_since = None
+                        log.info(
+                            "Flux au repos depuis %d ms — rapports Bluetooth en pause",
+                            idle_ms,
+                        )
+                elif not armed:
+                    if now - last_device_check >= IDLE_DEVICE_CHECK_S:
+                        last_device_check = now
+                        if not os.path.exists(device.path):
+                            raise OSError(
+                                errno.ENODEV,
+                                f"hidraw disparu pendant la pause : {device.path}",
+                            )
+                else:
+                    # --idle-ms 0 : flux continu, silence synthétique.
+                    pcm = bytes(pcm_per_report)
+                if pcm is None:
+                    continue
             silent = is_silent(pcm) if idle_ms > 0 else False
 
             if armed and idle_ms > 0:
