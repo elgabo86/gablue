@@ -126,6 +126,37 @@ def find_master_sink():
     return None
 
 
+def set_full_volume(master):
+    """Force le master au maximum : le sink ds4_usb (remap) porte le volume
+    visible dans KDE ; avec api.alsa.soft-mixer=true, le volume du sink natif
+    est appliqué en logiciel et le mixer UAC « PCM » reste figé côté firmware
+    (49 % / -16 dB constatés → casque et haut-parleur très faibles le
+    01/01/2027). On remet donc les deux au maximum à chaque (re)chargement."""
+    pactl(["set-sink-mute", master, "0"], check=False)
+    pactl(["set-sink-volume", master, "100%"], check=False)
+    try:
+        out = pactl(["list", "sinks"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return
+    for block in out.split("Sink #")[1:]:
+        name = re.search(r"^\tName: (.+)$", block, re.M)
+        if not name or name.group(1).strip() != master:
+            continue
+        card = re.search(r'alsa\.card = "(\d+)"', block)
+        if not card:
+            return
+        try:
+            subprocess.run(
+                ["amixer", "-c", card.group(1), "sset", "PCM", "0dB"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
+
+
 def sink_index(name):
     try:
         out = pactl(["list", "sinks", "short"])
@@ -191,6 +222,26 @@ def load_remap(master, speaker):
     return module_id
 
 
+def remap_output_ids():
+    """Ids du flux interne du remap (output.ds4_usb) : il ne faut JAMAIS le
+    déplacer vers ds4_usb, sinon le remap sort vers lui-même et WirePlumber le
+    relance sur une autre carte (Ryzen/HDMI) → silence total (constaté 01/01/2027)."""
+    try:
+        out = pactl(["list", "sink-inputs"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return set()
+    ids = set()
+    for block in out.split("Sink Input #")[1:]:
+        head = block.splitlines()[0] if block.splitlines() else ""
+        input_id = head.split()[0] if head else ""
+        if not input_id.isdigit():
+            continue
+        if ('node.name = "output.ds4_usb"' in block
+                or 'media.name = "DualShock 4 (USB) output"' in block):
+            ids.add(input_id)
+    return ids
+
+
 def sink_inputs():
     """Liste [(id, sink_index)] des flux de lecture."""
     try:
@@ -217,7 +268,10 @@ def ensure_default_and_move(master, keep_ids=()):
         pactl(["set-default-sink", SINK_NAME], check=False)
     native_idx = sink_index(master)
     remap_idx = sink_index(SINK_NAME)
+    internal = remap_output_ids()
     for input_id, sink in sink_inputs():
+        if input_id in internal:
+            continue
         if sink == remap_idx and input_id not in keep_ids:
             continue
         if sink == native_idx or input_id in keep_ids:
@@ -289,9 +343,14 @@ class UsbDs4:
             log.warning("Feature report 0xE0 route %02x impossible : %s", route, err)
         pkt = bytearray(32)
         pkt[0] = 0x05
-        # Valide uniquement le volume haut-parleur (bit 0x80), comme PadForge ;
-        # 0xF0 valide aussi des champs casque/micro et n'est pas nécessaire ici.
-        pkt[1] = 0x80
+        # Byte 1 = valid_flag0 : 0x10 casque gauche, 0x20 casque droit, 0x80
+        # haut-parleur (on ne valide pas le micro 0x40 pour ne pas toucher sa
+        # gain). Bytes 19/20 = volume casque L/R, 22 = haut-parleur, 23 = config
+        # audio (0x85, une fois par changement de route) — cf. SDL
+        # DS4EffectsState_t / PadForge BuildSpeakerVolumeReport.
+        pkt[1] = 0xB0
+        pkt[19] = AUDIO_VOLUME_MAX  # casque gauche
+        pkt[20] = AUDIO_VOLUME_MAX  # casque droit
         pkt[22] = AUDIO_VOLUME_MAX  # haut-parleur interne
         pkt[23] = SPEAKER_AUDIO_CONFIG
         try:
@@ -361,6 +420,7 @@ def main():
 
         unload_stale_remap()
         dev.send_route_and_volume()
+        set_full_volume(master)
         module_id = load_remap(master, speaker=not dev.headphones)
         unmute_remap_output()
         ensure_default_and_move(master)
@@ -387,6 +447,7 @@ def main():
                 if module_id is not None:
                     pactl(["unload-module", module_id], check=False)
                     module_id = None
+                set_full_volume(master)
                 module_id = load_remap(master, speaker=not dev.headphones)
                 unmute_remap_output()
                 ensure_default_and_move(master, keep_ids=keep)
