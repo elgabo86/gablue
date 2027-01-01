@@ -481,20 +481,110 @@ class PipeWireSink:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
+    def _monitor_source_id(self):
+        """Index Pulse du moniteur `ds4_headphones.monitor`, ou None."""
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "sources", "short"], text=True,
+                stderr=subprocess.DEVNULL, timeout=5,
+                env=dict(os.environ, LC_ALL="C"),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == f"{self.name}.monitor":
+                return int(parts[0])
+        return None
+
+    def _wait_monitor_source(self, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._monitor_source_id() is not None:
+                return True
+            time.sleep(0.05)
+        return False
+
+    @staticmethod
+    def _capture_source_for_pid(pid):
+        """Source réellement liée au stream `parec` du PID donné."""
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "source-outputs"], text=True,
+                stderr=subprocess.DEVNULL, timeout=5,
+                env=dict(os.environ, LC_ALL="C"),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for block in out.split("Source Output #")[1:]:
+            if f'application.process.id = "{pid}"' not in block:
+                continue
+            for line in block.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("Source:"):
+                    try:
+                        return int(stripped.split(":", 1)[1])
+                    except ValueError:
+                        return None
+        return None
+
+    def _stop_parec(self):
+        if self.parec:
+            self.parec.terminate()
+            try:
+                self.parec.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.parec.kill()
+            self.parec = None
+
     def start_capture(self):
-        self.parec = subprocess.Popen(
-            [
-                "parec",
-                "--device", f"{self.name}.monitor",
-                "--format=s16le",
-                f"--rate={self.SAMPLE_RATE}",
-                "--channels=2",
-                "--latency-msec=20",
-                "--raw",
-            ],
-            stdout=subprocess.PIPE,
+        """Capture le moniteur du sink DS4, jamais une autre source.
+
+        Au démarrage, WirePlumber n'a pas encore exposé le moniteur du nœud
+        `pw-cli` : `parec --device=ds4_headphones.monitor` retombait alors sur
+        la source par défaut (moniteur HDMI) et le daemon rejouait tout le son
+        HDMI sur la DS4 (son sorti des deux côtés, constaté 01/01/2027). On
+        attend la source puis on vérifie la liaison effective ; relance sinon.
+        """
+        expected = None
+        for attempt in range(5):
+            self._wait_monitor_source()
+            expected = self._monitor_source_id()
+            if expected is None:
+                time.sleep(0.1)
+                continue
+            self.parec = subprocess.Popen(
+                [
+                    "parec",
+                    "--device", f"{self.name}.monitor",
+                    "--format=s16le",
+                    f"--rate={self.SAMPLE_RATE}",
+                    "--channels=2",
+                    "--latency-msec=20",
+                    "--raw",
+                    "--client-name=DualShock 4 (Bluetooth)",
+                    "--stream-name=Audio manette",
+                ],
+                stdout=subprocess.PIPE,
+            )
+            deadline = time.monotonic() + 1.0
+            actual = None
+            while time.monotonic() < deadline:
+                actual = self._capture_source_for_pid(self.parec.pid)
+                if actual is not None:
+                    break
+                time.sleep(0.05)
+            if actual == expected:
+                return self.parec.stdout
+            log.warning(
+                "Capture DS4 liée à la source %s au lieu de %s — relance",
+                actual, expected,
+            )
+            self._stop_parec()
+            time.sleep(0.1)
+        raise RuntimeError(
+            f"capture du moniteur {self.name}.monitor impossible"
         )
-        return self.parec.stdout
 
     def read_exact(self, n):
         buf = b""
@@ -506,13 +596,7 @@ class PipeWireSink:
         return buf
 
     def close(self):
-        if self.parec:
-            self.parec.terminate()
-            try:
-                self.parec.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.parec.kill()
-            self.parec = None
+        self._stop_parec()
         if self.node_id is not None:
             self._destroy_node(self.node_id)
             self.node_id = None
