@@ -17,6 +17,7 @@
   - Migration bazzite-org → ublue-os (08/2026) : `bazzite-org/bazzite` abandonné ; `ublue-os/bazzite` fournit bees 0.11 (requis par `--throttle-factor` de `configure-beesd`) ; `bazzite-org/rom-properties` retiré → rom-properties vient de Terra (comme Bazzite)
 - **Tiers** : Tailscale, Negativo17
 - **Terra (FyraLabs)** : terra-release, terra-release-extras, terra-release-mesa
+  - Clés GPG : `terra-gpg-keys` 45-4 (01/01/2027) installe les clés dans `/usr/share/pki/rpm-gpg` alors que `terra-release` 45-6 pointe encore `/etc/pki/rpm-gpg` → `dnf5` refuse la transaction (« cannot open file ... RPM-GPG-KEY-terra45 », 5 images rouges) ; `copr` recrée des liens `/etc/pki/rpm-gpg/RPM-GPG-KEY-terra*` vers `/usr/share/pki/rpm-gpg/` après l'installation
   - Exclusion `terra-glfw*` : Conflicts cross-arch → casse l'install de `mangohud.i686` (glfw doit rester Fedora)
   - Exclusion `zlib-devel*` (11/2026) : terra-extras publie zlib 1.4 sous ce nom, en `Conflicts` avec `zlib-ng-compat` (fedora) ; sans exclusion, tout `dnf5 install zlib-devel` échoue (build-c, 5 images). Les scripts demandent `zlib-ng-compat-devel` explicitement
   - Exclusion `waydroid*` (09/2026) : `waydroid-nvidia` (terra-extras) Provides `libvirglrenderer.so.1` + Obsoletes `waydroid` — avec Terra priority 3, dnf5 l'utiliserait dans la transaction virtualisation DX (`qemu-device-display-*-gl`) : fork waydroid complet + lxc + `waydroid-container.service` activé, virglrenderer Fedora évincé (DX uniquement ; exclusion → retombe sur virglrenderer Fedora, validé conteneur)

@@ -84,6 +84,18 @@ dnf5 -y config-manager addrepo --from-repofile=https://negativo17.org/repos/fedo
 # terra-release-mesa active automatiquement le dépôt Mesa Terra
 dnf5 -y install --nogpgcheck --repofrompath 'terra,https://repos.fyralabs.com/terra$releasever' terra-release terra-release-extras terra-release-mesa
 
+# terra-gpg-keys 45-4 (2027-01-01) installe les clés dans /usr/share/pki/rpm-gpg
+# alors que terra-release 45-6 pointe encore file:///etc/pki/rpm-gpg/... :
+# dnf5 échoue à l'import de la clé (« cannot open file ...
+# RPM-GPG-KEY-terra45 ») dès qu'un paquet Terra (scx-scheds, kernel) est
+# installé. Lien vers les clés déplacées, des deux côtés si besoin.
+if [[ -d /usr/share/pki/rpm-gpg ]]; then
+    for key in /usr/share/pki/rpm-gpg/RPM-GPG-KEY-terra*; do
+        [[ -e "${key}" ]] || continue
+        ln -sf "${key}" "/etc/pki/rpm-gpg/$(basename "${key}")"
+    done
+fi
+
 # Désactivation explicite du dépôt Terra Mesa (activé uniquement quand nécessaire via --enable-repo)
 dnf5 -y config-manager setopt "terra-mesa".enabled=false
 
