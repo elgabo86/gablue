@@ -13,3 +13,4 @@
 ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0005:0000054C:00000CE6", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="dualsense-neo.service"
 ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0005:0000054C:000005C4", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds4bt.service"
 ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0005:0000054C:000009CC", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds4bt.service"
+ACTION=="add", SUBSYSTEM=="misc", KERNEL=="gablue-ds4-audio-*", MODE="0666"

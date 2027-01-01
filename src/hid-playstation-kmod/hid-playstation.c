@@ -13,10 +13,13 @@
 #include <linux/hid.h>
 #include <linux/idr.h>
 #include <linux/kernel.h>
+#include <linux/miscdevice.h>
 #include <linux/input/mt.h>
 #include <linux/leds.h>
 #include <linux/led-class-multicolor.h>
 #include <linux/module.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
 
 #include <linux/unaligned.h>
 
@@ -471,7 +474,8 @@ struct dualshock4 {
 	u8 gablue_audio_mode;
 	u8 gablue_audio_hp;
 	u8 gablue_audio_sp;
-	bool gablue_attr_created;
+	struct miscdevice gablue_misc;
+	bool gablue_misc_registered;
 };
 
 struct dualshock4_touch_point {
@@ -2353,26 +2357,28 @@ static void dualshock4_init_output_report(struct dualshock4 *ds4,
 	}
 }
 
-static ssize_t gablue_ds4_audio_show(struct device *dev,
-				     struct device_attribute *attr, char *buf)
+/*
+ * Gablue : gablue-ds4bt (utilisateur) publie ici l'état audio à réinjecter dans
+ * les rapports 0x11 du kernel (rumble/LED) : "mode hp sp" en hex/décimal
+ * (mode 0x00 désarmé ou 0xA0 actif, volumes casque et haut-parleur 0..0x7F).
+ * Un /dev en 0666 est utilisé car sysfs interdit le world-writable et que les
+ * attributs sysfs sont root-only (le daemon tourne en utilisateur).
+ */
+static ssize_t gablue_ds4_audio_write(struct file *file,
+				      const char __user *ubuf,
+				      size_t count, loff_t *ppos)
 {
-	struct hid_device *hdev = to_hid_device(dev);
-	struct dualshock4 *ds4 = hid_get_drvdata(hdev);
-
-	return sysfs_emit(buf, "%02x %u %u\n",
-			  ds4->gablue_audio_mode,
-			  ds4->gablue_audio_hp,
-			  ds4->gablue_audio_sp);
-}
-
-static ssize_t gablue_ds4_audio_store(struct device *dev,
-				      struct device_attribute *attr,
-				      const char *buf, size_t count)
-{
-	struct hid_device *hdev = to_hid_device(dev);
-	struct dualshock4 *ds4 = hid_get_drvdata(hdev);
+	struct miscdevice *misc = file->private_data;
+	struct dualshock4 *ds4 = container_of(misc, struct dualshock4,
+					      gablue_misc);
+	char buf[32];
 	unsigned int mode, hp, sp;
 
+	if (count == 0 || count >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ubuf, count))
+		return -EFAULT;
+	buf[count] = '\0';
 	if (sscanf(buf, "%x %u %u", &mode, &hp, &sp) != 3)
 		return -EINVAL;
 	if (mode != 0x00 && mode != DS4_OUTPUT_AUDIO_MODE_A0)
@@ -2387,15 +2393,11 @@ static ssize_t gablue_ds4_audio_store(struct device *dev,
 	}
 	return count;
 }
-static DEVICE_ATTR(gablue_ds4_audio, 0644, gablue_ds4_audio_show,
-		   gablue_ds4_audio_store);
 
-static struct attribute *gablue_ds4_attrs[] = {
-	&dev_attr_gablue_ds4_audio.attr,
-	NULL,
-};
-static const struct attribute_group gablue_ds4_attr_group = {
-	.attrs = gablue_ds4_attrs,
+static const struct file_operations gablue_ds4_audio_fops = {
+	.owner = THIS_MODULE,
+	.write = gablue_ds4_audio_write,
+	.llseek = noop_llseek,
 };
 
 static void dualshock4_output_worker(struct work_struct *work)
@@ -2800,10 +2802,9 @@ static void dualshock4_remove(struct ps_device *ps_dev)
 
 	cancel_work_sync(&ds4->output_worker);
 
-	if (ds4->gablue_attr_created) {
-		sysfs_remove_group(&ps_dev->hdev->dev.kobj,
-				   &gablue_ds4_attr_group);
-		ds4->gablue_attr_created = false;
+	if (ds4->gablue_misc_registered) {
+		misc_deregister(&ds4->gablue_misc);
+		ds4->gablue_misc_registered = false;
 	}
 
 	if (ps_dev->hdev->product == USB_DEVICE_ID_SONY_PS4_CONTROLLER_DONGLE)
@@ -2977,11 +2978,23 @@ static struct ps_device *dualshock4_create(struct hid_device *hdev)
 
 	dualshock4_set_default_lightbar_colors(ds4);
 
-	/* Gablue : attribut d'état audio pour gablue-ds4bt (échec non fatal). */
-	ds4->gablue_attr_created =
-		sysfs_create_group(&hdev->dev.kobj, &gablue_ds4_attr_group) == 0;
-	if (!ds4->gablue_attr_created)
-		hid_warn(hdev, "Gablue: gablue_ds4_audio sysfs unavailable\n");
+	/* Gablue : canal d'état audio pour gablue-ds4bt (échec non fatal). */
+	ds4->gablue_misc.name = devm_kasprintf(&hdev->dev, GFP_KERNEL,
+					      "gablue-ds4-audio-%s",
+					      hdev->uniq);
+	if (!ds4->gablue_misc.name) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	ds4->gablue_misc.minor = MISC_DYNAMIC_MINOR;
+	ds4->gablue_misc.fops = &gablue_ds4_audio_fops;
+	ds4->gablue_misc.mode = 0666;
+	ds4->gablue_misc.parent = &hdev->dev;
+	if (misc_register(&ds4->gablue_misc) == 0) {
+		ds4->gablue_misc_registered = true;
+	} else {
+		hid_warn(hdev, "Gablue: gablue_ds4_audio device unavailable\n");
+	}
 
 	/*
 	 * Reporting hardware and firmware is important as there are frequent updates, which

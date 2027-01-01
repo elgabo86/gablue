@@ -33,9 +33,12 @@ matériel, le comportement vaut aussi pour le micro USB (carte ALSA).
 Modification Gablue (30/12/2026, complétée 31/12/2026) — DS4 Bluetooth,
 plan audio préservé :
 dans dualshock4_output_worker(), branche Bluetooth du DualShock 4, `audio_control`
-(octet 2 du rapport 0x11) et les volumes audio sont lus depuis l'attribut
-sysfs `gablue_ds4_audio` du device (0644, "mode hp sp", publié par
-gablue-ds4bt avant chaque rapport 0x11 d'armement/désarmement). Quand le mode
+(octet 2 du rapport 0x11) et les volumes audio sont lus depuis le misc device
+`/dev/gablue-ds4-audio-<mac>` du device (0666, "mode hp sp" écrit par
+gablue-ds4bt avant chaque rapport 0x11 d'armement/désarmement ; un attribut
+sysfs 0644 avait été tenté le 31/12/2026 mais sysfs refuse le world-writable et
+reste root-only, donc le daemon utilisateur ne pouvait jamais y écrire —
+constaté le 01/01/2027). Quand le mode
 vaut 0xA0 (audio actif), le rapport 0x11 kernel (LED/vibration) inclut aussi
 `valid_flag0 |= 0xF0`, les volumes casque gauche/droit et haut-parleur (octets
 21/22/24, `reserved[8..11]`) et la cadence 4 ms (`hw_control |= 4`). Sinon il

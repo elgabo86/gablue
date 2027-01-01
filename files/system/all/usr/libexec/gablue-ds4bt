@@ -28,11 +28,13 @@ Protocole et corrections validées le 30/12/2026 sur CUH-ZCT2 (054C:09CC) :
   Sound Link/DSZ) : on lui envoie le mix (L+R)/2 sur les deux canaux.
 
 Le rapport 0x11 du kernel (LED/rumble) réinjecte l'état audio publié par ce
-daemon dans l'attribut sysfs `gablue_ds4_audio` du module hid-playstation
-patché (src/hid-playstation-kmod/NOTICE) : mode 0xA0/0x00 et volumes. Sans ça,
-un rapport kernel ne portant pas les volumes valides (ou mode 0) coupe/troue
-le flux SBC pendant un rumble (coupures quand le jeu vibre, constaté
-31/12/2026 ; sans le patch le son disparaît carrément au premier rumble/LED).
+daemon sur le périphérique `/dev/gablue-ds4-audio-<mac>` du module
+hid-playstation patché (src/hid-playstation-kmod/NOTICE) : mode 0xA0/0x00 et
+volumes. Sans ça, un rapport kernel ne portant pas les volumes valides (ou
+mode 0) coupe/troue le flux SBC pendant un rumble (coupures quand le jeu vibre,
+constaté 31/12/2026 ; sans le patch le son disparaît carrément au premier
+rumble/LED). L'attribut sysfs initial était root-only (0644) et n'a jamais pu
+être écrit par le daemon utilisateur — remplacé par ce /dev en 0666.
 
 Repos Bluetooth (Gablue, 31/12/2026) : après `--idle-ms` (2000 ms par défaut)
 de silence numérique, le daemon envoie un rapport 0x11 de désarmement
@@ -215,16 +217,15 @@ class DS4AudioDevice:
     """Écrit les rapports audio/volume DS4 Bluetooth sur le hidraw et suit le
     branchement du casque par une seconde poignée en lecture non bloquante."""
 
-    def __init__(self, hidraw_path):
+    def __init__(self, hidraw_path, mac=""):
         self.path = hidraw_path
         self.fd = os.open(hidraw_path, os.O_WRONLY)
         self.frame_number = 0
         self.headphones = False
         self.seen_status = False
         # État audio publié au module kernel (champs du rapport 0x11).
-        self._sysfs_audio = (
-            hidraw_path.replace("/dev/", "/sys/class/hidraw/")
-            + "/device/gablue_ds4_audio"
+        self._kernel_audio_path = (
+            "/dev/gablue-ds4-audio-" + mac if mac else ""
         )
         self._audio_mode = 0
         self._audio_hp = 0
@@ -328,9 +329,12 @@ class DS4AudioDevice:
 
     def _push_audio_state(self):
         """Publie mode + volumes au module kernel pour ses rapports 0x11
-        (rumble/LED) ; absorbe un module non patché (attribut absent)."""
+        (rumble/LED) ; absorbe un module non patché (périphérique absent)."""
+        if not self._kernel_audio_path:
+            self._kernel_audio_pushed = False
+            return
         try:
-            with open(self._sysfs_audio, "w") as stream:
+            with open(self._kernel_audio_path, "w") as stream:
                 stream.write(
                     "%02x %d %d\n"
                     % (self._audio_mode, self._audio_hp, self._audio_sp)
@@ -675,7 +679,7 @@ def main() -> int:
         description="Audio Bluetooth DualShock 4 (haut-parleur / jack 3,5 mm) — Gablue"
     )
     parser.add_argument(
-        "--volume", type=int, default=70,
+        "--volume", type=int, default=100,
         help="volume matériel de la sortie (haut-parleur ou jack), "
              "0-100 %% (défaut : 70)",
     )
@@ -716,7 +720,7 @@ def main() -> int:
         hidraw_path, mac = found
         log.info("DualShock 4 %s trouvé sur %s", mac, hidraw_path)
         try:
-            device = DS4AudioDevice(hidraw_path)
+            device = DS4AudioDevice(hidraw_path, mac)
         except OSError as err:
             log.warning("Ouverture de %s impossible : %s", hidraw_path, err)
             if args.exit_on_disconnect:
