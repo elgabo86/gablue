@@ -115,6 +115,10 @@ systemctl --global enable dualsense-neo.path
 # noeuds HID BT 05C4/09CC et service arrêté à la déconnexion ; marqueur
 # ~/.config/gablue/ds4-bt.off pour la case Gablue Manager.
 systemctl --global enable ds4bt.path
+# Audio USB DualShock 4 v2 (09CC) / adaptateur (0BA0) : path unit sur le nœud
+# HID USB ; le daemon route le haut-parleur/jack et expose le sink « DualShock
+# 4 (USB) » (remap mono canal droit). Rendu main à la déconnexion.
+systemctl --global enable ds4usb.path
 # Autologin : plasmalogin démarre son greeter, puis demande sa fin pour ouvrir
 # la session autologin — le serveur d'affichage du greeter survit et garde
 # /dev/tty1 (bug amont sddm#1844, PR #1969 non reprise par le fork) : sans ce

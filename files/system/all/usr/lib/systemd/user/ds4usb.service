@@ -1,0 +1,27 @@
+# Audio USB du DualShock 4 v2 / adaptateur sans fil Sony (054c:09cc/0ba0) :
+# route HID (haut-parleur/jack), volume firmware et sink PipeWire « DualShock 4
+# (USB) » (remap mono canal droit pour le haut-parleur, stéréo pour le jack).
+# Service UTILISATEUR (PipeWire est par session), déclenché par ds4usb.path au
+# login et par la règle udev 99-gablue-controller-audio.rules au branchement ;
+# il rend la main à la déconnexion. La v1 (05C4) n'a pas d'audio USB.
+[Unit]
+Description=Audio USB DualShock 4 (route haut-parleur/jack et sink)
+Wants=pipewire.service pipewire-pulse.service
+After=pipewire.service pipewire-pulse.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/gablue-ds4usb --exit-on-disconnect
+Restart=on-failure
+RestartSec=2
+
+# Durcissement : démon audio, il n'a besoin que de /dev/hidraw et des sockets
+# PipeWire de l'utilisateur (aucune écriture disque).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+# ProtectHome=read-only rend aussi /run/user/<uid> en lecture seule : sans
+# ReadWritePaths=%t, pactl ne peut pas joindre la socket PipeWire-pulse
+# (constaté pour ds4bt.service le 01/01/2027). %t = /run/user/<uid>.
+ReadWritePaths=%t

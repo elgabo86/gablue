@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Audio USB du DualShock 4 v2 / adaptateur sans fil Sony (Gablue).
+
+La carte snd-usb-audio de la DS4 (054c:09cc, ou adaptateur 054c:0ba0) démarre
+sur la route USB 0 = jack casque uniquement : sans casque branché, le
+haut-parleur interne est muet. Le firmware DS4 ne joue sur son haut-parleur
+que le **canal droit** du flux USB stéréo (route 3) ; le mixer UAC « PCM » est
+ignoré par le haut-parleur, le volume audio est le byte 22 du rapport HID 0x05.
+
+Ce daemon :
+- envoie le feature report HID 0xE0 0x00 route (3 = haut-parleur, 0 = casque)
+  et le rapport de sortie USB 0x05 (volumes valides 0xF0, volumes 0x4F bytes
+  19/20/22, config audio 0x85 byte 23) ;
+- suit le branchement du casque (rapport d'entrée USB 0x01, octet 30 bit 5) ;
+- expose un sink `module-remap-sink` « DualShock 4 (USB) » : mono mixé dans le
+  canal droit (haut-parleur) ou stéréo FL/FR (casque), volume en logiciel
+  (l'applet KDE pilote ce sink) ; le sink ALSA natif est marqué virtuel par
+  WirePlumber (`60-dualsense.conf`) pour ne pas apparaître en double.
+
+Déclenché au branchement par la règle udev `99-gablue-controller-audio.rules`
+(`SYSTEMD_USER_WANTS`) et au login par `ds4usb.path` ; s'arrête seul à la
+déconnexion (`--exit-on-disconnect`). License MIT.
+"""
+
+import argparse
+import errno
+import fcntl
+import logging
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+log = logging.getLogger("gablue-ds4usb")
+
+SINK_NAME = "ds4_usb"
+DESCRIPTION = "DualShock 4 (USB)"
+USB_DS4_PRODUCTS = (0x09CC, 0x0BA0)  # v2 CUH-ZCT2 / adaptateur USB Sony
+HIDIOCSFEATURE = lambda size: (3 << 30) | (size << 16) | (ord("H") << 8) | 0x06
+ROUTE_HEADSET = 0x00
+ROUTE_SPEAKER = 0x03
+AUDIO_VOLUME_MAX = 0x4F
+SPEAKER_AUDIO_CONFIG = 0x85
+STATUS_OFFSET_USB = 30  # rapport 0x01, bit 5 = casque, bit 6 = micro
+STATUS_HEADPHONES = 0x20
+
+PR_SET_NAME = 15
+
+
+def _set_process_name(name=b"gablue-ds4usb"):
+    """Nom de processus (comm) exempté par le gate BPF de gablue-pad."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(PR_SET_NAME, ctypes.c_char_p(name), 0, 0, 0)
+    except OSError:
+        pass
+
+
+def _pactl_env():
+    return dict(os.environ, LC_ALL="C")
+
+
+def pactl(args, check=True):
+    result = subprocess.run(
+        ["pactl", *args],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        env=_pactl_env(),
+    )
+    if check and result.returncode != 0:
+        raise RuntimeError(
+            "pactl %s a échoué : %s"
+            % (" ".join(args), (result.stderr or result.stdout).strip())
+        )
+    return result.stdout
+
+
+def find_hidraw():
+    base = "/sys/class/hidraw"
+    if not os.path.isdir(base):
+        return None
+    for name in sorted(os.listdir(base)):
+        uevent_path = os.path.join(base, name, "device", "uevent")
+        try:
+            with open(uevent_path) as stream:
+                uevent = dict(
+                    line.strip().split("=", 1)
+                    for line in stream
+                    if "=" in line
+                )
+        except OSError:
+            continue
+        if uevent.get("DRIVER") != "playstation":
+            continue
+        parts = uevent.get("HID_ID", "").split(":")
+        if len(parts) != 3:
+            continue
+        try:
+            bus, vid, pid = (int(part, 16) for part in parts)
+        except ValueError:
+            continue
+        if bus == 0x0003 and vid == 0x054C and pid in USB_DS4_PRODUCTS:
+            return "/dev/" + name
+    return None
+
+
+def find_master_sink():
+    """Nom du sink ALSA natif de la carte USB DS4 (pipewire-pulse)."""
+    try:
+        out = pactl(["list", "sinks"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    for block in out.split("Sink #")[1:]:
+        name = re.search(r"^\tName: (.+)$", block, re.M)
+        comps = re.search(
+            r'alsa\.components = "USB054c:(09cc|0ba0)"', block, re.I
+        )
+        if name and comps:
+            return name.group(1).strip()
+    return None
+
+
+def sink_index(name):
+    try:
+        out = pactl(["list", "sinks", "short"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == name:
+            return parts[0]
+    return None
+
+
+def unload_stale_remap():
+    try:
+        out = pactl(["list", "modules", "short"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return
+    for line in out.splitlines():
+        if "module-remap-sink" in line and f"sink_name={SINK_NAME}" in line:
+            mod_id = line.split("\t", 1)[0].strip()
+            if mod_id.isdigit():
+                pactl(["unload-module", mod_id], check=False)
+
+
+def load_remap(master, speaker):
+    """Charge le sink remap (mono -> FR pour haut-parleur, stéréo sinon)."""
+    args = [
+        "load-module",
+        "module-remap-sink",
+        f"sink_name={SINK_NAME}",
+        f"master={master}",
+    ]
+    if speaker:
+        args += [
+            "channels=1",
+            "channel_map=mono",
+            "master_channel_map=front-right",
+        ]
+    else:
+        args += [
+            "channels=2",
+            "channel_map=front-left,front-right",
+            "master_channel_map=front-left,front-right",
+        ]
+    args.append("remix=1")
+    args.append(
+        f"""sink_properties='device.description="{DESCRIPTION}" """
+        """node.virtual="false" device.icon_name="audio-headphones" priority.session=1600'"""
+    )
+    out = pactl(args).strip()
+    lines = out.splitlines()
+    module_id = lines[-1].strip() if lines else ""
+    if not module_id.isdigit():
+        raise RuntimeError(f"module-remap-sink: id invalide ({out!r})")
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if sink_index(SINK_NAME) is not None:
+            break
+        time.sleep(0.02)
+    if sink_index(SINK_NAME) is None:
+        pactl(["unload-module", module_id], check=False)
+        raise RuntimeError(f"sink {SINK_NAME} absent après module-remap-sink")
+    return module_id
+
+
+def sink_inputs():
+    """Liste [(id, sink_index)] des flux de lecture."""
+    try:
+        out = pactl(["list", "sink-inputs", "short"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return []
+    res = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2:
+            res.append((parts[0], parts[1]))
+    return res
+
+
+def ensure_default_and_move(master, keep_ids=()):
+    """Bascule le défaut natif -> ds4_usb et déplace ses flux."""
+    try:
+        cur = pactl(["get-default-sink"]).strip()
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        cur = ""
+    if cur in ("", master, SINK_NAME) or cur.startswith(
+        "alsa_output.usb-Sony_Interactive_Entertainment_Wireless_Controller"
+    ):
+        pactl(["set-default-sink", SINK_NAME], check=False)
+    native_idx = sink_index(master)
+    remap_idx = sink_index(SINK_NAME)
+    for input_id, sink in sink_inputs():
+        if sink == remap_idx and input_id not in keep_ids:
+            continue
+        if sink == native_idx or input_id in keep_ids:
+            if sink != remap_idx:
+                pactl(["move-sink-input", input_id, SINK_NAME], check=False)
+
+
+def unmute_remap_output():
+    """Le flux de sortie du remap (output.ds4_usb) peut avoir été mémorisé
+    mute par stream-restore ; on le démutte pour que le sink reste audible."""
+    try:
+        out = pactl(["list", "sink-inputs"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return
+    for block in out.split("Sink Input #")[1:]:
+        if 'node.name = "output.ds4_usb"' not in block:
+            continue
+        head = block.splitlines()[0] if block.splitlines() else ""
+        input_id = head.split()[0] if head else ""
+        if input_id.isdigit():
+            pactl(["set-sink-input-mute", input_id, "0"], check=False)
+
+
+class UsbDs4:
+    """Hidraw USB de la DS4 : route audio USB + suivi du casque."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        self.headphones = False
+        self.seen_status = False
+
+    def poll(self):
+        """Draine les rapports d'entrée ; vrai si l'état casque change."""
+        changed = False
+        while True:
+            try:
+                data = os.read(self.fd, 512)
+            except BlockingIOError:
+                break
+            except OSError as err:
+                if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    break
+                raise
+            if not data:
+                raise OSError(errno.ENODEV, f"hidraw fermé : {self.path}")
+            if len(data) > STATUS_OFFSET_USB and data[0] == 0x01:
+                hp = bool(data[STATUS_OFFSET_USB] & STATUS_HEADPHONES)
+                self.seen_status = True
+                if hp != self.headphones:
+                    self.headphones = hp
+                    changed = True
+        return changed
+
+    def wait_initial_status(self, timeout=0.4):
+        end = time.monotonic() + timeout
+        while not self.seen_status and time.monotonic() < end:
+            self.poll()
+            if not self.seen_status:
+                time.sleep(0.01)
+        return self.headphones
+
+    def send_route_and_volume(self):
+        route = ROUTE_HEADSET if self.headphones else ROUTE_SPEAKER
+        buf = bytes((0xE0, 0x00, route))
+        try:
+            fcntl.ioctl(self.fd, HIDIOCSFEATURE(len(buf)), buf)
+        except OSError as err:
+            log.warning("Feature report 0xE0 route %02x impossible : %s", route, err)
+        pkt = bytearray(32)
+        pkt[0] = 0x05
+        # Valide uniquement le volume haut-parleur (bit 0x80), comme PadForge ;
+        # 0xF0 valide aussi des champs casque/micro et n'est pas nécessaire ici.
+        pkt[1] = 0x80
+        pkt[22] = AUDIO_VOLUME_MAX  # haut-parleur interne
+        pkt[23] = SPEAKER_AUDIO_CONFIG
+        try:
+            os.write(self.fd, bytes(pkt))
+        except OSError as err:
+            log.warning("Rapport USB 0x05 impossible : %s", err)
+        log.info(
+            "Route USB %s (0x%02x), volumes HID %d",
+            "casque (jack 3,5 mm)" if self.headphones else "haut-parleur interne",
+            route,
+            AUDIO_VOLUME_MAX,
+        )
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Audio USB DualShock 4 (Gablue)")
+    parser.add_argument("--exit-on-disconnect", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(message)s",
+    )
+    _set_process_name()
+
+    stop = {"flag": False}
+
+    def _stop(signum, frame):
+        stop["flag"] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    hidraw = None
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not stop["flag"]:
+        hidraw = find_hidraw()
+        if hidraw:
+            break
+        time.sleep(0.1)
+    if not hidraw:
+        log.warning("Aucun DualShock 4 USB (054c:09cc/0ba0) trouvé")
+        return 1
+
+    dev = UsbDs4(hidraw)
+    module_id = None
+    try:
+        dev.wait_initial_status()
+        log.info("DualShock 4 USB sur %s", hidraw)
+
+        master = None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not stop["flag"]:
+            master = find_master_sink()
+            if master:
+                break
+            time.sleep(0.1)
+        if not master:
+            log.warning("Sink ALSA USB DualShock 4 introuvable")
+            return 1
+
+        unload_stale_remap()
+        dev.send_route_and_volume()
+        module_id = load_remap(master, speaker=not dev.headphones)
+        unmute_remap_output()
+        ensure_default_and_move(master)
+
+        while not stop["flag"]:
+            try:
+                ready, _, _ = select.select([dev.fd], [], [], 0.5)
+            except InterruptedError:
+                continue
+            changed = False
+            if ready:
+                try:
+                    changed = dev.poll()
+                except OSError as err:
+                    log.info("Manette déconnectée ou erreur hidraw : %s", err)
+                    break
+            if changed:
+                keep = [
+                    input_id
+                    for input_id, sink in sink_inputs()
+                    if sink == sink_index(SINK_NAME)
+                ]
+                dev.send_route_and_volume()
+                if module_id is not None:
+                    pactl(["unload-module", module_id], check=False)
+                    module_id = None
+                module_id = load_remap(master, speaker=not dev.headphones)
+                unmute_remap_output()
+                ensure_default_and_move(master, keep_ids=keep)
+            elif not os.path.exists(dev.path):
+                log.info("Hidraw disparu : %s", dev.path)
+                break
+        return 0
+    finally:
+        if module_id is not None:
+            pactl(["unload-module", module_id], check=False)
+        dev.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

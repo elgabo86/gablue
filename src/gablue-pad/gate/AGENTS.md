@@ -26,8 +26,13 @@ des manettes Sony lisent/écrivent le même hidraw que les jeux :
   suivre le branchement du casque (statut octet 32 bit 5) ; sans exemption,
   cette lecture prend `EAGAIN` pendant le menu et la sortie ne suit plus le
   jack (le son continue en revanche sur la cible courante).
+- `gablue-ds4usb` (comm `gablue-ds4usb`, posé par `prctl(PR_SET_NAME)`) : audio
+  USB du DualShock 4 v2 — lit le rapport d'entrée USB `0x01` (octet 30 bit 5)
+  pour suivre le jack et écrit la route HID `0xE0`/le rapport `0x05` ; sans
+  exemption cette lecture prend `EAGAIN` pendant le menu (la sortie courante
+  n'est pas rejouée).
 
-Le programme BPF `gpad-gate.bpf.c` exempte ces deux `comm` par comparaison
+Le programme BPF `gpad-gate.bpf.c` exempte ces trois `comm` par comparaison
 exacte (`bpf_get_current_comm`) **avant** la vérification des cibles : aucune
 place consommée dans le tableau `exempt` par pid (MAX_EXEMPT 4), survit aux
 redémarrages du sink et couvre aussi le mode souris. Ne pas renommer ces
