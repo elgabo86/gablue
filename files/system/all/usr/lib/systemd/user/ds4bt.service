@@ -18,9 +18,13 @@ ExecStart=/usr/libexec/gablue-ds4bt --exit-on-disconnect
 Restart=on-failure
 RestartSec=2
 
-# Durcissement : démon audio, il n'a besoin que de /dev/hidraw et de la socket
-# PipeWire de l'utilisateur.
+# Durcissement : démon audio, il n'a besoin que de /dev/hidraw, de la socket
+# PipeWire de l'utilisateur et du FIFO du sink dans $XDG_RUNTIME_DIR.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
+# ProtectHome=read-only rend aussi /run/user/<uid> en lecture seule : sans
+# ReadWritePaths=%t, os.unlink/os.open du FIFO échouent en EROFS et le service
+# boucle en start-limit-hit (constaté 01/01/2027). %t = /run/user/<uid>.
+ReadWritePaths=%t
