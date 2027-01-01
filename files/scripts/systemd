@@ -119,6 +119,10 @@ systemctl --global enable ds4bt.path
 # HID USB ; le daemon route le haut-parleur/jack et expose le sink « DualShock
 # 4 (USB) » (remap mono canal droit). Rendu main à la déconnexion.
 systemctl --global enable ds4usb.path
+# Micros DualSense USB (CE6/DF2) : path unit sur le noeud HID USB ; le daemon
+# expose micro interne + micro casque quand un casque micro est branché et
+# pilote la route micro HID (AudioControl). Rendu main à la déconnexion.
+systemctl --global enable ds5usb.path
 # Autologin : plasmalogin démarre son greeter, puis demande sa fin pour ouvrir
 # la session autologin — le serveur d'affichage du greeter survit et garde
 # /dev/tty1 (bug amont sddm#1844, PR #1969 non reprise par le fork) : sans ce

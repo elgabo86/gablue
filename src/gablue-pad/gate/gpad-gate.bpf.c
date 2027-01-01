@@ -44,7 +44,8 @@ struct {
 
 /* Les démons audio des manettes lisent/écrivent le MÊME hidraw que les jeux
  * (dualsense-neo : rapports 0x31/0x35 pour son + micro + jack ; gablue-ds4bt :
- * écriture SBC ; gablue-ds4usb : lecture du statut casque USB et route HID). Sans exemption, le thread lecteur de dualsense-neo prend
+ * écriture SBC ; gablue-ds4usb : lecture du statut casque USB et route HID ;
+ * gablue-ds5usb : route micro HID du DualSense USB). Sans exemption, le thread lecteur de dualsense-neo prend
  * EAGAIN -> le sink quitte -> le son coupe et le sink disparaît de PipeWire
  * (donc de la page OPTIONS AUDIO) tant que le menu est ouvert. Comparaison sur
  * `comm` (16 octets, NUL final) : survit aux redémarrages du sink et ne prend
@@ -64,6 +65,11 @@ static __always_inline int est_audio_manette(const char *c)
     if (c[0] == 'g' && c[1] == 'a' && c[2] == 'b' && c[3] == 'l' &&
         c[4] == 'u' && c[5] == 'e' && c[6] == '-' && c[7] == 'd' &&
         c[8] == 's' && c[9] == '4' && c[10] == 'u' && c[11] == 's' &&
+        c[12] == 'b' && c[13] == 0)
+        return 1;
+    if (c[0] == 'g' && c[1] == 'a' && c[2] == 'b' && c[3] == 'l' &&
+        c[4] == 'u' && c[5] == 'e' && c[6] == '-' && c[7] == 'd' &&
+        c[8] == 's' && c[9] == '5' && c[10] == 'u' && c[11] == 's' &&
         c[12] == 'b' && c[13] == 0)
         return 1;
     return 0;

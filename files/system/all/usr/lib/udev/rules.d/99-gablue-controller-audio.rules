@@ -17,4 +17,8 @@ ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0005:0000054C:000009CC", TAG+="sy
 # 0xE0 + sink remap « DualShock 4 (USB) »). Bus USB = 0003.
 ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:0000054C:000009CC", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds4usb.service"
 ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:0000054C:00000BA0", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds4usb.service"
+# DualSense USB (CE6 / Edge DF2) : micros sélectionnables (interne + casque) et
+# route micro HID via gablue-ds5usb. Bus USB = 0003.
+ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:0000054C:00000CE6", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds5usb.service"
+ACTION=="add", SUBSYSTEM=="hid", ENV{HID_ID}=="0003:0000054C:00000DF2", TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="ds5usb.service"
 ACTION=="add", SUBSYSTEM=="misc", KERNEL=="gablue-ds4-audio-*", MODE="0666"

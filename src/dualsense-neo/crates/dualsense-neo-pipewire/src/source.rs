@@ -13,8 +13,8 @@
 //! - while capturing, `hid-playstation` misreads the mic reports as battery,
 //!   producing **harmless false low-battery alerts** (changelog 2026-07-22).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,7 @@ fn reader_loop(mut dev: Device, mut ring: ring::Producer, stop: Arc<AtomicBool>)
         Target::Speaker,
         0,
         2, // pre-gain: keep the probe-era byte
+        control::MIC_SELECT_AUTO,
     )?)
     .context("sending the mic-enable 0x31 report")?;
 
@@ -101,6 +102,7 @@ fn reader_loop(mut dev: Device, mut ring: ring::Producer, stop: Arc<AtomicBool>)
         Target::Speaker,
         0,
         2, // pre-gain: keep the probe-era byte
+        control::MIC_SELECT_AUTO,
     )?);
     println!("\ncapture stopped: {frames} mic frames decoded");
     Ok(())
@@ -111,16 +113,18 @@ fn reader_loop(mut dev: Device, mut ring: ring::Producer, stop: Arc<AtomicBool>)
 pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
     crate::sink::block_shutdown_signals();
 
-    let dev = match &device {
+    let mut dev = match &device {
         Some(p) => Device::open_path(p)?,
         None => Device::open()?,
     };
+    let initial_mic = dev.status()?.mic;
+    let desc = graph::mic_description(initial_mic);
 
     // ~1 s of 48 kHz mono of slack.
     let (producer, consumer) = ring::with_capacity(MIC_RATE as usize);
     let stop = Arc::new(AtomicBool::new(false));
 
-    println!("source:   registering as PipeWire Audio/Source \"DualSense Microphone (Bluetooth)\"");
+    println!("source:   registering as PipeWire Audio/Source \"{desc}\"");
     println!("device:   {}", dev.path().display());
     println!("note:     the pad's mute LED blinks while capturing (firmware, cannot suppress),");
     println!("          and hid-playstation may raise false low-battery alerts (both harmless)");
@@ -143,14 +147,15 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
 
     let result = graph::run(
         vec![],
-        Some(graph::SourceSpec {
-            consumer,
+        vec![graph::SourceSpec {
+            consumer: Arc::new(Mutex::new(consumer)),
             // Standalone mode captures unconditionally (the reader keeps the
             // mic enabled the whole time), so the activity flag is unused.
             active: Arc::new(AtomicBool::new(true)),
             name: "ds-mic".to_string(),
-            desc: "DualSense Microphone (Bluetooth)".to_string(),
-        }),
+            desc: desc.to_string(),
+        }],
+        None,
         &stop,
     );
 

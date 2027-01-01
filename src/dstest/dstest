@@ -856,6 +856,20 @@ def trouver_source(source_forcee=None):
         return source_forcee, source_forcee
     candidats = lister_sources_dualsense()
     if candidats:
+        # Respecte la source choisie comme défaut dans Plasma si c'est un micro
+        # DualSense (interne/casque) ; sinon priorité Bluetooth puis ordre.
+        try:
+            sortie = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True, text=True, check=False,
+                env={**os.environ, "LC_ALL": "C"},
+            )
+            defaut = sortie.stdout.strip() if sortie.returncode == 0 else ""
+        except OSError:
+            defaut = ""
+        for nom, desc in candidats:
+            if nom == defaut:
+                return nom, desc
         return candidats[0]
     noms = ", ".join(nom for nom, _ in lister_sources_audio()) or "aucune"
     raise RuntimeError(
@@ -888,10 +902,14 @@ def lister_sinks_audio():
 
 
 def choisir_sink_manette(sinks):
-    """Sink de la manette : Bluetooth prioritaire, sinon USB DualSense."""
+    """Sink de la DualSense : Bluetooth prioritaire, sinon USB DualSense.
+
+    Ne jamais retomber sur un DualShock 4 (son sink Bluetooth « DualShock 4
+    (Bluetooth) » contient « bluetooth » et passait avant la DualSense USB :
+    les bips de dstest sortaient sur la DS4 au lieu de la DualSense)."""
     for nom, desc in sinks:
         texte = f"{nom} {desc}".lower()
-        if ("dualsense" in texte or "dualshock" in texte) and (
+        if "dualsense" in texte and (
             "bluetooth" in texte or nom == "dualsense-neo"
         ):
             return nom

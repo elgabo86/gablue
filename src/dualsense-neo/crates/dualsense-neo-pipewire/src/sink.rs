@@ -414,8 +414,8 @@ const MIC_OPUS_SIZE: usize = 71;
 /// Writer-owned: the single-writer invariant means every `0x31` goes through
 /// here. Uses `routing_audio` so the microphone mute gate and LED stay under
 /// the kernel's control (physical mute button works as expected).
-fn routing_for(cfg: &WriterConfig, target: Target) -> Result<Vec<u8>> {
-    routing::routing_audio(0, target, cfg.volume, cfg.pre_gain)
+fn routing_for(cfg: &WriterConfig, target: Target, mic_select: u8) -> Result<Vec<u8>> {
+    routing::routing_audio(0, target, cfg.volume, cfg.pre_gain, mic_select)
 }
 
 /// Whether the writer should pause the reports now: nothing to send (no audio
@@ -467,7 +467,8 @@ fn writer_loop(
     mut dev: Device,
     mut ring: ring::Consumer,
     mut haptics: Option<ring::Consumer>,
-    mic_want: Arc<AtomicBool>,
+    mic_internal_active: Arc<AtomicBool>,
+    mic_headset_active: Arc<AtomicBool>,
     muted: Arc<SharedMuted>,
     cfg: WriterConfig,
     target: Arc<SharedTarget>,
@@ -481,7 +482,11 @@ fn writer_loop(
 
     let mut active = target.load();
     let mut mic_on = false;
-    dev.write_report(&routing_for(&cfg, active)?)
+    // Route micro matérielle (bits 0-1 de audio_control) : pilotée par la
+    // source PipeWire réellement capturée (interne vs casque).
+    let mut mic_select = routing::MIC_SELECT_AUTO;
+    let mut last_mic_select = routing::MIC_SELECT_AUTO;
+    dev.write_report(&routing_for(&cfg, active, mic_select)?)
         .context("sending the initial 0x31 routing report")?;
 
     let hap_target = haptics.as_ref().map(|h| h.capacity() / 2).unwrap_or(0);
@@ -518,19 +523,42 @@ fn writer_loop(
     let mut idle = false;
 
     while !stop.load(Ordering::Relaxed) {
-        // The reader thread may have re-routed us (jack change); re-arm if so.
+        // The reader thread may have re-routed us (jack change), or the
+        // selected capture source changed (internal/headset mic); re-arm the
+        // routing control report if so.
         let want = target.load();
+        let want_int = mic_internal_active.load(Ordering::Relaxed);
+        let want_hd = mic_headset_active.load(Ordering::Relaxed);
+        let next_mic_select = match (want_int, want_hd) {
+            (true, false) => routing::MIC_SELECT_INTERNAL,
+            (false, true) => routing::MIC_SELECT_EXTERNAL,
+            (true, true) => last_mic_select,
+            (false, false) => routing::MIC_SELECT_AUTO,
+        };
+        if next_mic_select != routing::MIC_SELECT_AUTO {
+            last_mic_select = next_mic_select;
+        }
+        let mut rearm = false;
         if want != active {
             active = want;
-            dev.write_report(&routing_for(&cfg, active)?)
-                .context("re-sending 0x31 after a jack-state change")?;
+            rearm = true;
+        }
+        if next_mic_select != mic_select {
+            mic_select = next_mic_select;
+            if mic_select != routing::MIC_SELECT_AUTO || last_mic_select != routing::MIC_SELECT_AUTO {
+                rearm = true;
+            }
+        }
+        if rearm {
+            dev.write_report(&routing_for(&cfg, active, mic_select)?)
+                .context("re-sending 0x31 after a jack/mic route change")?;
         }
 
-        // Microphone capture: demand-gated by the capture stream AND by the
+        // Microphone capture: demand-gated by a capture stream AND by the
         // hardware mute state owned by hid-playstation (physical mute button).
         // Only the 0x11 control bit 0 changes; the mute gate/LED are never
         // written here.
-        let want_mic = cfg.mic && mic_want.load(Ordering::Relaxed) && !muted.load();
+        let want_mic = cfg.mic && (want_int || want_hd) && !muted.load();
         if want_mic != mic_on {
             mic_on = want_mic;
             eprintln!(
@@ -565,7 +593,7 @@ fn writer_loop(
             streamed_any = false;
             empty_since = None;
             next = Instant::now();
-            dev.write_report(&routing_for(&cfg, active)?)
+            dev.write_report(&routing_for(&cfg, active, mic_select)?)
                 .context("re-arming audio routing when waking from idle")?;
             eprintln!("note: stream active - resuming reports");
         } else if !busy {
@@ -831,13 +859,18 @@ fn est_interrompue(err: &anyhow::Error) -> bool {
 /// (SPEC §7); gamepad-state vs mic-audio is bit 1 of report byte 1.
 fn reader_loop(
     mut dev: Device,
-    mut mic: Option<ring::Producer>,
-    mic_want: Arc<AtomicBool>,
+    mut mic_internal: Option<ring::Producer>,
+    mut mic_headset: Option<ring::Producer>,
+    mic_internal_active: Arc<AtomicBool>,
+    mic_headset_active: Arc<AtomicBool>,
     muted: Arc<SharedMuted>,
     select: TargetSelect,
     target: Arc<SharedTarget>,
     stop: Arc<AtomicBool>,
+    initial_mic: bool,
+    mic_status_tx: Option<pipewire::channel::Sender<bool>>,
 ) -> Result<()> {
+    let mut headset_mic = initial_mic;
     let mut dec = opus::Decoder::new(encoder::SAMPLE_RATE, opus::Channels::Mono)
         .context("reader: no Opus decoder")?;
     let mut decbuf = vec![0i16; 5760];
@@ -864,20 +897,36 @@ fn reader_loop(
             continue;
         }
         if (inbuf[1] >> 1) & 1 == 1 {
-            // Mic-audio report. Decode only while wanted: after the gate
-            // closes a few frames may still arrive, and pushing them would
-            // smear stale audio into the next capture.
-            if let Some(ring) = mic.as_mut()
-                && mic_want.load(Ordering::Relaxed)
+            // Mic-audio report. Decode only while at least one source is being
+            // captured: after the gate closes a few frames may still arrive,
+            // and pushing them would smear stale audio into the next capture.
+            let want_int = mic_internal_active.load(Ordering::Relaxed);
+            let want_hd = mic_headset_active.load(Ordering::Relaxed);
+            if (want_int || want_hd)
                 && !muted.load()
                 && n >= 3 + MIC_OPUS_SIZE
                 && let Ok(got) = dec.decode(&inbuf[3..3 + MIC_OPUS_SIZE], &mut decbuf, false)
             {
-                ring.push(&decbuf[..got]);
+                if want_int
+                    && let Some(ring) = mic_internal.as_mut()
+                {
+                    ring.push(&decbuf[..got]);
+                }
+                if want_hd
+                    && let Some(ring) = mic_headset.as_mut()
+                {
+                    ring.push(&decbuf[..got]);
+                }
             }
         } else if let Some(s) = Status::from_report(&inbuf[..n]) {
             target.store(resolve_target(select, s.headphones));
             muted.store(s.mic_muted);
+            if s.mic != headset_mic {
+                headset_mic = s.mic;
+                if let Some(tx) = &mic_status_tx {
+                    let _ = tx.send(s.mic);
+                }
+            }
         }
     }
     Ok(())
@@ -915,6 +964,10 @@ pub fn run(
     let initial = resolve_target(cfg.select, initial_status.headphones);
     let target = Arc::new(SharedTarget::new(initial));
     let muted = Arc::new(SharedMuted::new(initial_status.mic_muted));
+    let initial_mic = initial_status.mic;
+    // Canal lecteur -> boucle PipeWire : ajout/retrait de la source casque
+    // quand le micro casque est branché/débranché (sans couper le sink audio).
+    let (mic_status_tx, mic_status_rx) = pipewire::channel::channel::<bool>();
 
     // The controller holds the ring near half full, so `buffer_ms` of audio is the
     // operating latency and there is ~`buffer_ms` of slack each way to absorb
@@ -931,16 +984,24 @@ pub fn run(
     } else {
         (None, None)
     };
-    // ~1 s of 48 kHz mono of mic slack.
-    let (mic_pair, mic_consumer) = if cfg.mic {
+    // ~1 s of 48 kHz mono of mic slack par source (interne toujours, casque
+    // quand le micro casque est détecté).
+    let (mic_internal_prod, mic_internal_cons) = if cfg.mic {
         let (p, c) = ring::with_capacity(encoder::SAMPLE_RATE as usize);
         (Some(p), Some(c))
     } else {
         (None, None)
     };
-    // Set by the graph while a client captures from the mic source; the
-    // writer keys the mic gate on it, the reader keys decoding on it.
-    let mic_active = Arc::new(AtomicBool::new(false));
+    let (mic_headset_prod, mic_headset_cons) = if cfg.mic {
+        let (p, c) = ring::with_capacity(encoder::SAMPLE_RATE as usize);
+        (Some(p), Some(c))
+    } else {
+        (None, None)
+    };
+    // Set by the graph while a client captures each source; le writer en déduit
+    // le routage micro matériel (interne/casque) et la gate du micro.
+    let mic_internal_active = Arc::new(AtomicBool::new(false));
+    let mic_headset_active = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(AtomicBool::new(false));
 
     let name = node_name.as_deref().unwrap_or("dualsense-neo");
@@ -951,9 +1012,10 @@ pub fn run(
         println!("haptics:  registering as PipeWire Audio/Sink \"DualSense Haptics (Bluetooth)\"");
     }
     if cfg.mic {
-        println!(
-            "mic:      registering as PipeWire Audio/Source \"DualSense Microphone (Bluetooth)\""
-        );
+        println!("mic:      registering as PipeWire Audio/Source \"DualSense Internal Microphone (Bluetooth)\"");
+        if initial_mic {
+            println!("mic:      headset mic detected - registering \"DualSense Headset Microphone (Bluetooth)\"");
+        }
         println!("          (mic runs only while a client captures; its LED blinks in firmware)");
     }
     println!("device:   {}", wdev.path().display());
@@ -981,7 +1043,8 @@ pub fn run(
     let writer = {
         let target = target.clone();
         let stop = stop.clone();
-        let mic_active = mic_active.clone();
+        let mic_internal_active = mic_internal_active.clone();
+        let mic_headset_active = mic_headset_active.clone();
         let muted = muted.clone();
         thread::Builder::new()
             .name("ds-writer".into())
@@ -990,7 +1053,8 @@ pub fn run(
                     wdev,
                     consumer,
                     hap_consumer,
-                    mic_active,
+                    mic_internal_active,
+                    mic_headset_active,
                     muted,
                     cfg,
                     target,
@@ -1014,7 +1078,8 @@ pub fn run(
             Ok(rdev) => {
                 let target = target.clone();
                 let stop = stop.clone();
-                let mic_active = mic_active.clone();
+                let mic_internal_active = mic_internal_active.clone();
+                let mic_headset_active = mic_headset_active.clone();
                 let muted = muted.clone();
                 Some(
                     thread::Builder::new()
@@ -1022,12 +1087,16 @@ pub fn run(
                         .spawn(move || {
                             if let Err(e) = reader_loop(
                                 rdev,
-                                mic_pair,
-                                mic_active,
+                                mic_internal_prod,
+                                mic_headset_prod,
+                                mic_internal_active,
+                                mic_headset_active,
                                 muted,
                                 cfg.select,
                                 target,
                                 stop,
+                                initial_mic,
+                                if cfg.mic { Some(mic_status_tx) } else { None },
                             ) {
                                 eprintln!("reader thread error: {e:#}");
                                 // Sans reader, la source ds-mic ne sortirait que
@@ -1062,14 +1131,28 @@ pub fn run(
             latency_ms: cfg.buffer_ms,
         });
     }
-    let source = mic_consumer.map(|c| graph::SourceSpec {
-        consumer: c,
-        active: mic_active.clone(),
-        name: "ds-mic".to_string(),
-        desc: "DualSense Microphone (Bluetooth)".to_string(),
-    });
+    let mut sources = Vec::new();
+    let mut dynamic_source = None;
+    if let (Some(int_c), Some(hd_c)) = (mic_internal_cons, mic_headset_cons) {
+        sources.push(graph::SourceSpec {
+            consumer: Arc::new(std::sync::Mutex::new(int_c)),
+            active: mic_internal_active.clone(),
+            name: "ds-mic".to_string(),
+            desc: "DualSense Internal Microphone (Bluetooth)".to_string(),
+        });
+        dynamic_source = Some(graph::DynamicSource {
+            spec: graph::SourceSpec {
+                consumer: Arc::new(std::sync::Mutex::new(hd_c)),
+                active: mic_headset_active.clone(),
+                name: "ds-mic-headset".to_string(),
+                desc: "DualSense Headset Microphone (Bluetooth)".to_string(),
+            },
+            rx: mic_status_rx,
+            initial_present: initial_mic,
+        });
+    }
 
-    let result = graph::run(sinks, source, &stop);
+    let result = graph::run(sinks, sources, dynamic_source, &stop);
 
     stop.store(true, Ordering::Relaxed);
     let _ = writer.join();

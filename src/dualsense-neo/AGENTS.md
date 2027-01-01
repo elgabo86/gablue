@@ -7,7 +7,19 @@ v0.1.0, MIT/Apache-2.0, provenance et patchs → `NOTICE`) : quand la manette
 | Nœud | Usage |
 |---|---|
 | `DualSense (Bluetooth)` (Audio/Sink) | haut-parleur interne, ou jack 3.5 mm suivi automatiquement |
-| `DualSense Microphone (Bluetooth)` (Audio/Source) | micro interne ; ne diffuse que si le micro n'est pas muet |
+| `DualSense Internal Microphone (Bluetooth)` (Audio/Source, `ds-mic`) | micro interne, toujours présent ; ne diffuse que si un client capture et que le micro n'est pas muet |
+| `DualSense Headset Microphone (Bluetooth)` (Audio/Source, `ds-mic-headset`) | micro du casque, ajouté/retiré à chaud selon le bit `status.mic` (détection micro casque) ; anneau PCM dédié, alimenté en même temps que l'interne quand les deux sont capturés |
+
+Chaque source a son anneau PCM : le lecteur pousse le même flux Opus décodé
+dans ceux des sources actives. La **route micro matérielle** voyage dans
+`AudioControl` bits 0-1 (0 auto, 1 interne, 2 casque, 3 désactivé) de chaque
+rapport `0x31` : `routing_audio(seq, target, volume, pre_gain, mic_select)`.
+Le writer choisit 1 si seule la source interne est capturée, 2 si seule la
+source casque l'est, 0 au repos (dernière route si les deux) et réémet le
+routage dès que la sélection change. Ajout/retrait de la source casque dans
+`graph::run` via un canal `pipewire::channel` lecteur → boucle (sans couper le
+sink audio) ; validé en réel 01/01/2027 (deux sources présentes casque micro
+branché, noms à chaud, reconnaissance vocale `dstest` sur la source interne).
 
 Le service `dualsense-neo.service` (utilisateur) est déclenché au branchement
 par la règle udev `99-gablue-controller-audio.rules`

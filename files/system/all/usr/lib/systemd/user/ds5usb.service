@@ -1,0 +1,27 @@
+# Micros de la DualSense USB (054c:0ce6/0df2) : ajoute une source PipeWire
+# « DualSense Internal Microphone (USB) » à côté de la source UCM casque quand
+# un casque micro est branché, et pilote la route micro HID (AudioControl) selon
+# la source choisie dans Plasma. Service UTILISATEUR (PipeWire est par session),
+# déclenché par ds5usb.path au login et par la règle udev
+# 99-gablue-controller-audio.rules au branchement ; rend la main à la
+# déconnexion. Néant sans DualSense USB (ou carte masquée en BT).
+[Unit]
+Description=Micros DualSense USB (route interne/casque et sources)
+Wants=pipewire.service pipewire-pulse.service
+After=pipewire.service pipewire-pulse.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/gablue-ds5usb --exit-on-disconnect
+Restart=on-failure
+RestartSec=2
+
+# Durcissement : démon audio, il n'a besoin que de /dev/hidraw et de la socket
+# PipeWire de l'utilisateur (aucune écriture disque).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+# ProtectHome=read-only rend aussi /run/user/<uid> en lecture seule : sans
+# ReadWritePaths=%t, pactl ne peut pas joindre la socket PipeWire-pulse.
+ReadWritePaths=%t

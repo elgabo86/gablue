@@ -10,8 +10,10 @@
 //! (`RT_PROCESS`): no locks, no allocation - the SPSC ring and the in-place
 //! S16LE conversion are the whole budget.
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use pipewire as pw;
@@ -32,7 +34,7 @@ pub(crate) struct SinkSpec {
 
 /// An `Audio/Source` node: we fill the graph's buffers from the ring.
 pub(crate) struct SourceSpec {
-    pub consumer: ring::Consumer,
+    pub consumer: Arc<Mutex<ring::Consumer>>,
     /// Set while the graph actually drives this stream (state == Streaming),
     /// i.e. some client is capturing. The writer keys the mic gate on it, so
     /// the pad's microphone - and its firmware-blinking LED - only runs while
@@ -40,6 +42,115 @@ pub(crate) struct SourceSpec {
     pub active: Arc<AtomicBool>,
     pub name: String,
     pub desc: String,
+}
+
+/// Source casque ajoutée/retirée à chaud selon le statut micro casque de la
+/// DualSense Bluetooth (canal booléen lecteur -> boucle PipeWire).
+pub(crate) struct DynamicSource {
+    pub spec: SourceSpec,
+    pub rx: pw::channel::Receiver<bool>,
+    pub initial_present: bool,
+}
+
+/// Nom PipeWire de la source micro DualSense Bluetooth.
+pub(crate) fn mic_description(headset_mic: bool) -> &'static str {
+    if headset_mic {
+        "DualSense Headset Microphone (Bluetooth)"
+    } else {
+        "DualSense Internal Microphone (Bluetooth)"
+    }
+}
+
+/// Crée le flux PipeWire `Audio/Source` du micro (nom + description).
+fn create_source_stream(
+    core: &pw::core::Core,
+    name: &str,
+    desc: &str,
+    consumer: Arc<Mutex<ring::Consumer>>,
+    active: Arc<AtomicBool>,
+) -> Result<(pw::stream::Stream, pw::stream::StreamListener<()>)> {
+    let mut props = pw::properties::properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CLASS => "Audio/Source",
+        *pw::keys::AUDIO_CHANNELS => "1",
+        *pw::keys::NODE_LATENCY => "480/48000",
+    };
+    props.insert(*pw::keys::NODE_NAME, name);
+    props.insert(*pw::keys::NODE_DESCRIPTION, desc);
+    // Même priorité que le sink BT : le micro BT reste choisi par défaut
+    // même si la carte USB DualSense (1100) apparaît en charge.
+    props.insert(*pw::keys::PRIORITY_SESSION, "1500");
+    // Même groupe que le sink : le graphe micro reste sur Dummy-Driver
+    // quand l'applet son de KDE capture aussi des sources à 25 Hz.
+    props.insert(*pw::keys::NODE_GROUP, "pipewire.dummy");
+
+    let stream = pw::stream::Stream::new(core, name, props)
+        .with_context(|| format!("creating stream {name}"))?;
+    let listener = stream
+        .add_local_listener_with_user_data(())
+        .state_changed({
+            let active = active.clone();
+            move |_stream, (), _old, new| {
+                // Streaming = a client is actually capturing; anything
+                // else means the mic can rest (and its LED stop blinking).
+                active.store(
+                    matches!(new, pw::stream::StreamState::Streaming),
+                    Ordering::Relaxed,
+                );
+            }
+        })
+        .process(move |stream, ()| {
+            let Some(mut buffer) = stream.dequeue_buffer() else {
+                return;
+            };
+            // Fill what the follower wants this cycle; filling the whole
+            // mapped buffer (often several quanta) drains the ring in
+            // bursts that then silence-pad - chopped-up capture.
+            let requested = buffer.requested() as usize;
+            let datas = buffer.datas_mut();
+            let Some(data) = datas.first_mut() else {
+                return;
+            };
+            let stride = 2usize; // S16 mono
+            let n_frames = if let Some(slice) = data.data() {
+                let mut n = slice.len() / stride;
+                if requested > 0 {
+                    n = n.min(requested);
+                }
+                // Real samples then silence padding. Le consommateur est
+                // partagé (Arc<Mutex>) pour pouvoir recréer le nœud lors d'un
+                // changement de micro casque/interne sans couper le sink.
+                match consumer.lock() {
+                    Ok(mut consumer) => {
+                        consumer.pull_upto_le_bytes(&mut slice[..n * stride]);
+                    }
+                    Err(_) => slice[..n * stride].fill(0),
+                }
+                n
+            } else {
+                0
+            };
+            let chunk = data.chunk_mut();
+            *chunk.offset_mut() = 0;
+            *chunk.stride_mut() = stride as _;
+            *chunk.size_mut() = (stride * n_frames) as _;
+        })
+        .register()
+        .with_context(|| format!("registering listener for {name}"))?;
+
+    let values = format_pod(1)?;
+    let mut params = [Pod::from_bytes(&values).context("format POD is invalid")?];
+    stream
+        .connect(
+            spa::utils::Direction::Output,
+            None,
+            pw::stream::StreamFlags::AUTOCONNECT
+                | pw::stream::StreamFlags::MAP_BUFFERS
+                | pw::stream::StreamFlags::RT_PROCESS,
+            &mut params,
+        )
+        .with_context(|| format!("connecting source stream {name}"))?;
+    Ok((stream, listener))
 }
 
 /// Serialize the fixed S16LE / 48 kHz format POD for `channels` channels.
@@ -96,7 +207,8 @@ fn publish_process_latency(stream: &pw::stream::Stream, latency_ms: u64) -> Resu
 /// SIGINT/SIGTERM. Sets `stop` on the way out so device threads wind down.
 pub(crate) fn run(
     sinks: Vec<SinkSpec>,
-    source: Option<SourceSpec>,
+    sources: Vec<SourceSpec>,
+    dynamic_source: Option<DynamicSource>,
     stop: &Arc<AtomicBool>,
 ) -> Result<()> {
     pw::init();
@@ -212,92 +324,80 @@ pub(crate) fn run(
         listeners.push(listener);
     }
 
-    if let Some(spec) = source {
+    let mut static_sources = Vec::new();
+    for spec in sources {
         let SourceSpec {
-            mut consumer,
+            consumer,
             active,
             name,
             desc,
         } = spec;
-        let mut props = pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CLASS => "Audio/Source",
-            *pw::keys::AUDIO_CHANNELS => "1",
-            *pw::keys::NODE_LATENCY => "480/48000",
-        };
-        props.insert(*pw::keys::NODE_NAME, name.as_str());
-        props.insert(*pw::keys::NODE_DESCRIPTION, desc.as_str());
-        // Même priorité que le sink BT : le micro BT reste choisi par défaut
-        // même si la carte USB DualSense (1100) apparaît en charge.
-        props.insert(*pw::keys::PRIORITY_SESSION, "1500");
-        // Même groupe que le sink : le graphe micro reste sur Dummy-Driver
-        // quand l'applet son de KDE capture aussi des sources à 25 Hz.
-        props.insert(*pw::keys::NODE_GROUP, "pipewire.dummy");
+        static_sources.push(create_source_stream(
+            &core, &name, &desc, consumer, active,
+        )?);
+    }
 
-        let stream = pw::stream::Stream::new(&core, &name, props)
-            .with_context(|| format!("creating stream {name}"))?;
-        let listener = stream
-            .add_local_listener_with_user_data(())
-            .state_changed({
-                let active = active.clone();
-                move |_stream, (), _old, new| {
-                    // Streaming = a client is actually capturing; anything
-                    // else means the mic can rest (and its LED stop blinking).
-                    active.store(
-                        matches!(new, pw::stream::StreamState::Streaming),
-                        Ordering::Relaxed,
-                    );
-                }
-            })
-            .process(move |stream, ()| {
-                let Some(mut buffer) = stream.dequeue_buffer() else {
-                    return;
-                };
-                // Fill what the follower wants this cycle; filling the whole
-                // mapped buffer (often several quanta) drains the ring in
-                // bursts that then silence-pad - chopped-up capture.
-                let requested = buffer.requested() as usize;
-                let datas = buffer.datas_mut();
-                let Some(data) = datas.first_mut() else {
-                    return;
-                };
-                let stride = 2usize; // S16 mono
-                let n_frames = if let Some(slice) = data.data() {
-                    let mut n = slice.len() / stride;
-                    if requested > 0 {
-                        n = n.min(requested);
+    // Source casque optionnelle (DualSense Bluetooth) : créée/retirée à chaud
+    // quand le statut micro casque change, sans toucher aux autres nœuds.
+    let dynamic_slot: Rc<RefCell<Option<(pw::stream::Stream, pw::stream::StreamListener<()>)>>> =
+        Rc::new(RefCell::new(None));
+    let mut dynamic_guard = None;
+    if let Some(dynsrc) = dynamic_source {
+        let DynamicSource {
+            spec,
+            rx,
+            initial_present,
+        } = dynsrc;
+        let SourceSpec {
+            consumer,
+            active,
+            name,
+            desc,
+        } = spec;
+        if initial_present {
+            *dynamic_slot.borrow_mut() = Some(create_source_stream(
+                &core,
+                &name,
+                &desc,
+                consumer.clone(),
+                active.clone(),
+            )?);
+        }
+        let slot = dynamic_slot.clone();
+        let core_cb = core.clone();
+        let name_cb = name.clone();
+        let desc_cb = desc.clone();
+        let consumer_cb = consumer.clone();
+        let active_cb = active.clone();
+        dynamic_guard = Some(rx.attach(main_loop.loop_(), move |present: bool| {
+            if present {
+                if slot.borrow().is_none() {
+                    match create_source_stream(
+                        &core_cb,
+                        &name_cb,
+                        &desc_cb,
+                        consumer_cb.clone(),
+                        active_cb.clone(),
+                    ) {
+                        Ok(pair) => {
+                            println!("mic:      source casque détectée - \"{desc_cb}\" ajoutée");
+                            *slot.borrow_mut() = Some(pair);
+                        }
+                        Err(e) => eprintln!("mic:      erreur ajout source casque : {e:#}"),
                     }
-                    // Real samples then silence padding.
-                    consumer.pull_upto_le_bytes(&mut slice[..n * stride]);
-                    n
-                } else {
-                    0
-                };
-                let chunk = data.chunk_mut();
-                *chunk.offset_mut() = 0;
-                *chunk.stride_mut() = stride as _;
-                *chunk.size_mut() = (stride * n_frames) as _;
-            })
-            .register()
-            .with_context(|| format!("registering listener for {name}"))?;
-
-        let values = format_pod(1)?;
-        let mut params = [Pod::from_bytes(&values).context("format POD is invalid")?];
-        stream
-            .connect(
-                spa::utils::Direction::Output,
-                None,
-                pw::stream::StreamFlags::AUTOCONNECT
-                    | pw::stream::StreamFlags::MAP_BUFFERS
-                    | pw::stream::StreamFlags::RT_PROCESS,
-                &mut params,
-            )
-            .with_context(|| format!("connecting source stream {name}"))?;
-        streams.push(stream);
-        listeners.push(listener);
+                }
+            } else {
+                active_cb.store(false, Ordering::Relaxed);
+                *slot.borrow_mut() = None;
+                println!("mic:      source casque retirée");
+            }
+        }));
     }
 
     main_loop.run(); // blocks until SIGINT/SIGTERM quits it
+    drop(dynamic_guard);
+    drop(dynamic_slot);
+    drop(static_sources);
     stop.store(true, Ordering::Relaxed);
     Ok(())
 }

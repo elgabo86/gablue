@@ -169,6 +169,7 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
             desc: "DualSense Haptics (Bluetooth)".to_string(),
             latency_ms: HAPTIC_LATENCY_MS,
         }],
+        Vec::new(),
         None,
         &stop,
     );

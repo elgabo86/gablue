@@ -31,8 +31,13 @@ des manettes Sony lisent/écrivent le même hidraw que les jeux :
   pour suivre le jack et écrit la route HID `0xE0`/le rapport `0x05` ; sans
   exemption cette lecture prend `EAGAIN` pendant le menu (la sortie courante
   n'est pas rejouée).
+- `gablue-ds5usb` (comm `gablue-ds5usb`, posé par `prctl(PR_SET_NAME)`) : micros
+  de la DualSense USB — lit le rapport d'entrée USB `0x01` (octet 54 bit 2 =
+  micro muet par le bouton) et écrit le rapport de sortie `0x02` (route micro
+  `AudioControl`, volume micro) ; sans exemption la lecture prend `EAGAIN`
+  pendant le menu.
 
-Le programme BPF `gpad-gate.bpf.c` exempte ces trois `comm` par comparaison
+Le programme BPF `gpad-gate.bpf.c` exempte ces quatre `comm` par comparaison
 exacte (`bpf_get_current_comm`) **avant** la vérification des cibles : aucune
 place consommée dans le tableau `exempt` par pid (MAX_EXEMPT 4), survit aux
 redémarrages du sink et couvre aussi le mode souris. Ne pas renommer ces

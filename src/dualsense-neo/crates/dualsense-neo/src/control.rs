@@ -70,9 +70,15 @@ const MIC_MUTE_LED_CONTROL_ENABLE: u8 = 1 << 0;
 const POWER_SAVE_CONTROL_ENABLE: u8 = 1 << 1;
 const AUDIO_CONTROL2_ENABLE: u8 = 1 << 7;
 
-// audio_control: bits 5..4 select the output path.
+// audio_control: bits 1..0 select the microphone route (same over USB and BT :
+// 0 = auto, 1 = micro interne, 2 = micro casque, 3 = muet/désactivé), bits 5..4
+// select the output path.
 //   0 = L-R-X   1 = L-L-X   2 = L-L-R   3 = X-X-R
 const OUTPUT_PATH_SHIFT: u8 = 4;
+pub const MIC_SELECT_AUTO: u8 = 0;
+pub const MIC_SELECT_INTERNAL: u8 = 1;
+pub const MIC_SELECT_EXTERNAL: u8 = 2;
+const MIC_SELECT_MASK: u8 = 0x03;
 const PATH_STEREO_HEADSET: u8 = 0; // L-R-X: stereo to the jack
 const PATH_SPEAKER: u8 = 3; // X-X-R: internal speaker
 
@@ -138,7 +144,13 @@ pub fn routing(seq: u8, target: Target, volume: u8, pre_gain: u8) -> Result<Vec<
 /// the kernel `hid-playstation` driver (physical mute button), so this report
 /// deliberately leaves `POWER_SAVE_CONTROL_ENABLE` and
 /// `MIC_MUTE_LED_CONTROL_ENABLE` clear and never writes the mute bit or LED.
-pub fn routing_audio(seq: u8, target: Target, volume: u8, pre_gain: u8) -> Result<Vec<u8>> {
+pub fn routing_audio(
+    seq: u8,
+    target: Target,
+    volume: u8,
+    pre_gain: u8,
+    mic_select: u8,
+) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; REPORT_SIZE];
     buf[0] = REPORT_ID;
     buf[1] = (seq & 0x0F) << 4;
@@ -152,7 +164,7 @@ pub fn routing_audio(seq: u8, target: Target, volume: u8, pre_gain: u8) -> Resul
         Target::Speaker => PATH_SPEAKER,
         Target::Headset => PATH_STEREO_HEADSET,
     };
-    buf[AUDIO_CONTROL] = path << OUTPUT_PATH_SHIFT;
+    buf[AUDIO_CONTROL] = (path << OUTPUT_PATH_SHIFT) | (mic_select & MIC_SELECT_MASK);
 
     buf[HEADPHONE_VOLUME] = scale(volume, HEADPHONE_VOLUME_MAX);
     buf[SPEAKER_VOLUME] = scale(volume, SPEAKER_VOLUME_PS5_MAX);

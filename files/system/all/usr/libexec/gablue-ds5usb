@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Micros de la DualSense USB (Gablue).
+
+La DualSense USB expose un seul flux de capture ALSA (2 canaux), mais son
+firmware sait router le micro actif par le champ AudioControl du rapport de
+sortie HID (bits 0-1 : 0 auto, 1 micro interne, 2 micro casque ; mêmes bits
+sur USB et Bluetooth). Côté UCM, le profil `Default (Headphones, Headset)`
+(quand un casque avec micro est branché) n'expose qu'une source « Headset » et
+le profil `Mic` qu'une source « Mic », jamais les deux à la fois.
+
+Ce daemon, quand le casque micro est branché :
+- crée une seconde source PipeWire `dualsense_usb_internal_mic` (remap de la
+  source ALSA brute, mono) décrite « DualSense Internal Microphone (USB) », à
+  côté de la source ALSA « DualSense Headset Microphone (USB) » ;
+- surveille la source choisie par défaut dans Plasma et les captures actives ;
+- envoie au HID USB le rapport de sortie 0x02 (48 octets en fil pour la
+  DualSense, 64 pour l'Edge) avec valid_flag0 = 0xC0 (AudioControl + volume
+  micro), mic_volume = 0x40 (100 %) et AudioControl = chemin de sortie courant
+  (casque ou haut-parleur, pour ne pas casser la sortie) | route micro
+  (1 = interne, 2 = casque, 0 = auto, 3 = désactivé) ;
+- lit le rapport d'entrée 0x01 (status[1] bit 2 = micro muet par le bouton) :
+  bouton éteint → route 3 + mic_volume 0 (coupe aussi le micro du casque) ;
+- quand le casque micro est retiré (source UCM Headset disparue), décharge la
+  source remap et remet la route micro en auto.
+
+Rappel : la sortie audio (haut-parleur/casque) reste gérée par le kernel
+hid-playstation et le script WirePlumber 62-gablue-dualsense-jack ; ce daemon
+ne touche que les champs micro d'AudioControl, volume micro et la route micro
+(LED/lumière non touchées). License MIT.
+"""
+
+import argparse
+import ctypes
+import errno
+import glob
+import logging
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+log = logging.getLogger("gablue-ds5usb")
+
+REMAP_NAME = "dualsense_usb_internal_mic"
+INT_DESC = "DualSense Internal Microphone (USB)"
+USB_DS5_PRODUCTS = (0x0CE6, 0x0DF2)
+POLL_S = 0.15
+RESEND_S = 1.0
+
+# Rapport de sortie USB : report_id 0x02 + payload 47 o (48 o fil) pour la
+# DualSense (0x0CE6), payload 63 o (64 o fil) pour l'Edge (0x0DF2).
+VALID_FLAG0_AUDIO_CONTROL_ENABLE = 0x80
+VALID_FLAG0_MIC_VOLUME_ENABLE = 0x40
+MIC_VOLUME_OFFSET = 7  # report_id[0] + common.mic_volume (offset 6)
+AUDIO_CONTROL_OFFSET = 8  # report_id[0] + common.audio_control (offset 7)
+MIC_VOLUME_MAX = 0x40  # 0..64, niveau 100 % (DualSenseClient)
+PATH_HEADPHONES = 0x00
+PATH_SPEAKER = 0x30
+MIC_SELECT_AUTO = 0
+MIC_SELECT_INTERNAL = 1
+MIC_SELECT_EXTERNAL = 2
+MIC_SELECT_DISABLED = 3
+
+PR_SET_NAME = 15
+
+
+def _set_process_name(name=b"gablue-ds5usb"):
+    """Nom de processus (comm) exempté par le gate BPF de gablue-pad."""
+    try:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        libc.prctl(PR_SET_NAME, ctypes.c_char_p(name), 0, 0, 0)
+    except OSError:
+        pass
+
+
+def pactl(args, check=True):
+    env = dict(os.environ, LC_ALL="C")
+    result = subprocess.run(
+        ["pactl", *args], capture_output=True, text=True, timeout=5, env=env
+    )
+    if check and result.returncode != 0:
+        raise RuntimeError(
+            "pactl %s a échoué : %s"
+            % (" ".join(args), (result.stderr or result.stdout).strip())
+        )
+    return result.stdout
+
+
+def find_hidraw():
+    for path in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            with open(os.path.join(path, "device", "uevent")) as stream:
+                uevent = dict(
+                    line.strip().split("=", 1)
+                    for line in stream
+                    if "=" in line
+                )
+        except OSError:
+            continue
+        if uevent.get("DRIVER") != "playstation":
+            continue
+        parts = uevent.get("HID_ID", "").split(":")
+        if len(parts) != 3:
+            continue
+        try:
+            bus, vid, pid = (int(part, 16) for part in parts)
+        except ValueError:
+            continue
+        if bus == 0x0003 and vid == 0x054C and pid in USB_DS5_PRODUCTS:
+            return "/dev/" + os.path.basename(path), pid
+    return None, None
+
+
+def list_sources():
+    """[(index, node.name)]"""
+    out = pactl(["list", "short", "sources"])
+    res = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            res.append((parts[0].strip(), parts[1].strip()))
+    return res
+
+
+def list_modules():
+    """[(id, line)] pour module-remap-source."""
+    out = pactl(["list", "short", "modules"])
+    res = []
+    for line in out.splitlines():
+        parts = line.split("\t", 2)
+        if len(parts) >= 2 and parts[1].strip() == "module-remap-source":
+            res.append((parts[0].strip(), parts[2] if len(parts) > 2 else ""))
+    return res
+
+
+def remap_module():
+    for mod_id, args in list_modules():
+        if f"source_name={REMAP_NAME}" in args:
+            return mod_id, args
+    return None, ""
+
+
+def unload_remap():
+    mod_id, _ = remap_module()
+    if mod_id:
+        pactl(["unload-module", mod_id], check=False)
+
+
+def load_remap(raw_source):
+    props = (
+        f"""source_properties='device.description="{INT_DESC}" """
+        """node.virtual="false" device.icon_name="audio-input-microphone" """
+        """priority.session=1600'"""
+    )
+    out = pactl(
+        [
+            "load-module",
+            "module-remap-source",
+            f"master={raw_source}",
+            f"source_name={REMAP_NAME}",
+            "channels=1",
+            "channel_map=mono",
+            "master_channel_map=front-left",
+            "remix=1",
+            props,
+        ]
+    ).strip()
+    lines = out.splitlines()
+    mod_id = lines[-1].strip() if lines else ""
+    if not mod_id.isdigit():
+        raise RuntimeError(f"module-remap-source: id invalide ({out!r})")
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if any(name == REMAP_NAME for _, name in list_sources()):
+            return mod_id
+        time.sleep(0.02)
+    pactl(["unload-module", mod_id], check=False)
+    raise RuntimeError(f"source {REMAP_NAME} absente après module-remap-source")
+
+
+def parse_source_outputs():
+    """Liste de dicts des flux de capture."""
+    out = pactl(["list", "source-outputs"])
+    res = []
+    for block in out.split("Source Output #")[1:]:
+        head = block.splitlines()[0] if block.splitlines() else ""
+        so_id = head.split()[0] if head else ""
+        src = re.search(r"^\tSource: (\d+)$", block, re.M)
+        owner = re.search(r"^\tOwner Module: (\d+)$", block, re.M)
+        res.append(
+            {
+                "id": so_id,
+                "source": src.group(1) if src else None,
+                "owner": owner.group(1) if owner else None,
+                "corked": "Corked: yes" in block,
+            }
+        )
+    return res
+
+
+def output_path_bits():
+    """Chemin de sortie courant (casque vs haut-parleur) d'après le profil UCM."""
+    try:
+        out = pactl(["list", "cards"])
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return PATH_HEADPHONES
+    for block in out.split("Card #")[1:]:
+        if "DualSense" not in block:
+            continue
+        prof = re.search(r"^\tActive Profile: (.+)$", block, re.M)
+        if prof:
+            name = prof.group(1)
+            if "Headphones" in name:
+                return PATH_HEADPHONES
+            if "Speaker" in name:
+                return PATH_SPEAKER
+    return PATH_HEADPHONES
+
+
+class UsbDs5:
+    def __init__(self, path, pid):
+        self.path = path
+        self.pid = pid
+        # DualSense CE6 : 48 octets en fil ; Edge DF2 : 64.
+        self.report_size = 48 if pid == 0x0CE6 else 64
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        # État du bouton micro : None tant que le premier rapport d'entrée
+        # n'a pas été lu, False = LED allumée / micro actif, True = muet.
+        self.mic_muted = None
+
+    def alive(self):
+        return os.path.exists(self.path)
+
+    def poll_input(self):
+        """Draine les rapports d'entrée USB et lit status[1] bit 2 (micro muté).
+
+        Rapport d'entrée 0x01 USB (64 o) : report_id[0], common[1..] ;
+        status[1] est à l'octet brut 54 (DSClient InputReport offset 1 + 53),
+        bit 2 = MIC_MUTE (0x04).
+        """
+        while True:
+            try:
+                data = os.read(self.fd, 128)
+            except BlockingIOError:
+                break
+            except OSError as err:
+                if err.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    break
+                raise
+            if not data:
+                break
+            if len(data) >= 55 and data[0] == 0x01:
+                muted = bool(data[54] & 0x04)
+                if self.mic_muted is None or muted != self.mic_muted:
+                    self.mic_muted = muted
+
+    def send_route(self, mic_select, path_bits, quiet=False, muted=None):
+        buf = bytearray(self.report_size)
+        buf[0] = 0x02
+        buf[1] = (
+            VALID_FLAG0_AUDIO_CONTROL_ENABLE | VALID_FLAG0_MIC_VOLUME_ENABLE
+        )
+        buf[MIC_VOLUME_OFFSET] = 0 if muted else MIC_VOLUME_MAX
+        buf[AUDIO_CONTROL_OFFSET] = path_bits | (mic_select & 0x03)
+        written = os.write(self.fd, bytes(buf))
+        if written != len(buf):
+            raise OSError(errno.EIO, f"écriture HID partielle {written}/{len(buf)}")
+        (log.debug if quiet else log.info)(
+            "route micro USB -> %s%s (audio_control=0x%02x)",
+            {0: "auto", 1: "interne", 2: "casque", 3: "désactivé"}.get(
+                mic_select, "?"
+            ),
+            " [bouton micro éteint]" if muted else "",
+            buf[AUDIO_CONTROL_OFFSET],
+        )
+
+    def close(self):
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Micros DualSense USB (Gablue)")
+    parser.add_argument("--exit-on-disconnect", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(levelname)s %(message)s",
+    )
+    _set_process_name()
+
+    stop = {"flag": False}
+
+    def _stop(signum, frame):
+        stop["flag"] = True
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    hidraw = None
+    pid = None
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and not stop["flag"]:
+        hidraw, pid = find_hidraw()
+        if hidraw:
+            break
+        time.sleep(0.1)
+    if not hidraw:
+        log.warning("Aucune DualSense USB (054c:0ce6/0df2) trouvée")
+        return 1
+
+    try:
+        dev = UsbDs5(hidraw, pid)
+    except OSError as err:
+        log.warning("Ouverture %s impossible : %s", hidraw, err)
+        return 1
+    log.info("DualSense USB sur %s (rapport %d o)", hidraw, dev.report_size)
+    unload_remap()
+    mod_id = None
+    raw_source = None
+    last_sel = None
+    last_muted = None
+    last_path = None
+    last_sent = 0.0
+    last_any = MIC_SELECT_AUTO
+    try:
+        while not stop["flag"]:
+            if args.exit_on_disconnect and not dev.alive():
+                log.info("Hidraw disparu : %s", dev.path)
+                break
+            try:
+                dev.poll_input()
+                sources = list_sources()
+                names = {idx: name for idx, name in sources}
+                raw_tuple = next(
+                    (
+                        (idx, name)
+                        for idx, name in sources
+                        if "DualSense" in name
+                        and "Default__Headset__source" in name
+                    ),
+                    None,
+                )
+                if raw_tuple is None:
+                    # Casque micro absent (ou carte masquée en BT) : une seule
+                    # source UCM (micro interne) ; rien à remapper.
+                    if mod_id is not None:
+                        log.info("micro casque retiré - source interne remap déchargée")
+                        unload_remap()
+                        mod_id = None
+                        raw_source = None
+                    target_sel = MIC_SELECT_DISABLED if dev.mic_muted else MIC_SELECT_AUTO
+                    if (
+                        target_sel != last_sel
+                        or dev.mic_muted != last_muted
+                        or (
+                            not dev.mic_muted
+                            and dev.mic_muted is not None
+                            and last_sel is not None
+                            and last_sel != MIC_SELECT_AUTO
+                        )
+                    ):
+                        path = output_path_bits()
+                        dev.send_route(
+                            target_sel, path, muted=bool(dev.mic_muted)
+                        )
+                        last_sel = target_sel
+                        last_muted = dev.mic_muted
+                        last_path = path
+                        last_sent = time.monotonic()
+                    time.sleep(POLL_S)
+                    continue
+
+                raw_idx, raw_source = raw_tuple
+                existing_id, existing_args = remap_module()
+                remap_idx = next(
+                    (idx for idx, name in sources if name == REMAP_NAME), None
+                )
+                if (
+                    existing_id is None
+                    or remap_idx is None
+                    or f"master={raw_source}" not in existing_args
+                ):
+                    if existing_id is not None:
+                        pactl(["unload-module", existing_id], check=False)
+                    mod_id = load_remap(raw_source)
+                    log.info(
+                        "source interne ajoutée (module %s, master %s)",
+                        mod_id,
+                        raw_source,
+                    )
+                    sources = list_sources()
+                    remap_idx = next(
+                        (idx for idx, name in sources if name == REMAP_NAME), None
+                    )
+                else:
+                    mod_id = existing_id
+
+                # Captures actives (hors flux interne du remap qui alimente le
+                # master) et source par défaut choisie dans Plasma.
+                int_active = False
+                ext_active = False
+                for so in parse_source_outputs():
+                    if so["corked"] or so["source"] is None:
+                        continue
+                    if so["source"] == remap_idx:
+                        int_active = True
+                    elif (
+                        so["source"] == raw_idx
+                        and so["owner"] != mod_id
+                    ):
+                        ext_active = True
+                try:
+                    default_src = pactl(["get-default-source"]).strip()
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    default_src = ""
+                if int_active and not ext_active:
+                    select = MIC_SELECT_INTERNAL
+                elif ext_active and not int_active:
+                    select = MIC_SELECT_EXTERNAL
+                elif default_src == REMAP_NAME:
+                    # Priorité au choix par défaut dans Plasma quand les deux
+                    # sources ont un flux (vu-mètres de l'applet) ou aucun.
+                    select = MIC_SELECT_INTERNAL
+                elif raw_source and default_src == raw_source:
+                    select = MIC_SELECT_EXTERNAL
+                elif int_active and ext_active:
+                    select = last_any or MIC_SELECT_AUTO
+                else:
+                    select = MIC_SELECT_AUTO
+                if select != MIC_SELECT_AUTO:
+                    last_any = select
+                if dev.mic_muted is True:
+                    # Bouton micro éteint : couper aussi le micro du casque
+                    # (route désactivée + volume micro 0 ; le kernel gère en
+                    # plus power_save_control MIC_MUTE pour le micro interne).
+                    select = MIC_SELECT_DISABLED
+                now = time.monotonic()
+                changed = (
+                    select != last_sel
+                    or dev.mic_muted != last_muted
+                )
+                if changed or (
+                    select != MIC_SELECT_AUTO and now - last_sent >= RESEND_S
+                ):
+                    path = output_path_bits()
+                    path_changed = path != last_path
+                    dev.send_route(
+                        select,
+                        path,
+                        quiet=not (changed or path_changed),
+                        muted=bool(dev.mic_muted),
+                    )
+                    last_sel = select
+                    last_muted = dev.mic_muted
+                    last_path = path
+                    last_sent = now
+            except (OSError, RuntimeError, subprocess.SubprocessError) as err:
+                if not dev.alive():
+                    log.info("DualSense USB déconnectée : %s", err)
+                    break
+                log.debug("boucle : %s", err)
+            time.sleep(POLL_S)
+        return 0
+    finally:
+        unload_remap()
+        dev.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
