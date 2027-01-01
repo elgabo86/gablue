@@ -26,7 +26,8 @@ use wayland_protocols_plasma::screencast::v1::client::zkde_screencast_unstable_v
 
 #[derive(Clone, Debug)]
 pub enum KwinMode {
-    /// Sortie physique existante (première sortie non virtuelle).
+    /// Sortie physique existante : la primaire du bureau (KScreen), repli
+    /// première sortie non virtuelle.
     Physical,
     /// Session hors écran créée par gremote-session@ : sortie « Virtual-0 ».
     Virtual,
@@ -351,17 +352,28 @@ impl Worker {
             .iter()
             .find_map(|(_, o, name)| name.clone().map(|n| (n, o.clone())));
         match self.config.mode {
-            KwinMode::Physical => self
-                .state
-                .outputs
-                .iter()
-                .filter_map(|(_, o, name)| {
-                    name.clone()
-                        .filter(|n| !n.starts_with("Virtual"))
-                        .map(|n| (n, o.clone()))
-                })
-                .next()
-                .or(first_any),
+            KwinMode::Physical => {
+                let primary = crate::output::primary_name();
+                if let Some(name) = primary.as_deref() {
+                    if let Some(hit) = self.state.outputs.iter().find_map(|(_, o, n)| {
+                        n.as_deref()
+                            .filter(|n| *n == name && !n.starts_with("Virtual"))
+                            .map(|n| (n.to_string(), o.clone()))
+                    }) {
+                        return Some(hit);
+                    }
+                }
+                self.state
+                    .outputs
+                    .iter()
+                    .filter_map(|(_, o, name)| {
+                        name.clone()
+                            .filter(|n| !n.starts_with("Virtual"))
+                            .map(|n| (n, o.clone()))
+                    })
+                    .next()
+                    .or(first_any)
+            }
             KwinMode::Virtual => self
                 .state
                 .outputs

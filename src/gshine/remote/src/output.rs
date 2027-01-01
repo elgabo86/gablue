@@ -19,6 +19,37 @@ fn kscreen_json() -> Result<serde_json::Value, String> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("JSON kscreen : {}", e))
 }
 
+/// Nom de la sortie primaire du bureau (`priority == 1` dans KScreen parmi
+/// les sorties actives). Sert à choisir l'écran capturé quand il y en a
+/// plusieurs : l'ordre du registre Wayland n'a rien à voir avec la primaire.
+pub fn primary_name() -> Option<String> {
+    let doc = kscreen_json().ok()?;
+    primary_from_json(&doc)
+}
+
+fn primary_from_json(doc: &serde_json::Value) -> Option<String> {
+    let outputs = doc.get("outputs")?.as_array()?;
+    let enabled_primary = outputs.iter().find(|o| {
+        o.get("priority").and_then(|v| v.as_u64()) == Some(1)
+            && o.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)
+            && o
+                .get("replicationSource")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                == 0
+    });
+    let chosen = enabled_primary.or_else(|| {
+        outputs.iter().find(|o| {
+            o.get("priority").and_then(|v| v.as_u64()) == Some(1)
+                && o.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true)
+        })
+    })?;
+    chosen
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
 fn find_mode_id(doc: &serde_json::Value, name: &str, w: u32, h: u32) -> Option<String> {
     let outputs = doc.get("outputs")?.as_array()?;
     let output = outputs
@@ -98,4 +129,33 @@ pub fn resize_virtual(name: &str, w: u32, h: u32) -> Result<(), String> {
         return Err(format!("échec du changement de mode {} sur {}", id, name));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sortie_primaire_par_priorite_kscreen() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"outputs":[
+                {"name":"HDMI-A-1","enabled":true,"priority":2,"replicationSource":0},
+                {"name":"DP-1","enabled":true,"priority":1,"replicationSource":0}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(primary_from_json(&doc).as_deref(), Some("DP-1"));
+    }
+
+    #[test]
+    fn primaire_ignore_sortie_desactivee_et_clone() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"outputs":[
+                {"name":"DP-2","enabled":false,"priority":1,"replicationSource":0},
+                {"name":"DP-1","enabled":true,"priority":2,"replicationSource":0}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(primary_from_json(&doc), None);
+    }
 }

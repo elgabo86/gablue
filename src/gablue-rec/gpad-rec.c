@@ -563,6 +563,295 @@ static enum AVPixelFormat pix_du_fourcc(uint32_t f)
     }
 }
 
+/* Nom DRM d'un type de connecteur, tel que le kernel le nomme dans sysfs et
+ * que KScreen/KWin l'affichent (DP-1, HDMI-A-1, eDP-1…). */
+static const char *connecteur_type_nom(uint32_t t)
+{
+    switch (t) {
+    case DRM_MODE_CONNECTOR_VGA: return "VGA";
+    case DRM_MODE_CONNECTOR_DVII: return "DVI-I";
+    case DRM_MODE_CONNECTOR_DVID: return "DVI-D";
+    case DRM_MODE_CONNECTOR_DVIA: return "DVI-A";
+    case DRM_MODE_CONNECTOR_Composite: return "Composite";
+    case DRM_MODE_CONNECTOR_SVIDEO: return "SVIDEO";
+    case DRM_MODE_CONNECTOR_LVDS: return "LVDS";
+    case DRM_MODE_CONNECTOR_Component: return "Component";
+    case DRM_MODE_CONNECTOR_9PinDIN: return "DIN";
+    case DRM_MODE_CONNECTOR_DisplayPort: return "DP";
+    case DRM_MODE_CONNECTOR_HDMIA: return "HDMI-A";
+    case DRM_MODE_CONNECTOR_HDMIB: return "HDMI-B";
+    case DRM_MODE_CONNECTOR_TV: return "TV";
+    case DRM_MODE_CONNECTOR_eDP: return "eDP";
+    case DRM_MODE_CONNECTOR_VIRTUAL: return "Virtual";
+    case DRM_MODE_CONNECTOR_DSI: return "DSI";
+    case DRM_MODE_CONNECTOR_DPI: return "DPI";
+    case DRM_MODE_CONNECTOR_WRITEBACK: return "Writeback";
+    case DRM_MODE_CONNECTOR_USB: return "USB";
+    default: return "";
+    }
+}
+
+/* Valeur entière d'une propriété atomique d'un objet DRM (CRTC_ID d'un
+ * connecteur, type d'une plane). 1 = trouvée. */
+static int prop_entier(int card, uint32_t objet, uint32_t type, const char *nom,
+                       uint64_t *valeur)
+{
+    drmModeObjectProperties *pr = drmModeObjectGetProperties(card, objet, type);
+    if (!pr)
+        return 0;
+    int ok = 0;
+    for (uint32_t j = 0; j < pr->count_props && !ok; j++) {
+        drmModePropertyRes *p = drmModeGetProperty(card, pr->props[j]);
+        if (!p)
+            continue;
+        if (!strcmp(p->name, nom)) {
+            *valeur = pr->prop_values[j];
+            ok = 1;
+        }
+        drmModeFreeProperty(p);
+    }
+    drmModeFreeObjectProperties(pr);
+    return ok;
+}
+
+/* Valeur de `"clé"` au PREMIER NIVEAU de l'objet [deb, fin) du JSON de
+ * kscreen-doctor : les sous-objets et tableaux (modes…) sont sautés, car ils
+ * portent eux-mêmes un « name » (celui du mode) avant celui de la sortie.
+ * Pointeur sur le début de la valeur, NULL si absente. */
+static const char *json_valeur(const char *deb, const char *fin, const char *cle)
+{
+    int prof = 0;
+    const char *p = deb;
+    size_t lcle = strlen(cle);
+    if (p < fin && *p == '{')
+        p++;
+    while (p < fin) {
+        char c = *p;
+        if (c == '"') {
+            const char *q = strchr(p + 1, '"');
+            if (!q || q >= fin)
+                return NULL;
+            if (prof == 0 && (size_t)(q - (p + 1)) == lcle &&
+                !strncmp(p + 1, cle, lcle)) {
+                const char *v = q + 1;
+                while (v < fin && (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r'))
+                    v++;
+                if (v < fin && *v == ':') {
+                    v++;
+                    while (v < fin && (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r'))
+                        v++;
+                    return v < fin ? v : NULL;
+                }
+            }
+            p = q + 1;
+            continue;
+        }
+        if (c == '{' || c == '[') {
+            prof++;
+        } else if (c == '}' || c == ']') {
+            if (prof == 0)
+                break;
+            prof--;
+        }
+        p++;
+    }
+    return NULL;
+}
+
+static int json_entier(const char *deb, const char *fin, const char *cle, long *valeur)
+{
+    const char *v = json_valeur(deb, fin, cle);
+    if (!v)
+        return 0;
+    char *e;
+    long n = strtol(v, &e, 10);
+    if (e == v || e > fin)
+        return 0;
+    *valeur = n;
+    return 1;
+}
+
+static int json_chaine(const char *deb, const char *fin, const char *cle, char *sortie, size_t len)
+{
+    const char *v = json_valeur(deb, fin, cle);
+    if (!v || *v != '"')
+        return 0;
+    v++;
+    const char *q = strchr(v, '"');
+    if (!q || q >= fin)
+        return 0;
+    size_t n = (size_t)(q - v);
+    if (n >= len)
+        return 0;
+    memcpy(sortie, v, n);
+    sortie[n] = 0;
+    return 1;
+}
+
+/* Nom de la sortie primaire du bureau : `priority == 1` dans
+ * `kscreen-doctor -j` parmi les sorties actives (un clone éventuel est
+ * écarté). C'est le seul endroit où KDE expose le choix « écran principal ».
+ * 0 si KScreen est indisponible (console, gamescope) : l'appelant garde son
+ * repli. */
+static int sortie_primaire(char *nom, size_t len)
+{
+    nom[0] = 0;
+    /* `timeout` : kscreen-doctor ne doit jamais figer le démon si le compositeur
+     * ne répond pas (même principe que les clients shell de la socket). */
+    FILE *f = popen("timeout 2s kscreen-doctor -j 2>/dev/null", "r");
+    if (!f)
+        return 0;
+    char *json = NULL;
+    size_t taille = 0, cap = 0;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        if (taille + n + 1 > cap) {
+            cap = (taille + n + 1) * 2;
+            char *p = realloc(json, cap);
+            if (!p) {
+                free(json);
+                pclose(f);
+                return 0;
+            }
+            json = p;
+        }
+        memcpy(json + taille, buf, n);
+        taille += n;
+    }
+    int st = pclose(f);
+    if (!json || st != 0) {
+        free(json);
+        return 0;
+    }
+    json[taille] = 0;
+
+    int trouve_clone = 0;
+    for (char *p = strstr(json, "\"priority\""); p;
+         p = strstr(p + 1, "\"priority\"")) {
+        char *q = p + strlen("\"priority\"");
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r')
+            q++;
+        if (*q != ':')
+            continue;
+        q++;
+        char *e;
+        long prio = strtol(q, &e, 10);
+        if (e == q || prio != 1)
+            continue;
+        /* Délimite l'objet { … } qui contient cette priorité. */
+        int prof = 0;
+        char *deb = NULL;
+        for (char *r = p; r >= json; r--) {
+            if (*r == '}') {
+                prof++;
+            } else if (*r == '{') {
+                if (prof == 0) {
+                    deb = r;
+                    break;
+                }
+                prof--;
+            }
+        }
+        if (!deb)
+            continue;
+        prof = 0;
+        char *fin = NULL;
+        for (char *r = p; *r; r++) {
+            if (*r == '{') {
+                prof++;
+            } else if (*r == '}') {
+                if (prof == 0) {
+                    fin = r;
+                    break;
+                }
+                prof--;
+            }
+        }
+        if (!fin)
+            continue;
+        long actif = 1, clone = 0;
+        json_entier(deb, fin, "enabled", &actif);
+        json_entier(deb, fin, "replicationSource", &clone);
+        if (!actif)
+            continue;
+        char candidat[64];
+        if (!json_chaine(deb, fin, "name", candidat, sizeof candidat))
+            continue;
+        if (clone == 0) {
+            snprintf(nom, len, "%s", candidat);
+            free(json);
+            return 1;
+        }
+        if (!trouve_clone) {
+            snprintf(nom, len, "%s", candidat);
+            trouve_clone = 1;
+        }
+    }
+    free(json);
+    return nom[0] != 0;
+}
+
+/* CRTC du connecteur `nom` (DP-1, HDMI-A-1…) tel que KScreen le nomme :
+ * propriété atomique CRTC_ID (vérité sous KWin atomique), repli encoder_id
+ * legacy. 0 si absent ou écran débranché. */
+static uint32_t crtc_du_connecteur(int card, const char *nom)
+{
+    drmModeRes *res = drmModeGetResources(card);
+    if (!res)
+        return 0;
+    uint32_t crtc = 0;
+    for (int i = 0; i < res->count_connectors && !crtc; i++) {
+        uint32_t id = res->connectors[i];
+        drmModeConnector *co = drmModeGetConnector(card, id);
+        if (!co)
+            continue;
+        char cn[64];
+        snprintf(cn, sizeof cn, "%s-%u", connecteur_type_nom(co->connector_type),
+                 co->connector_type_id);
+        if (!strcmp(cn, nom) && co->connection == DRM_MODE_CONNECTED) {
+            uint64_t v = 0;
+            if (prop_entier(card, id, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID", &v) && v)
+                crtc = (uint32_t)v;
+            if (!crtc && co->encoder_id) {
+                drmModeEncoder *enc = drmModeGetEncoder(card, co->encoder_id);
+                if (enc) {
+                    crtc = enc->crtc_id;
+                    drmModeFreeEncoder(enc);
+                }
+            }
+        }
+        drmModeFreeConnector(co);
+    }
+    drmModeFreeResources(res);
+    return crtc;
+}
+
+/* Plane PRIMAIRE active du CRTC donné : ce qui porte le bureau scanné. */
+static uint32_t plane_primaire(int card, uint32_t crtc)
+{
+    if (!crtc)
+        return 0;
+    drmModePlaneRes *pr = drmModeGetPlaneResources(card);
+    if (!pr)
+        return 0;
+    uint32_t trouve = 0;
+    for (uint32_t i = 0; i < pr->count_planes && !trouve; i++) {
+        drmModePlane *pl = drmModeGetPlane(card, pr->planes[i]);
+        if (!pl)
+            continue;
+        uint32_t id = pl->plane_id;
+        uint64_t type = 0;
+        if (pl->crtc_id == crtc && pl->fb_id &&
+            prop_entier(card, id, DRM_MODE_OBJECT_PLANE, "type", &type) &&
+            type == DRM_PLANE_TYPE_PRIMARY)
+            trouve = id;
+        drmModeFreePlane(pl);
+    }
+    drmModeFreePlaneResources(pr);
+    return trouve;
+}
+
 static int capture_ouvre(struct capture *c, const char *card)
 {
     memset(c, 0, sizeof *c);
@@ -586,15 +875,41 @@ static int capture_ouvre(struct capture *c, const char *card)
      * illisible alors que la plane est bien active (constaté 21/11/2026). */
     drmSetClientCap(c->card, DRM_CLIENT_CAP_ATOMIC, 1);
 
-    drmModePlaneRes *res = drmModeGetPlaneResources(c->card);
-    if (!res) { logx("GetPlaneResources: %s", strerror(errno)); return -1; }
-    for (uint32_t i = 0; i < res->count_planes && !c->plane; i++) {
-        drmModePlane *pl = drmModeGetPlane(c->card, res->planes[i]);
-        if (!pl) continue;
-        if (pl->fb_id) c->plane = pl->plane_id;
-        drmModeFreePlane(pl);
+    /* Choix de l'écran capturé : la sortie PRIMAIRE du bureau (KDE/KScreen)
+     * quand elle est connue, pas la première plane active dans l'ordre du
+     * registre DRM — avec deux écrans allumés cet ordre n'a rien à voir avec
+     * l'écran principal. Repli : une plane PRIMAIRE active, puis l'ancien
+     * comportement (première plane active). */
+    char primaire[64];
+    if (sortie_primaire(primaire, sizeof primaire)) {
+        uint32_t crtc_prim = crtc_du_connecteur(c->card, primaire);
+        if (crtc_prim)
+            c->plane = plane_primaire(c->card, crtc_prim);
+        if (c->plane)
+            logx("écran primaire %s (crtc %u) → plane %u", primaire, crtc_prim, c->plane);
+        else
+            logx("écran primaire %s : plane primaire introuvable (crtc %u)", primaire,
+                 crtc_prim);
     }
-    drmModeFreePlaneResources(res);
+    if (!c->plane) {
+        drmModePlaneRes *res = drmModeGetPlaneResources(c->card);
+        if (!res) { logx("GetPlaneResources: %s", strerror(errno)); return -1; }
+        uint32_t quelconque = 0;
+        for (uint32_t i = 0; i < res->count_planes && !c->plane; i++) {
+            drmModePlane *pl = drmModeGetPlane(c->card, res->planes[i]);
+            if (!pl) continue;
+            if (pl->fb_id) {
+                uint64_t type = 0;
+                if (!quelconque) quelconque = pl->plane_id;
+                if (prop_entier(c->card, pl->plane_id, DRM_MODE_OBJECT_PLANE, "type", &type) &&
+                    type == DRM_PLANE_TYPE_PRIMARY)
+                    c->plane = pl->plane_id;
+            }
+            drmModeFreePlane(pl);
+        }
+        if (!c->plane) c->plane = quelconque;
+        drmModeFreePlaneResources(res);
+    }
     if (!c->plane) { logx("aucune plane active"); return -1; }
 
     drmModePlane *pl = drmModeGetPlane(c->card, c->plane);

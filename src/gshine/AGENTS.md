@@ -55,8 +55,10 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   `settings.rs`, `auth.rs` (jeton/`constant_eq`), `util.rs`. Gshine ne
   duplique rien : `src/media.rs`/`src/settings.rs` sont de simples réexports.
 - **`gremote-streamd`** (serveur, lancé par `gremote --serve` derrière SSH) :
-  capture KWin par `zkde_screencast_unstable_v1.stream_output` (repli
-  `stream_virtual_output` si aucune sortie), entrée par
+  capture KWin par `zkde_screencast_unstable_v1.stream_output` de la sortie
+  **primaire** (`priority == 1` de `kscreen-doctor -j` ; l'ordre du registre
+  Wayland n'est pas celui des priorités — repli première sortie non virtuelle,
+  puis `stream_virtual_output` si aucune sortie), entrée par
   `org_kde_kwin_fake_input`, WS axum `/ws?token=` lié à `127.0.0.1` seulement
   (auth jeton éphémère en temps constant), audio Opus capturé sur le moniteur
   du puits par défaut, presse-papiers texte bidirectionnel `wl-paste`/`wl-copy`

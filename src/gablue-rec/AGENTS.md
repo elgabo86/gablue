@@ -72,6 +72,16 @@ poll plane.fb_id (500 µs)                       ← pas de minuteur : la vérit
                  └─ replay : anneau de segments MPEG-TS de ~1 s, sauvegarde = remux `-c copy`
 ```
 
+- **Écran capturé : la sortie PRIMAIRE du bureau** (choix KDE/KScreen), pas la
+  première plane active dans l'ordre du registre DRM — avec deux écrans
+  allumés, cet ordre n'a rien à voir avec l'écran principal. `kscreen-doctor -j`
+  donne la sortie de `priority == 1` (sorties actives, clone écarté), mappée au
+  connecteur DRM par nom (`DP-1`, `HDMI-A-1`… via `connecteur_type_id`), à son
+  CRTC (propriété atomique `CRTC_ID`, repli `encoder_id`), puis à la plane
+  `DRM_PLANE_TYPE_PRIMARY` active de ce CRTC. Le CRTC retenu sert aussi à la
+  plane du curseur. Repli si KScreen est indisponible (console, gamescope) :
+  première plane PRIMAIRE active, puis première plane active. `kscreen-doctor`
+  est borné par `timeout 2s` pour ne jamais figer le démon.
 - **Un seul pipeline**, deux sorties. Enregistrement et replay ne sont **plus
   exclusifs** : l'anneau tourne et le fichier s'ouvre/ferme à côté.
 - **`fps=AUTO` (défaut) = `flips`** : une frame par changement de scanout, la
