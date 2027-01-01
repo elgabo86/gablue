@@ -90,4 +90,6 @@ done <<'OVERRIDES'
 /usr/share/ublue-os/gablue/kio/konsolerun.desktop /usr/share/kio/servicemenus/konsolerun.desktop
 /usr/share/ublue-os/gablue/udev/99-thinkpad-thresholds-udev.rules /usr/lib/udev/rules.d/99-thinkpad-thresholds-udev.rules
 /usr/share/ublue-os/gablue/selinux/file_contexts.subs_dist /etc/selinux/targeted/contexts/files/file_contexts.subs_dist
+/usr/share/ublue-os/gablue/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin.xz /usr/lib/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin.xz
+/usr/share/ublue-os/gablue/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin.xz /usr/lib/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin.xz
 OVERRIDES

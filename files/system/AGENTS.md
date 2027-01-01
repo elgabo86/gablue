@@ -24,6 +24,10 @@
 - **systemd/** : Timeouts et configuration systemd
 - **yum.repos.d/docker-ce.repo** : Dépôt Docker
 
+## Firmwares MediaTek MT7922 (/usr/share/ublue-os/gablue/firmware/mediatek)
+
+- **WIFI_MT7922_patch_mcu_1_1_hdr.bin.xz**, **WIFI_RAM_CODE_MT7922_1.bin.xz** : blobs Wi-Fi 20261027 de `linux-firmware 20261124-1.fc45`, sources hors chemin de paquet. `post-install` les installe dans `/usr/lib/firmware/mediatek/` après tous les dnf et `finalize` vérifie par `cmp` qu'ils n'ont pas été écrasés. Motif : les firmwares Wi-Fi de `linux-firmware 20261224-1.fc45` (builds 20261202) font décrocher le HIDP de la DualSense Bluetooth ~12 s après le début du flux audio (`bluetoothd: hidp_send_message() BT socket write error: Resource temporarily unavailable (11)` puis `dualsense-neo: hidraw read ... Input/output error`), sur deux manettes et quel que soit le binaire `dualsense-neo` ; les Wi-Fi 20261027 tiennent avec le nouveau firmware BT 20261202 (validé 02/01/2027). Override temporaire à retirer quand MediaTek/`linux-firmware` livrera un blob corrigé — suivi ticket TK-26.
+
 ## WirePlumber (/usr/share/wireplumber)
 
 - **wireplumber.conf.d/51-disable-suspension.conf** : garde éveillées **uniquement** les sorties HDMI/DP (`~alsa_output\..*([Hh][Dd][Mm][Ii]).*`, `session.suspend-timeout-seconds = 0`) — les codecs internes/USB gardent le timeout par défaut pour que les laptops puissent les endormir sur batterie ; les receivers AV ne perdent plus le début du son au réveil (Bazzite `8d41621c`, fix #6316/#6383)

@@ -483,3 +483,16 @@ install -Dm644 /usr/share/ublue-os/gablue/udev/99-thinkpad-thresholds-udev.rules
 # 09/12/2026, IdeaPad7 : impossible d'ajouter le poste dans Gablue Manager).
 install -Dm644 /usr/share/ublue-os/gablue/selinux/file_contexts.subs_dist \
     /etc/selinux/targeted/contexts/files/file_contexts.subs_dist
+
+# Firmwares Wi-Fi MediaTek MT7922 : linux-firmware 20261224 (builds 20261202)
+# fait décrocher le HIDP de la DualSense ~12 s après le début du flux audio
+# (hidp_send_message EAGAIN puis hidraw EIO, dualsense-neo s'arrête). Testé
+# 02/01/2027 : les Wi-Fi 20261027 de linux-firmware 20261124 suffisent, le
+# firmware BT 20261202 peut rester (nouveau BT + anciens Wi-Fi = stable).
+# Sources hors chemin de paquet, reposées ici en dernier ; à retirer quand un
+# firmware Wi-Fi corrigé sera livré (ticket TK-26).
+for firmware in WIFI_MT7922_patch_mcu_1_1_hdr.bin.xz \
+                WIFI_RAM_CODE_MT7922_1.bin.xz; do
+    install -Dm644 "/usr/share/ublue-os/gablue/firmware/mediatek/${firmware}" \
+        "/usr/lib/firmware/mediatek/${firmware}"
+done && unset -v firmware
