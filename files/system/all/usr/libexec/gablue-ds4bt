@@ -438,7 +438,7 @@ class PipeWireSink:
             pass
         props = (
             f"""sink_properties='device.description="{description}" """
-            """device.icon_name="audio-headphones"'"""
+            """node.virtual="false" device.icon_name="audio-headphones"'"""
         )
         result = subprocess.run(
             [
