@@ -9,3 +9,6 @@ Wants=bluetooth.service
 Type=oneshot
 ExecStart=/usr/libexec/gablue-pad/gablue-pad-usb
 # Timer et udev peuvent se chevaucher : le script pose un flock et sort.
+
+[Install]
+WantedBy=multi-user.target

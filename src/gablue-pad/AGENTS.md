@@ -49,7 +49,11 @@ dans `/usr/share/ublue-os/gablue/scripts/killthemall`, exporté au service par
 - `gablue-pad-usb.service` (**système**, oneshot) + `gablue-pad-usb.timer`
   (30 s) + udev `99-gablue-pad-usb.rules` : re-probe le HID USB d'une manette
   Sony resté sans driver après un refus « Duplicate device » (voir « Transport
-  manette » plus bas). Aucun démon, quelques lectures sysfs.
+  manette » plus bas) et rejoue une fois au boot l'événement udev des manettes
+  branchées avant le démarrage pour le cable pairing (voir « Appairage
+  Bluetooth au branchement USB »). Le service est activé au boot
+  (`WantedBy=multi-user.target`, `After=bluetooth.service`) en plus de son
+  timer. Aucun démon, quelques lectures sysfs.
 - `gablue-pad.service` (**utilisateur**, session) : `gpad-trigger /usr/bin/gpad`,
   environne tout le reste (chemins, sons, gate, kwin). Le déclencheur lance
   l'overlay **une fois** en résident et l'ouvre par le socket
@@ -253,7 +257,21 @@ l'image par l'étape `bluez-build` — voir `files/scripts/AGENTS.md`) :
   de feature reports hidraw, sans toucher au pilote `hid-playstation`) ;
 - **toutes les versions DS4** gardent le flux stock `sixaxis` (table `05c4` et
   `09cc` + clones de même PID) ; après `0x13`, le commit `0x14 02` est envoyé
-  en best-effort (exigé par certains clones, ignoré par une vraie DS4).
+  en best-effort (exigé par certains clones, ignoré par une vraie DS4) ;
+- **manette branchée avant le boot** : son événement udev `add` est émis
+  pendant la phase sysinit, avant que `bluetoothd` n'écoute le moniteur hidraw
+  du plugin : il est perdu et la manette n'est jamais préparée, même après le
+  login graphique. `gablue-pad-usb` (lancé au boot par le service, sans
+  attendre le timer) rejoue une fois par démarrage `udevadm trigger --action=add`
+  sur les hidraw Sony USB (`/run/gablue-pad/udev-rejoue` marque le passage),
+  dès que `bluetoothctl list` voit un adaptateur — `bluetoothd` charge ses
+  plugins avant d'enregistrer l'adaptateur, un rejeu trop tôt serait ignoré.
+  Adaptateur absent = le timer de 30 s réessaie ; option `off` = rien, comme
+  au branchement. Le marqueur `/run/gablue-pad/udev-rejoue` garantit un seul
+  rejeu par démarrage : une entrée fraîchement créée n'a pas encore `HID_UUID`
+  avant la première connexion BT, un rejeu répété la recréerait avec une
+  nouvelle clé (constaté au test réel 02/01/2027) ; une fois liée saine
+  (`HID_UUID` + trusted/connectée), le plugin la saute.
 
 Option **« Appairer les manettes au branchement USB »** (Gablue Manager, page
 Services, activée par défaut) : `/etc/gablue/pad-usb.conf` (`enabled=on|off`,

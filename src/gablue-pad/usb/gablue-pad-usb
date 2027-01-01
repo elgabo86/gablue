@@ -31,6 +31,15 @@ patché Gablue lit ce fichier à chaque branchement : désactivé, il ne touche 
 aucune manette USB (aucune lecture/écriture hidraw, aucun agent BlueZ, aucun
 prompt) ; les manettes déjà appairées ne sont pas touchées. Réactivée, l'option
 rejoue l'événement udev des manettes Sony actuellement branchées.
+
+Au démarrage, une manette branchée avant le boot a émis son événement udev
+`add` avant que `bluetoothd` n'écoute le moniteur hidraw du plugin `sixaxis` :
+l'événement est perdu et le cable pairing n'a jamais lieu, même après le login
+graphique. Le service (lancé au boot, sans attendre le timer) rejoue donc une
+fois par démarrage l'événement des hidraw Sony USB, dès que `bluetoothctl list`
+voit un adaptateur (le plugin est chargé avant l'enregistrement de
+l'adaptateur). Si l'adaptateur n'est pas prêt, le timer de 30 s réessaie ; le
+plugin saute une manette déjà liée saine, le rejeu est idempotent.
 """
 
 import fcntl
@@ -42,6 +51,7 @@ import sys
 HID_BUS_DIR = "/sys/bus/hid/devices"
 DRIVER_BIND = "/sys/bus/hid/drivers/playstation/bind"
 VERROU = "/run/gablue-pad/usb.lock"
+MARQUEUR_BOOT = "/run/gablue-pad/udev-rejoue"
 SONY_VID = 0x054C
 CONF = "/etc/gablue/pad-usb.conf"
 
@@ -72,8 +82,9 @@ def option_ecrire(actif):
     os.replace(tmp, CONF)
 
 
-def rejouer_udev():
-    """Réévalue les manettes Sony déjà branchées (plugin udev de bluetoothd)."""
+def hidraw_sony_usb():
+    """Chemins hidraw des manettes Sony branchées en USB (bus 0003)."""
+    chemins = []
     for hidraw in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         try:
             with open(os.path.join(hidraw, "device", "uevent"),
@@ -82,13 +93,56 @@ def rejouer_udev():
         except OSError:
             continue
         if "HID_ID=0003:0000054C:" in uevent:
-            subprocess.run(
-                ["udevadm", "trigger", "--action=add", hidraw], check=False,
-            )
+            chemins.append(hidraw)
+    return chemins
+
+
+def rejouer_udev():
+    """Réévalue les manettes Sony déjà branchées (plugin udev de bluetoothd)."""
+    for hidraw in hidraw_sony_usb():
+        subprocess.run(
+            ["udevadm", "trigger", "--action=add", hidraw], check=False,
+        )
 
 
 def journal(msg):
     print(msg, file=sys.stderr, flush=True)
+
+
+def adaptateur_pret():
+    """True si bluetoothd expose un adaptateur (plugin sixaxis prêt)."""
+    try:
+        res = subprocess.run(
+            ["bluetoothctl", "list"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0 and "Controller " in res.stdout
+
+
+def rejouer_boot():
+    """Rattrape les manettes branchées avant le boot (événement udev perdu).
+
+    Une seule fois par démarrage (une entrée fraîche n'a pas encore
+    HID_UUID avant la première connexion BT : rejouer la recréerait), quand
+    l'adaptateur est enregistré par bluetoothd ; sans adaptateur, le timer
+    de 30 s rappellera ce passage.
+    """
+    if os.path.exists(MARQUEUR_BOOT):
+        return
+    if not option_active():
+        return
+    if not hidraw_sony_usb():
+        return
+    if not adaptateur_pret():
+        journal("Appairage USB : adaptateur Bluetooth pas prêt, "
+                "nouvel essai au prochain passage")
+        return
+    rejouer_udev()
+    os.makedirs(os.path.dirname(MARQUEUR_BOOT), exist_ok=True)
+    with open(MARQUEUR_BOOT, "w", encoding="ascii"):
+        pass
 
 
 def sony(nom):
@@ -129,14 +183,14 @@ def principal():
     # Une manette Bluetooth tient le MAC : le HID USB restera refusé par le
     # noyau, et c'est normal (le câble ne sert alors qu'à charger). On attend
     # que le Bluetooth disparaisse — udev ou le timer repasseront.
-    if any(n.startswith("0005:") for n in noms):
-        return
+    if not any(n.startswith("0005:") for n in noms):
+        for hid_id in sans_driver(noms):
+            if binder(hid_id):
+                journal("HID USB %s re-probé (manette filaire)" % hid_id)
+            else:
+                journal("HID USB %s : bind en échec" % hid_id)
 
-    for hid_id in sans_driver(noms):
-        if binder(hid_id):
-            journal("HID USB %s re-probé (manette filaire)" % hid_id)
-        else:
-            journal("HID USB %s : bind en échec" % hid_id)
+    rejouer_boot()
 
 
 def main():

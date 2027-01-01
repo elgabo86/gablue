@@ -96,6 +96,11 @@ systemctl enable gablue-pad-gate.service
 # « Duplicate device » (même MAC déjà en Bluetooth), dès que plus aucun HID
 # Bluetooth ne le bloque. Sans lui, une manette sortie de Bluetooth reste
 # morte même câble rebranché, jusqu'au redémarrage.
+# Le service est aussi lancé une fois au boot (WantedBy=multi-user.target) :
+# il rejoue l'événement udev des manettes branchées avant le démarrage, dont
+# l'`add` est passé avant que bluetoothd n'écoute le moniteur du plugin
+# sixaxis (sinon pas de cable pairing, même après le login graphique).
+systemctl enable gablue-pad-usb.service
 systemctl enable gablue-pad-usb.timer
 systemctl --global enable gablue-pad.service
 # Réveil par Home : les manettes Bluetooth sont déclarées sources de réveil
