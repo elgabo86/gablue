@@ -136,6 +136,7 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
         Some(p) => Device::open_path(p)?,
         None => Device::open()?,
     };
+    let controller_mac = dev.uniq();
 
     // 1 s of 48 kHz stereo; see HAPTIC_LATENCY_MS.
     let (producer, consumer) =
@@ -172,6 +173,7 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
         Vec::new(),
         None,
         &stop,
+        controller_mac,
     );
 
     stop.store(true, Ordering::Relaxed);

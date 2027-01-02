@@ -326,6 +326,7 @@ def main():
     last_sel = None
     last_muted = None
     last_path = None
+    last_path_check = 0.0
     last_sent = 0.0
     last_any = MIC_SELECT_AUTO
     try:
@@ -355,7 +356,13 @@ def main():
                         mod_id = None
                         raw_source = None
                     target_sel = MIC_SELECT_DISABLED if dev.mic_muted else MIC_SELECT_AUTO
-                    if (
+                    # La carte USB peut être masquée (profil off) au démarrage
+                    # puis restaurée en Speaker/Headphones : sans micro casque,
+                    # réévaluer le chemin de sortie est le seul moyen de
+                    # renvoyer AudioControl (0x00 casque / 0x30 haut-parleur)
+                    # et d'éviter un haut-parleur muet quand le profil change.
+                    now = time.monotonic()
+                    changed = (
                         target_sel != last_sel
                         or dev.mic_muted != last_muted
                         or (
@@ -364,15 +371,21 @@ def main():
                             and last_sel is not None
                             and last_sel != MIC_SELECT_AUTO
                         )
-                    ):
+                    )
+                    path = last_path
+                    path_changed = False
+                    if changed or now - last_path_check >= RESEND_S:
                         path = output_path_bits()
+                        last_path_check = now
+                        path_changed = path != last_path
+                    if changed or path_changed:
                         dev.send_route(
                             target_sel, path, muted=bool(dev.mic_muted)
                         )
                         last_sel = target_sel
                         last_muted = dev.mic_muted
                         last_path = path
-                        last_sent = time.monotonic()
+                        last_sent = now
                     time.sleep(POLL_S)
                     continue
 

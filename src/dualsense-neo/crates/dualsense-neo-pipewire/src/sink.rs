@@ -960,6 +960,7 @@ pub fn run(
     // The reader thread reopens the same node (unlocked) later, after `wdev`
     // has moved into the writer thread.
     let reader_path = wdev.path().to_path_buf();
+    let controller_mac = wdev.uniq();
     let initial_status = wdev.status()?;
     let initial = resolve_target(cfg.select, initial_status.headphones);
     let target = Arc::new(SharedTarget::new(initial));
@@ -1152,7 +1153,7 @@ pub fn run(
         });
     }
 
-    let result = graph::run(sinks, sources, dynamic_source, &stop);
+    let result = graph::run(sinks, sources, dynamic_source, &stop, controller_mac);
 
     stop.store(true, Ordering::Relaxed);
     let _ = writer.join();

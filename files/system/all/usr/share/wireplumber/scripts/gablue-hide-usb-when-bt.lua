@@ -1,12 +1,24 @@
 -- Gablue : masque la carte audio USB d'une manette Sony (DualSense/DS4)
--- quand son audio Bluetooth est actif dans PipeWire (sink/source créés par
--- dualsense-neo ou gablue-ds4bt), et ne la restaure qu'à la disparition du
--- nœud Bluetooth. Le profil visé est « off » (sink + micro USB disparaissent
--- des listes KDE/applis) ; au retour, on rejoue le pipeline normal de
--- sélection de profil (priorités 60-dualsense.conf, meilleur profil DS4).
+-- quand l'audio Bluetooth de CETTE manette est actif dans PipeWire
+-- (sink/source créés par dualsense-neo ou gablue-ds4bt), et ne la restaure
+-- qu'à la disparition de ce nœud Bluetooth. Le profil visé est « off » (sink
+-- + micro USB disparaissent des listes KDE/applis) ; au retour, on rejoue le
+-- pipeline normal de sélection de profil (priorités 60-dualsense.conf,
+-- meilleur profil DS4).
+--
+-- Association par MAC (02/01/2027) : les nœuds BT portent
+-- `gablue.controller.mac` (HID_UNIQ de la DualSense/DS4, ajouté par
+-- dualsense-neo et gablue-ds4bt) et la carte son USB porte la même MAC dans
+-- `device.serial` (règle udev 99-gablue-controller-audio.rules +
+-- /usr/libexec/gablue-usb-mac, depuis HID_UNIQ). Ainsi deux manettes, une en
+-- BT et une en USB, ne se masquent pas mutuellement : seule la carte USB de
+-- la manette dont l'audio BT est actif est mise sur « off ». Un nœud BT
+-- ancien sans propriété MAC (ou une carte USB sans MAC) garde l'ancien
+-- comportement global par type (masquer toutes les cartes du même type).
 --
 -- Équivalences :
---   DualSense : nœuds BT « dualsense-neo » / « ds-mic »  <-> carte USB 054c:0ce6/0df2
+--   DualSense : nœuds BT « dualsense-neo » / « ds-mic » / « ds-mic-headset »
+--               <-> carte USB 054c:0ce6/0df2
 --   DS4       : nœud BT   « ds4_headphones »            <-> carte USB 054c:05c4/09cc
 -- Une manette BT sans service audio actif (option Gablue Manager décochée,
 -- service arrêté) n'a pas de nœud BT : sa carte USB reste donc visible.
@@ -53,13 +65,47 @@ local function is_ds4_usb (device)
       string.find (name, "dual_shock", 1, true) ~= nil
 end
 
-local function has_node (node_om, node_name)
+local function norm_mac (value)
+  if not value then
+    return nil
+  end
+  value = string.lower (value)
+  if string.match (value, "^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+    return value
+  end
+  return nil
+end
+
+local function bt_state (node_om, names)
+  local state = { any = false, macs = {}, wildcard = false }
   for node in node_om:iterate () do
-    if node.properties["node.name"] == node_name then
-      return true
+    if names[node.properties["node.name"]] then
+      state.any = true
+      local mac = norm_mac (node.properties["gablue.controller.mac"])
+      if mac then
+        state.macs[mac] = true
+      else
+        -- Ancien nœud sans MAC : comportement global précédent.
+        state.wildcard = true
+      end
     end
   end
-  return false
+  return state
+end
+
+local function should_hide (device, bt)
+  if not bt.any then
+    return false
+  end
+  if bt.wildcard then
+    return true
+  end
+  local mac = norm_mac (device.properties["device.serial"])
+  if not mac then
+    -- Carte USB sans MAC (ancien device avant règle udev) : global.
+    return true
+  end
+  return bt.macs[mac] == true
 end
 
 local function find_profile (device, name)
@@ -93,9 +139,12 @@ end
 local function evaluate (source)
   local node_om = source:call ("get-object-manager", "node")
   local device_om = source:call ("get-object-manager", "device")
-  local ds_bt = has_node (node_om, "dualsense-neo") or
-      has_node (node_om, "ds-mic")
-  local ds4_bt = has_node (node_om, "ds4_headphones")
+  local ds_bt = bt_state (node_om, {
+    ["dualsense-neo"] = true,
+    ["ds-mic"] = true,
+    ["ds-mic-headset"] = true,
+  })
+  local ds4_bt = bt_state (node_om, { ["ds4_headphones"] = true })
 
   for device in device_om:iterate () do
     local ds_usb = is_dualsense_usb (device)
@@ -104,7 +153,7 @@ local function evaluate (source)
       local name = device.properties["device.name"] or ""
       local bt = (ds_usb and ds_bt) or (ds4_usb and ds4_bt)
       local cur = current_profile (device)
-      if bt then
+      if should_hide (device, bt) then
         if cur and cur.name ~= "off" then
           local off = find_profile (device, "off")
           if off then

@@ -77,6 +77,21 @@ impl Device {
         &self.path
     }
 
+    /// Identifiant unique du contrôleur (`HID_UNIQ`, MAC Bluetooth en
+    /// minuscules). Sert de propriété `gablue.controller.mac` sur les nœuds
+    /// PipeWire pour que WirePlumber associe la carte USB à la même manette.
+    pub fn uniq(&self) -> Option<String> {
+        let name = self.path.file_name()?;
+        let uevent = Path::new("/sys/class/hidraw")
+            .join(name)
+            .join("device/uevent");
+        let text = std::fs::read_to_string(uevent).ok()?;
+        text.lines()
+            .find_map(|line| line.strip_prefix("HID_UNIQ="))
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty())
+    }
+
     /// Read the current jack/mic state.
     ///
     /// The pad streams input reports at ~478 Hz, so this returns almost

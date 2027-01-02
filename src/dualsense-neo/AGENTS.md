@@ -34,6 +34,17 @@ session** : systemd surveille par inotify et sysfs/kernfs n'émet aucun
 --exit-on-disconnect` (haptique non exposé : seuls haut-parleur + micro) et
 s'arrête seul à la déconnexion. Sans manette, **aucun processus résident**.
 
+**MAC du contrôleur sur les nœuds PipeWire (02/01/2027)** : tous les nœuds
+(`dualsense-neo`, `ds-mic`, `ds-mic-headset`, `ds-haptics`) reçoivent la
+propriété `gablue.controller.mac` = `HID_UNIQ` en minuscules
+(`Device::uniq()`, `device.rs`, transmis à `graph::run`). Le script WirePlumber
+`gablue-hide-usb-when-bt.lua` compare cette MAC à `device.serial` de la carte
+USB (MAC exposée par la règle udev `99-gablue-controller-audio.rules` +
+`/usr/libexec/gablue-usb-mac` depuis le HID Sony USB frère) pour ne masquer que
+la carte USB de la même manette ; deux DualSense, une BT + une USB, gardent
+leur carte USB visible. Sans cette propriété, le script retombe sur l'ancien
+masquage global par type.
+
 **Veille du flux (`--idle-ms`, défaut 2000)** : quand l'anneau audio et
 l'anneau haptique sont vides et qu'aucune capture micro n'est active depuis
 `idle_ms`, le writer **cesse tout rapport `0x35`** — plus aucun trafic

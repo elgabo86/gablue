@@ -68,6 +68,7 @@ fn create_source_stream(
     desc: &str,
     consumer: Arc<Mutex<ring::Consumer>>,
     active: Arc<AtomicBool>,
+    controller_mac: Option<&str>,
 ) -> Result<(pw::stream::Stream, pw::stream::StreamListener<()>)> {
     let mut props = pw::properties::properties! {
         *pw::keys::MEDIA_TYPE => "Audio",
@@ -83,6 +84,11 @@ fn create_source_stream(
     // Même groupe que le sink : le graphe micro reste sur Dummy-Driver
     // quand l'applet son de KDE capture aussi des sources à 25 Hz.
     props.insert(*pw::keys::NODE_GROUP, "pipewire.dummy");
+    // MAC du contrôleur (HID_UNIQ) : WirePlumber ne masque que la carte USB
+    // de la même manette quand son audio Bluetooth est actif.
+    if let Some(mac) = controller_mac {
+        props.insert("gablue.controller.mac", mac);
+    }
 
     let stream = pw::stream::Stream::new(core, name, props)
         .with_context(|| format!("creating stream {name}"))?;
@@ -210,6 +216,7 @@ pub(crate) fn run(
     sources: Vec<SourceSpec>,
     dynamic_source: Option<DynamicSource>,
     stop: &Arc<AtomicBool>,
+    controller_mac: Option<String>,
 ) -> Result<()> {
     pw::init();
     let main_loop = pw::main_loop::MainLoop::new(None).context("creating PipeWire main loop")?;
@@ -271,6 +278,9 @@ pub(crate) fn run(
         // le signal radio se vide). Même groupe que Dummy-Driver
         // (pipewire.dummy) : notre graphe garde son propre driver.
         props.insert(*pw::keys::NODE_GROUP, "pipewire.dummy");
+        if let Some(mac) = controller_mac.as_deref() {
+            props.insert("gablue.controller.mac", mac);
+        }
 
         let stream = pw::stream::Stream::new(&core, &name, props)
             .with_context(|| format!("creating stream {name}"))?;
@@ -333,7 +343,12 @@ pub(crate) fn run(
             desc,
         } = spec;
         static_sources.push(create_source_stream(
-            &core, &name, &desc, consumer, active,
+            &core,
+            &name,
+            &desc,
+            consumer,
+            active,
+            controller_mac.as_deref(),
         )?);
     }
 
@@ -361,6 +376,7 @@ pub(crate) fn run(
                 &desc,
                 consumer.clone(),
                 active.clone(),
+                controller_mac.as_deref(),
             )?);
         }
         let slot = dynamic_slot.clone();
@@ -369,6 +385,7 @@ pub(crate) fn run(
         let desc_cb = desc.clone();
         let consumer_cb = consumer.clone();
         let active_cb = active.clone();
+        let mac_cb = controller_mac.clone();
         dynamic_guard = Some(rx.attach(main_loop.loop_(), move |present: bool| {
             if present {
                 if slot.borrow().is_none() {
@@ -378,6 +395,7 @@ pub(crate) fn run(
                         &desc_cb,
                         consumer_cb.clone(),
                         active_cb.clone(),
+                        mac_cb.as_deref(),
                     ) {
                         Ok(pair) => {
                             println!("mic:      source casque détectée - \"{desc_cb}\" ajoutée");

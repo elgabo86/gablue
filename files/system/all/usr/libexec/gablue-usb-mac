@@ -1,0 +1,48 @@
+#!/usr/bin/bash
+# Expose la MAC d'une manette Sony USB (HID_UNIQ) pour la carte son USB.
+# Appelé par udev en IMPORT{program} : on sort GABLUE_CONTROLLER_MAC=<mac>
+# si la carte son appartient à un périphérique USB qui porte un HID Sony
+# 0003:0000054C:... ; la règle udev recopie ensuite cette valeur dans
+# ID_SERIAL (→ device.serial PipeWire). Le script WirePlumber de masquage
+# compare ainsi la MAC de la carte USB à celle du nœud Bluetooth et ne cache
+# que la carte de la MÊME manette (deux manettes, une BT + une USB : la carte
+# USB reste visible).
+#
+# L'interface audio (1.0) peut être sondée avant l'interface HID (1.3) au
+# branchement : on attend le HID frère jusqu'à 2 s. Sans MAC (timeout), on ne
+# sort rien et udev garde ID_SERIAL.
+set -eu
+real=$(readlink -f "/sys${DEVPATH:?}")
+usbdev=$(dirname "$(dirname "$(dirname "$real")")")
+
+trouve() {
+    for h in /sys/bus/hid/devices/*; do
+        [ -e "$h" ] || continue
+        rp=$(readlink -f "$h")
+        case "$rp" in
+            "$usbdev"/*) ;;
+            *) continue ;;
+        esac
+        uevent=$(cat "$h/uevent" 2>/dev/null || true)
+        case "$uevent" in
+            *"HID_ID=0003:0000054C:"*) ;;
+            *) continue ;;
+        esac
+        uniq=$(printf '%s\n' "$uevent" |
+               sed -n 's/^HID_UNIQ=//p' | head -1 | tr 'A-F' 'a-f')
+        if [ -n "$uniq" ]; then
+            printf '%s\n' "$uniq"
+            return 0
+        fi
+    done
+    return 1
+}
+
+for _ in $(seq 1 40); do
+    if mac=$(trouve); then
+        printf 'GABLUE_CONTROLLER_MAC=%s\n' "$mac"
+        exit 0
+    fi
+    sleep 0.05
+done
+exit 0

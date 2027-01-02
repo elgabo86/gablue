@@ -118,6 +118,7 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
         None => Device::open()?,
     };
     let initial_mic = dev.status()?.mic;
+    let controller_mac = dev.uniq();
     let desc = graph::mic_description(initial_mic);
 
     // ~1 s of 48 kHz mono of slack.
@@ -157,6 +158,7 @@ pub fn run(device: Option<std::path::PathBuf>) -> Result<()> {
         }],
         None,
         &stop,
+        controller_mac,
     );
 
     stop.store(true, Ordering::Relaxed);
