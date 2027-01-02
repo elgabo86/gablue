@@ -60,6 +60,7 @@
   let rxVideoBytes = 0, lastAckBytes = 0, lastAckAt = 0;
   let awaitingKey = false, lastKeyReq = 0;
   let audioEnabled = false, audioDecoder = null, audioCtx = null, nextAudioTime = 0;
+  let lastCursorId = "";
 
   function setLanding(title, text, refused = false) {
     $("landingTitle").textContent = title;
@@ -162,6 +163,29 @@
     try { videoDecoder.configure(videoConfig); } catch (e) { setStatus("Config décodeur : " + e); }
     awaitingKey = false;
   }
+  function applyCursor(msg) {
+    if (msg.hidden === true) {
+      if (lastCursorId !== "hidden") { canvas.style.cursor = "none"; lastCursorId = "hidden"; }
+      return;
+    }
+    const w = Number(msg.width) || 0, h = Number(msg.height) || 0;
+    if (w <= 0 || h <= 0 || w > 384 || h > 384) return;
+    if (msg.id && msg.id === lastCursorId) return;
+    let raw;
+    try { raw = atob(msg.rgba || ""); } catch (_) { return; }
+    if (raw.length !== w * h * 4) return;
+    const rgba = new Uint8ClampedArray(raw.length);
+    for (let i = 0; i < raw.length; i++) rgba[i] = raw.charCodeAt(i);
+    const off = document.createElement("canvas");
+    off.width = w; off.height = h;
+    const octx = off.getContext("2d");
+    if (!octx) return;
+    octx.putImageData(new ImageData(rgba, w, h), 0, 0);
+    const hx = Math.max(0, Math.min(w - 1, Number(msg.hotx) || 0));
+    const hy = Math.max(0, Math.min(h - 1, Number(msg.hoty) || 0));
+    canvas.style.cursor = `url(${off.toDataURL("image/png")}) ${hx} ${hy}, auto`;
+    lastCursorId = msg.id || "";
+  }
   function requestKey() {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const now = performance.now();
@@ -241,6 +265,7 @@
         sendInput({ t: "audio", enabled: false });
       } else if (typ === "video_init") videoInit(msg);
       else if (typ === "audio_init") initAudio(msg);
+      else if (typ === "cursor") applyCursor(msg);
       else if (typ === "ws_pong") {}
       else if (typ === "kind") {
         if (msg.kind === "virtual" && msg.width && msg.height) sendInput({ t: "resize", width: msg.width, height: msg.height });

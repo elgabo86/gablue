@@ -292,6 +292,11 @@ fn net_loop(
                             height,
                         });
                     }
+                    "cursor" => {
+                        if let Some(shape) = gremote_stream::cursor::parse_ws_message(&msg) {
+                            let _ = proxy.send_event(UserEvent::Cursor(shape));
+                        }
+                    }
                     "video_drop" => {}
                     _ => {}
                 }

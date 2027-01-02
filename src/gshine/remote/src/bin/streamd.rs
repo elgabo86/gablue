@@ -37,6 +37,7 @@ use gshine_core::stream::{
 };
 use gshine_core::util::{log, now_epoch, now_ms, token_urlsafe};
 use gremote_stream::clipboard::{ClipboardCmd, ClipboardHandle, MAX_CLIP_BYTES};
+use gremote_stream::cursor::{CursorShape, CursorShared};
 use gremote_stream::keymap::evdev_for_code;
 use gremote_stream::kwin::{
     InputEvent, KwinBridge, KwinCmd, KwinConfig, KwinEvent, KwinMode,
@@ -100,6 +101,8 @@ struct ServerState {
     /// protège `POST /api/files/*` et `GET /api/files/*` hors WebSocket.
     xfer_token: String,
     xfer_uploaded: AtomicU64,
+    /// Forme du curseur distant (SPA_META_Cursor) : forme courante + fan-out WS.
+    cursor: Arc<CursorShared>,
 }
 
 impl ServerState {
@@ -280,6 +283,8 @@ fn quality_bitrate(percent: u32) -> u32 {
     (percent as u64 * 16_000_000 / 100).clamp(1_500_000, 16_000_000) as u32
 }
 
+
+
 fn default_sink() -> String {
     if let Ok(out) = Command::new("pactl").arg("get-default-sink").output() {
         if out.status.success() {
@@ -389,6 +394,7 @@ fn start_kwin_session(state: &Arc<ServerState>) -> Result<(), String> {
     *state.output_name.lock().unwrap() = output_name;
     state.is_virtual.store(virtual_output, Ordering::SeqCst);
     *state.capture_size.lock().unwrap() = (config.width, config.height);
+    state.cursor.reset();
     spawn_kwin_events_thread(state.clone(), ev_rx);
     Ok(())
 }
@@ -413,6 +419,7 @@ fn spawn_kwin_events_thread(
                         let id = state.next_source_id.fetch_add(1, Ordering::SeqCst);
                         let audio = state.audio_enabled;
                         let sink = state.audio_sink.clone();
+                        state.cursor.reset();
                         match start_capture(&state.live, id, node_id, &serial, &sink, audio) {
                             Ok(source) => {
                                 let old = state.current_source.lock().unwrap().replace(source);
@@ -1231,6 +1238,9 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         restart_on_scale: true,
         // Défaut 60 i/s max, y compris sur un écran 120/144 Hz.
         fps_cap: Some(KEY_INT_MAX_FPS),
+        // VBR borné : première image clé nette et changements secs nets dès
+        // l'image clé forcée (TK-25), plafond = débit cible.
+        encoder_vbr: true,
     }));
     let ctl = Arc::new(VideoCtl::new(&quality.lock().unwrap()));
     ctl.bitrate.store(state.bitrate, Ordering::SeqCst);
@@ -1239,6 +1249,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
 
     let clip_rx = state.clipboard_broadcast.subscribe();
     let kind_rx = state.kind_broadcast.subscribe();
+    let mut cursor_rx = state.cursor.tx.subscribe();
     let mut welcome = json!({
         "t": "hello",
         "kind": if state.is_virtual.load(Ordering::SeqCst) { "virtual" } else { "physical" },
@@ -1254,6 +1265,9 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         }
     }
     let _ = out_tx.send(OutMsg::Text(welcome.to_string()));
+    if let Some(cur) = state.cursor.current_json.lock().unwrap().clone() {
+        let _ = out_tx.send(OutMsg::Text(cur));
+    }
     if state.audio_enabled {
         let audio_init = json!({
             "t": "audio_init",
@@ -1356,8 +1370,16 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         let notify = video_notify.clone();
         let ctl_v = ctl.clone();
         let q_v = quality.clone();
+        let cursor_sink: Option<Arc<dyn Fn(String) + Send + Sync>> = {
+            let cursor = state.cursor.clone();
+            Some(Arc::new(move |line: String| {
+                if let Some(shape) = CursorShape::from_hook_json(&line) {
+                    cursor.publish(shape);
+                }
+            }))
+        };
         std::thread::spawn(move || {
-            video_session_thread(live, backlog, notify, ctl_v, q_v);
+            video_session_thread(live, backlog, notify, ctl_v, q_v, cursor_sink);
         });
     }
     let audio_handle = if state.audio_enabled {
@@ -1395,6 +1417,11 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
             }
             kind = kind_rx.recv() => {
                 if let Ok(text) = kind {
+                    let _ = out_tx.send(OutMsg::Text(text));
+                }
+            }
+            cursor = cursor_rx.recv() => {
+                if let Ok(text) = cursor {
                     let _ = out_tx.send(OutMsg::Text(text));
                 }
             }
@@ -1694,6 +1721,7 @@ async fn main() {
         next_source_id: AtomicU64::new(1),
         xfer_token: token_urlsafe(24),
         xfer_uploaded: AtomicU64::new(0),
+        cursor: Arc::new(CursorShared::new()),
     });
     if !state.config.assistance {
         if let Err(e) = start_kwin_session(&state) {
@@ -1800,4 +1828,15 @@ async fn main() {
     drop(clipboard);
     serve.abort();
     log("CLEANUP", "terminé");
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debit_et_vbr_gremote() {
+        assert_eq!(quality_bitrate(75), 12_000_000);
+    }
 }

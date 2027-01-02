@@ -11,6 +11,7 @@ mod decoder;
 mod proto;
 mod render;
 mod transfer;
+mod wl_cursor;
 mod wl_dnd;
 
 use std::num::NonZeroU32;
@@ -27,7 +28,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CustomCursor, Window, WindowId};
 
 use gshine_core::util::now_ms;
 use gremote_stream::clipboard::{ClipboardCmd, ClipboardHandle};
@@ -71,6 +72,8 @@ pub enum UserEvent {
     Transfer,
     /// Fichiers déposés sur la fenêtre via Wayland (`text/uri-list`).
     FilesDropped(Vec<PathBuf>),
+    /// Nouvelle forme du curseur distant (TK-24).
+    Cursor(gremote_stream::cursor::CursorShape),
 }
 
 struct Args {
@@ -366,6 +369,7 @@ struct App {
     base_title: String,
     wl_dnd_stop: Option<Arc<AtomicBool>>,
     wl_dnd_join: Option<std::thread::JoinHandle<()>>,
+    wl_cursor: Option<wl_cursor::WaylandCursor>,
 }
 
 impl App {
@@ -604,6 +608,9 @@ impl ApplicationHandler<UserEvent> for App {
                     let ptr = wl.display.as_ptr();
                     self.wl_dnd_join = wl_dnd::spawn(ptr, self.proxy.clone(), stop.clone());
                     self.wl_dnd_stop = Some(stop);
+                    if self.args.local_cursor && self.wl_cursor.is_none() {
+                        self.wl_cursor = wl_cursor::WaylandCursor::spawn(ptr);
+                    }
                 }
             }
         }
@@ -695,6 +702,35 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 let (ww, wh) = self.window_size;
                 self.schedule_virtual_resize(PhysicalSize::new(ww, wh));
+            }
+            UserEvent::Cursor(shape) => {
+                if !self.args.local_cursor {
+                    return;
+                }
+                if let Some(wc) = self.wl_cursor.as_ref() {
+                    wc.set_shape(shape);
+                } else if let Some(window) = self.window.as_ref() {
+                    if shape.hidden {
+                        // Curseur distant invisible (KWin id=0) : retirer la
+                        // forme précédente et masquer le pointeur local.
+                        window.set_cursor_visible(false);
+                        return;
+                    }
+                    window.set_cursor_visible(true);
+                    let w = shape.width.min(u16::MAX as u32) as u16;
+                    let h = shape.height.min(u16::MAX as u32) as u16;
+                    if w == 0 || h == 0 {
+                        return;
+                    }
+                    let hotx = shape.hotx.clamp(0, w as i32 - 1) as u16;
+                    let hoty = shape.hoty.clamp(0, h as i32 - 1) as u16;
+                    if let Ok(source) =
+                        CustomCursor::from_rgba(shape.rgba, w, h, hotx, hoty)
+                    {
+                        let cursor = event_loop.create_custom_cursor(source);
+                        window.set_cursor(cursor);
+                    }
+                }
             }
             UserEvent::FilesDropped(paths) => {
                 self.start_upload(paths);
@@ -931,6 +967,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.wl_cursor = None;
         if let Some(stop) = self.wl_dnd_stop.take() {
             stop.store(true, Ordering::SeqCst);
         }
@@ -1041,6 +1078,7 @@ fn main() {
         base_title,
         wl_dnd_stop: None,
         wl_dnd_join: None,
+        wl_cursor: None,
         args,
     };
     event_loop.set_control_flow(ControlFlow::Wait);

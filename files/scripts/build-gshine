@@ -9,9 +9,12 @@
 set -eoux pipefail
 
 # Dépendances de compilation, uniquement dans cette étape (jetée après).
-# gcc : linker des binaires Rust. cmake + perl : construction de aws-lc-sys
-# (fournisseur cryptographique de rustls, tiré par axum-server).
-dnf5 -y install cargo rust gcc cmake perl
+# gcc : linker des binaires Rust et compilation du crochet curseur. cmake +
+# perl : construction de aws-lc-sys (fournisseur cryptographique de rustls,
+# tiré par axum-server). pipewire-devel + pkgconf-pkg-config : en-têtes
+# PipeWire/SPA pour `remote/cursor_hook.c` (métadonnée SPA_META_Cursor lue
+# dans le pipeline pipewiresrc, TK-24).
+dnf5 -y install cargo rust gcc cmake perl pipewire-devel pkgconf-pkg-config
 
 # --locked : Cargo.lock est dans le dépôt, la résolution ne bouge pas.
 # --workspace : construit le paquet racine (gshine), le cœur (`gshine-core`)
@@ -24,7 +27,13 @@ cargo build --release --locked --workspace --manifest-path /build/Cargo.toml
 install -Dm755 /build/target/release/gshine /out/gshine
 install -Dm755 /build/target/release/gremote-streamd /out/gremote-streamd
 install -Dm755 /build/target/release/gremote-client /out/gremote-client
+# Crochet LD_PRELOAD de lecture du curseur dans le pipeline pipewiresrc
+# (gst_helper.py) : pas de lien avec libpipewire (dlsym RTLD_NEXT/dlopen).
+gcc -shared -fPIC -O2 -Wall -Wextra -Werror \
+    $(pkg-config --cflags libpipewire-0.3) \
+    -o /out/libgremote-cursor-hook.so /build/remote/cursor_hook.c -ldl
 
 echo "gshine compilé : $(stat -c %s /out/gshine) octets"
 echo "gremote-streamd compilé : $(stat -c %s /out/gremote-streamd) octets"
 echo "gremote-client compilé : $(stat -c %s /out/gremote-client) octets"
+echo "crochet curseur compilé : $(stat -c %s /out/libgremote-cursor-hook.so) octets"

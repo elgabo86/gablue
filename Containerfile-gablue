@@ -420,6 +420,7 @@ COPY --from=retroplayer /usr/lib64/libretrozxtune.so /usr/lib64/libretrozxtune.s
 COPY --from=gshine-build /out/gshine /usr/bin/gshine
 COPY --from=gshine-build /out/gremote-streamd /usr/bin/gremote-streamd
 COPY --from=gshine-build /out/gremote-client /usr/bin/gremote-client
+COPY --from=gshine-build /out/libgremote-cursor-hook.so /usr/lib64/gremote-cursor-hook.so
 COPY src/gshine/web /usr/share/gshine/web
 COPY --chmod=755 src/gshine/tunnel.sh /usr/share/gshine/tunnel.sh
 

@@ -3,6 +3,7 @@
 //! de sortie virtuelle, presse-papiers et mappage clavier.
 
 pub mod clipboard;
+pub mod cursor;
 pub mod keymap;
 pub mod kwin;
 pub mod output;

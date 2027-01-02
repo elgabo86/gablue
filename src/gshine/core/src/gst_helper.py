@@ -17,6 +17,10 @@ Argument optionnel argv[6] : plafond de cadence (`max-fps`) pour les sources
 dont la cadence réelle est inconnue ou supérieure (screencast KWin de gremote,
 écran 120/144 Hz) : sonde temporelle sur les PTS, garde ~60 i/s au lieu d'une
 décimation par ratio (argv[2]/argv[3]) réservée à Gshine/gamescope.
+Argument optionnel argv[7] (`1` = actif) : détection de changement sec dans la
+sonde (échantillons de luminance comparés à l'image précédente) → événement
+`force-key-unit` immédiat (image clé IDR) au lieu d'attendre la clé périodique ;
+activé par gremote seulement, Gshine/gamescope garde son comportement.
 Les erreurs du bus GStreamer sont écrites sur stderr et le processus sort.
 
 Aucune de ces commandes ne recrée pipewiresrc : sur gamescope 3.17, une
@@ -45,11 +49,13 @@ def main() -> int:
         out_w = max(2, int(sys.argv[4])) if len(sys.argv) > 4 else 0
         out_h = max(2, int(sys.argv[5])) if len(sys.argv) > 5 else 0
         max_fps = max(0, int(sys.argv[6])) if len(sys.argv) > 6 else 0
+        scene_enabled = (sys.argv[7].strip() == "1") if len(sys.argv) > 7 else False
     except ValueError:
         source_fps = 60
         target_fps = 60
         out_w = out_h = 0
         max_fps = 0
+        scene_enabled = False
     Gst.init(None)
     try:
         pipe = Gst.parse_launch(sys.argv[1])
@@ -68,6 +74,15 @@ def main() -> int:
     cap_state = {"fps": max_fps, "due": None}
     caps_state = {"w": out_w, "h": out_h}
     probe_state = {"id": None}
+    # Détection de changement sec (gremote) : grille de luminance réduite
+    # comparée image par image ; un saut net (changement de fenêtre, coupe)
+    # déclenche une image clé IDR immédiate au lieu de laisser le CBR en
+    # P-frames floues jusqu'à la clé périodique (~17 s à 60 i/s).
+    SCENE_GRID_W = 32
+    SCENE_GRID_H = 18
+    SCENE_CUT_THRESHOLD = 15.0
+    SCENE_KEY_MIN_INTERVAL_NS = 250_000_000
+    scene_state = {"prev": None, "last_key": 0, "pending": False}
     fps_pad = scalecaps.get_static_pad("src") if scalecaps is not None else None
     # Les caps sortant de videoscale n'ont pas de framerate (en ajouter un
     # fait échouer la négociation avec pipewiresrc) : vah264enc CBR suppose
@@ -100,6 +115,31 @@ def main() -> int:
         )
         scalecaps.set_property("caps", caps)
 
+    def scene_sample(buf):
+        """Échantillon de luminance (grille 32×18) du buffer NV12."""
+        w = caps_state["w"]
+        h = caps_state["h"]
+        if w <= 0 or h <= 0:
+            return None
+        total = buf.get_size()
+        stride = w
+        # NV12 : Y sur stride*h octets, total = stride*h*3/2 (stride aligné
+        # par GStreamer, ex. 1366 → 1368).
+        if h > 0 and total > 0:
+            guess = total * 2 // (3 * h)
+            if guess >= w and guess * h * 3 // 2 <= total:
+                stride = guess
+        out = []
+        for gy in range(SCENE_GRID_H):
+            y = min(h - 1, int((gy + 0.5) * h / SCENE_GRID_H))
+            row = buf.extract_dup(y * stride, w)
+            if row is None or len(row) < w:
+                return None
+            for gx in range(SCENE_GRID_W):
+                x = min(w - 1, int((gx + 0.5) * w / SCENE_GRID_W))
+                out.append(row[x])
+        return out
+
     def on_buffer(_pad, info):
         src = fps_state["source"]
         dst = fps_state["target"]
@@ -108,10 +148,10 @@ def main() -> int:
             if fps_state["acc"] < src:
                 return Gst.PadProbeReturn.DROP
             fps_state["acc"] -= src
+        buf = info.get_buffer()
         cap = cap_state["fps"]
-        if cap > 0:
-            buf = info.get_buffer()
-            pts = buf.pts if buf is not None else Gst.CLOCK_TIME_NONE
+        if cap > 0 and buf is not None:
+            pts = buf.pts
             if pts is None or pts == Gst.CLOCK_TIME_NONE or pts < 0:
                 now_ns = time.monotonic_ns()
             else:
@@ -128,6 +168,29 @@ def main() -> int:
                 # ne pas rattraper en rafale.
                 if cap_state["due"] <= now_ns:
                     cap_state["due"] = now_ns + period
+        if scene_enabled and buf is not None:
+            sample = scene_sample(buf)
+            if sample is not None:
+                prev = scene_state["prev"]
+                if prev is not None and len(prev) == len(sample):
+                    score = sum(abs(a - b) for a, b in zip(prev, sample)) / len(sample)
+                    if score >= SCENE_CUT_THRESHOLD:
+                        scene_state["pending"] = True
+                if scene_state["pending"]:
+                    now = time.monotonic_ns()
+                    if now - scene_state["last_key"] >= SCENE_KEY_MIN_INTERVAL_NS:
+                        scene_state["last_key"] = now
+                        scene_state["pending"] = False
+                        # Événement upstream immédiat depuis la sonde : la
+                        # trame de la coupure elle-même devient IDR (un report
+                        # au tour de boucle principal laissait passer une
+                        # P-frame coûteuse et affamait la clé suivante). Une
+                        # coupe pendant l'intervalle anti-rafale reste en
+                        # attente et reçoit sa clé dès la fin de l'intervalle.
+                        sys.stderr.write("changement sec détecté → image clé immédiate\n")
+                        sys.stderr.flush()
+                        send_key()
+                scene_state["prev"] = sample
         return Gst.PadProbeReturn.OK
 
     def set_fps_probe(active: bool) -> None:
@@ -139,7 +202,7 @@ def main() -> int:
             fps_pad.remove_probe(probe_state["id"])
             probe_state["id"] = None
 
-    set_fps_probe(target_fps < source_fps or cap_state["fps"] > 0)
+    set_fps_probe(target_fps < source_fps or cap_state["fps"] > 0 or scene_enabled)
     apply_bitrate()
     loop = GLib.MainLoop()
     bus = pipe.get_bus()

@@ -1278,7 +1278,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>, split_audio: bool) {
         let ctl_v = ctl.clone();
         let q_v = quality.clone();
         std::thread::spawn(move || {
-            video_session_thread(live, video_v, notify_v, ctl_v, q_v);
+            video_session_thread(live, video_v, notify_v, ctl_v, q_v, None);
         });
     }
     // tâche audio (sauf si la page utilise un canal audio WebSocket dédié :

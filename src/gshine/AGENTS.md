@@ -63,10 +63,24 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   (auth jeton éphémère en temps constant), audio Opus capturé sur le moniteur
   du puits par défaut, presse-papiers texte bidirectionnel `wl-paste`/`wl-copy`
   (plafonné 256 Ko, actif seulement pendant la session), resize virtuel par
-  `kscreen-doctor`. `--quality 0-100` → débit cible `qualité × 16000/100`
-  kbit/s borné 1,5–16 Mbit/s (75 par défaut → 12 Mbit/s). Défaut **60 i/s
-  max** (`fps_cap`, sonde temporelle PTS de `gst_helper.py` : plafonne aussi
-  un écran 120/144 Hz). Handshake `GREMOTE-STREAM-READY <port> <kind> <L>x<H>`
+  `kscreen-doctor`. `--quality 0-100` → débit plafond `qualité × 16000/100`
+  kbit/s borné 1,5–16 Mbit/s (75 par défaut → 12 Mbit/s, inchangé). gremote
+  encode en **VBR borné** `vah264enc rate-control=vbr target-percentage=100`
+  (`EncoderConfig.vbr`/`SessionQuality.encoder_vbr`, TK-25) : le plafond reste
+  le débit cible, mais la première image clé et les changements secs reçoivent
+  les bits nécessaires dès le début au lieu de monter en qualité sur plusieurs
+  images (mesuré banc texte 720p60 : PSNR 1re image 32,1 → 42,5 dB, 2e 33,4 →
+  43,1, 3e 37,1 → 44,5 ; mouvement 53,6 → 53,7 dB moyen, pic 100 ms 14,8 →
+  15,8 Mbit/s). **Changement sec** (TK-25) : `gst_helper.py` échantillonne la
+  luminance NV12 sur une grille 32×18 dans la sonde de pad existante
+  (`argv[7]=1` fourni par gremote seulement ; Gshine/auto reste en CBR sans
+  détection) et, si l'écart moyen à l'image précédente ≥ 15 (seuil 0,25 s),
+  envoie immédiatement `force-key-unit` upstream depuis la sonde : la trame de
+  la coupure devient IDR (plein écran 1080p : 20 Ko mesuré sur gen1 ; banc
+  coupe texte→bruit : 2e image 30,1 → 34,0 dB, 5e 30,8 → 38,0, 20e 33,3 →
+  41,4). Gshine garde le CBR adaptatif et son mode Auto. Défaut **60 i/s max**
+  (`fps_cap`, sonde temporelle PTS de `gst_helper.py` : plafonne aussi un
+  écran 120/144 Hz). Handshake `GREMOTE-STREAM-READY <port> <kind> <L>x<H>`
   sur stdout (journal inclus), `hello`/`kind`/`resize_ack` en JSON, paquets
   binaires de `ws_packet`.
 - **`gremote-client`** (client natif, fenêtre winit 0.30 + softbuffer) :
@@ -80,11 +94,44 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   argv), `--stats`, `--exit-after` (banc). Sortie 0 = fenêtre fermée ; incident
   réseau/serveur = code non nul. La fenêtre initiale vient de `gremote`
   (`window_size_for` : ratio distant réduit à 80 % de l'écran local).
-  **Curseur local** : le screencast KWin demande `Pointer::Hidden`
-  (`kwin.rs`, jamais `Embedded`) et le client garde son curseur local visible
-  par défaut — le pointeur suit la souris sans la latence vidéo/aller-retour,
-  aucun curseur distant n'est incrusté dans la vidéo (bascule
-  `--hide-local-cursor` / `--local-cursor`).
+  **Curseur local (TK-24)** : le screencast KWin demande `Pointer::Metadata`
+  (`kwin.rs`, jamais `Embedded`). **Piège mesuré sur gen1** : un second
+  consommateur PipeWire du nœud KWin (flux Rust ou GStreamer) reçoit toutes
+  les images mais affame le pipeline d'encodage après la première image —
+  KWin n'a qu'un consommateur utile, contrairement à ce que laissait penser
+  RustDesk #16098 ; ne pas recréer de second flux. La forme
+  `SPA_META_Cursor` (bitmap RGBA prémultiplié + hotspot, max 384×384) est
+  donc lue **dans le pipeline d'encodage existant** : `pipewiresrc`
+  (PipeWire) demande déjà `SPA_META_Cursor` ; le crochet C
+  `remote/cursor_hook.c` est chargé par `LD_PRELOAD` dans `gst_helper.py`
+  (seulement quand gremote fournit `cursor_sink`), intercepte
+  `pw_stream_dequeue_buffer` (dlsym `RTLD_NEXT` puis repli
+  `dlopen("libpipewire-0.3.so.0")`, libgstpipewire étant en RTLD_LOCAL), lit
+  la métadonnée et écrit chaque forme sur le descripteur `GREMOTE_CURSOR_FD`
+  (tube UnixStream, `{"width","height","hotx","hoty","rgba"}` RGBA
+  prémultiplié base64 ou `{"hidden":true}`). `cursor.rs` dés-prémultiplie,
+  calcule l'empreinte FNV-1a bitmap + géométrie + hotspot (`id` hex, jamais
+  `spa_meta_cursor.id` fixé à 1 par KWin), déduplique (`CursorTracker` dans
+  `CursorShared`, plusieurs encodeurs possibles) et diffuse
+  `{t:"cursor", id, width, height, hotx, hoty, rgba}` (RGBA droit base64) au
+  **seul changement de forme**, rejoué à une nouvelle connexion WS ;
+  `spa_meta_cursor.id == 0` = curseur distant invisible →
+  `{t:"cursor",hidden:true}` ; `bitmap_offset == 0` = position seule, le
+  crochet garde la dernière bitmap en cache (retour caché→visible).
+  Client natif : X11 applique `CustomCursor::from_rgba` ; Wayland greffe un
+  `wl_pointer` sur la connexion `wl_display` de winit (`client/wl_cursor.rs`,
+  comme `wl_dnd.rs`) — serial du dernier `enter`, surface `wl_shm` ARGB8888
+  prémultiplié, `set_cursor(serial, surface, hotx, hoty)` — car winit
+  0.30.13 n'applique pas `CustomCursor` côté Wayland. Sur `hidden:true`, le
+  client retire la forme et masque le pointeur local (`set_cursor_visible(false)`,
+  Wayland `set_cursor(serial, NULL, 0, 0)`), la page met `canvas.style.cursor
+  = "none"` ; `visible` le rétablit. Page `web/assistance.html` : même
+  message → `canvas.style.cursor = url(data:image/png) hotx hoty`. Le curseur
+  local reste visible et net par défaut (aucun curseur distant incrusté dans
+  la vidéo) ; les options `--hide-local-cursor` / `--local-cursor` restent
+  valables. Crochet installé par `gshine-build` →
+  `/usr/lib64/gremote-cursor-hook.so` (surcharge locale
+  `GREMOTE_CURSOR_HOOK`), sans lien avec libpipewire (dlsym/dlopen).
 - **Bascule physique → virtuelle** : si l'écran physique disparaît, KWin
   ferme le flux (`SourceClosed`) ; `gremote-streamd` crée une sortie virtuelle
   à la taille courante et diffuse `{t:"kind",kind:"virtual",…}` au client, qui
@@ -227,8 +274,12 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   `web/app.js` n'en crée plus. Chaque session WS encode sa vidéo via
   `spawn_video_encoder_direct` (`core/src/gst_helper.py` : `pipewiresrc
   target-object=… → videoconvert/videoscale → capsfilter NV12 → vah264enc
-  rate-control=cbr key-int-max=300 b-frames=0 ref-frames=1 target-usage=1
-  constrained-baseline → h264parse config-interval=-1 → multipartmux → fdsink`,
+  rate-control=cbr key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1
+  constrained-baseline → h264parse config-interval=-1 → multipartmux → fdsink` ;
+  Gshine/adaptatif en CBR, gremote en `rate-control=vbr target-percentage=100`
+  via `h264_encoder_params`/`EncoderConfig.vbr`/`SessionQuality.encoder_vbr` ;
+  détection de changement sec gremote dans la sonde de pad, `force-key-unit`
+  upstream immédiat),
   commandes `key/bitrate/scale/fps` sur stdin sans reconnexion PipeWire) ; un paquet
   binaire = `ws_packet(kind=1|2, seq, sent_ms, flags clé) + H.264 Annex B/Opus`,
   précédé de `{t:"video_init", codec, width, height, sps, pps}` et
@@ -2806,14 +2857,19 @@ Gshine vit dans `src/gshine/` du dépôt Gablue et est construit/installé par
 l'image :
 
 - **Build jetable** : étape `gshine-build` du `Containerfile-gablue` +
-  `files/scripts/build-gshine` (installe `cargo rust gcc cmake perl` dans
-  l'étape, `cargo build --release --locked --workspace`, copie `Cargo.toml`,
-  `Cargo.lock`, `src/`, `core/`, `remote/`, `assets/` et `web/` — l'icône du
-  tray est embarquée par `include_bytes!` et `web/assistance.html` par
-  `include_str!("../../../web/assistance.html")` de `gremote-streamd`, donc un
-  `web/` absent de `/build` casse le build). Trois binaires partent en `/out/` :
-  `/out/gshine`, `/out/gremote-streamd`, `/out/gremote-client` puis
-  `COPY --from=gshine-build /out/<binaire> /usr/bin/<binaire>`.
+  `files/scripts/build-gshine` (installe `cargo rust gcc cmake perl
+  pipewire-devel pkgconf-pkg-config` dans l'étape — en-têtes SPA/PipeWire pour
+  `remote/cursor_hook.c` —, `cargo build --release --locked --workspace`,
+  compile le crochet `gcc -shared` en `/out/libgremote-cursor-hook.so`, copie
+  `Cargo.toml`, `Cargo.lock`, `src/`, `core/`, `remote/`, `assets/` et `web/`
+  — l'icône du tray est embarquée par `include_bytes!` et
+  `web/assistance.html` par `include_str!("../../../web/assistance.html")` de
+  `gremote-streamd`, donc un `web/` absent de `/build` casse le build). Trois
+  binaires + le crochet partent en `/out/` : `/out/gshine`,
+  `/out/gremote-streamd`, `/out/gremote-client`,
+  `/out/libgremote-cursor-hook.so` puis
+  `COPY --from=gshine-build` vers `/usr/bin/` et
+  `/usr/lib64/gremote-cursor-hook.so`.
 - **Assets installés** : `web/` → `/usr/share/gshine/web`, `tunnel.sh` →
   `/usr/share/gshine/tunnel.sh` (755). `find_web_dir()` essaie
   `GSHINE_WEB_DIR`, autour de l'exécutable, puis `CARGO_MANIFEST_DIR/web`

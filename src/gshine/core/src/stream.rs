@@ -203,6 +203,8 @@ pub struct SessionQuality {
     /// temporelle dans le helper GStreamer. None = pas de plafond (Gshine
     /// décime déjà par ratio via `stream_fps`).
     pub fps_cap: Option<u32>,
+    /// VBR borné pour gremote (false = CBR Gshine/qualité adaptative).
+    pub encoder_vbr: bool,
 }
 
 impl SessionQuality {
@@ -221,6 +223,7 @@ impl SessionQuality {
             stream_fps: None,
             restart_on_scale: false,
             fps_cap: None,
+            encoder_vbr: false,
         };
         q.configure(m);
         q
@@ -424,6 +427,7 @@ pub fn video_session_thread(
     notify: Arc<Notify>,
     ctl: Arc<VideoCtl>,
     quality: Arc<Mutex<SessionQuality>>,
+    cursor_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) {
     let mut seen_gen = 0u64;
     loop {
@@ -435,7 +439,16 @@ pub fn video_session_thread(
         };
         seen_gen = gen;
         let Some(src) = current else { continue };
-        run_encoder_for_source(&src, gen, &live, &video, &notify, &ctl, &quality);
+        run_encoder_for_source(
+            &src,
+            gen,
+            &live,
+            &video,
+            &notify,
+            &ctl,
+            &quality,
+            cursor_sink.clone(),
+        );
     }
 }
 
@@ -447,6 +460,7 @@ pub fn run_encoder_for_source(
     notify: &Arc<Notify>,
     ctl: &Arc<VideoCtl>,
     quality: &Arc<Mutex<SessionQuality>>,
+    cursor_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) {
     let mut child: Option<std::process::Child> = None;
     let mut reader: Option<std::thread::JoinHandle<()>> = None;
@@ -470,7 +484,7 @@ pub fn run_encoder_for_source(
         if ctl.closed.load(Ordering::SeqCst) || src.is_stopped() || live.current_gen() != gen {
             break;
         }
-        let (scale, bitrate, stream_cap, stream_fps, restart_on_scale, fps_cap) = {
+        let (scale, bitrate, stream_cap, stream_fps, restart_on_scale, fps_cap, encoder_vbr) = {
             let q = quality.lock().unwrap();
             (
                 q.scale,
@@ -479,6 +493,7 @@ pub fn run_encoder_for_source(
                 q.stream_fps,
                 q.restart_on_scale,
                 q.fps_cap,
+                q.encoder_vbr,
             )
         };
         let (base_w, base_h) = cap_output_size(src.width, src.height, stream_cap.as_deref());
@@ -497,8 +512,15 @@ pub fn run_encoder_for_source(
                 out_w,
                 out_h,
                 bitrate,
+                vbr: encoder_vbr,
             };
-            match crate::media::spawn_video_encoder_direct(&cfg, src.node_id, src.fps, fps_cap) {
+            match crate::media::spawn_video_encoder_direct(
+                &cfg,
+                src.node_id,
+                src.fps,
+                fps_cap,
+                cursor_sink.clone(),
+            ) {
                 Ok(mut ch) => {
                     let stdout = ch.stdout.take();
                     if let Some(stdout) = stdout {

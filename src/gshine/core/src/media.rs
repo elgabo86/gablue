@@ -475,6 +475,11 @@ pub struct EncoderConfig {
     pub out_w: u32,
     pub out_h: u32,
     pub bitrate: u32,
+    /// Encodeur en VBR borné (`rate-control=vbr target-percentage=100`)
+    /// pour gremote : la première image clé et les changements secs sont
+    /// nets tout de suite, le débit reste plafonné au débit cible (TK-25).
+    /// `false` = CBR historique de Gshine/qualité adaptative (inchangé).
+    pub vbr: bool,
 }
 
 /// Intervalle maximal entre deux images clés périodiques (60 fps → ~17 s,
@@ -492,6 +497,7 @@ pub fn spawn_video_encoder_direct(
     node_id: i32,
     source_fps: u32,
     max_fps: Option<u32>,
+    cursor_sink: Option<Arc<dyn Fn(String) + Send + Sync>>,
 ) -> Result<Child, String> {
     let kbps = (cfg.bitrate / 1000).max(1);
     let eff_fps = cfg.fps.max(1);
@@ -516,10 +522,7 @@ pub fn spawn_video_encoder_direct(
             "capsfilter name=scalecaps caps=video/x-raw,format=NV12,width={},height={}",
             cfg.out_w, cfg.out_h
         ),
-        format!(
-            "vah264enc name=enc bitrate={} rate-control=cbr key-int-max={} b-frames=0 ref-frames=1 target-usage=1",
-            kbps, H264_KEY_INT_MAX
-        ),
+        h264_encoder_params(kbps, cfg.vbr, H264_KEY_INT_MAX),
         "video/x-h264,profile=constrained-baseline".to_string(),
         // h264parse nommé "parse" reçoit les événements force-key-unit du
         // helper persistant (IDR immédiat sans redémarrer l'encodeur).
@@ -543,15 +546,64 @@ pub fn spawn_video_encoder_direct(
         .arg(cfg.out_h.to_string())
         // Plafond de cadence (0 = aucun) : sondes temporelle de gst_helper.py.
         .arg(max_fps.unwrap_or(0).to_string())
+        // Détection de changement sec + image clé immédiate : gremote seulement
+        // (fps_cap fourni), Gshine/gamescope garde son comportement.
+        .arg(if max_fps.is_some() { "1" } else { "0" })
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Curseur distant (gremote) : le crochet LD_PRELOAD lit SPA_META_Cursor
+    // sur les buffers du seul `pipewiresrc` du pipeline et écrit les
+    // changements sur un tube dédié (KWin n'accepte pas un second
+    // consommateur de son nœud : il affame la vidéo).
+    let mut cursor_pipe: Option<(
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+        Arc<dyn Fn(String) + Send + Sync>,
+    )> = None;
+    if let Some(sink) = cursor_sink {
+        match std::os::unix::net::UnixStream::pair() {
+            Ok((rd, wr)) => {
+                use std::os::fd::AsRawFd;
+                let fd = wr.as_raw_fd();
+                // Le descripteur doit survivre à l'exec du helper Python.
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                    }
+                }
+                cmd.env("GREMOTE_CURSOR_FD", fd.to_string());
+                let hook = std::env::var("GREMOTE_CURSOR_HOOK")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or_else(|| "/usr/lib64/gremote-cursor-hook.so".to_string());
+                cmd.env("LD_PRELOAD", hook);
+                cursor_pipe = Some((rd, wr, sink));
+            }
+            Err(e) => log("CURSEUR", &format!("tube curseur indisponible : {}", e)),
+        }
+    }
     use std::os::unix::process::CommandExt;
     cmd.process_group(0);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("pipeline d'encodage VAAPI H264 direct indisponible: {}", e))?;
+    if let Some((rd, wr, sink)) = cursor_pipe {
+        drop(wr);
+        let _ = std::thread::Builder::new()
+            .name("gremote-cursor-hook".to_string())
+            .spawn(move || {
+                use std::io::BufRead;
+                for line in BufReader::new(rd).lines().map_while(Result::ok) {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        sink(line.to_string());
+                    }
+                }
+            });
+    }
     if let Some(gerr) = child.stderr.take() {
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -563,6 +615,23 @@ pub fn spawn_video_encoder_direct(
         });
     }
     Ok(child)
+}
+
+/// Paramètres `vah264enc` du pipeline direct : CBR historique de Gshine ;
+/// VBR borné (`target-percentage=100`, plafond = débit cible) pour gremote :
+/// la première image clé et les images clés sur changement sec reçoivent les
+/// bits nécessaires dès le début au lieu de monter en qualité sur plusieurs
+/// images (TK-25). Testé sur RDNA4 et Radeon 760M/780M (gen1).
+pub fn h264_encoder_params(kbps: u32, vbr: bool, key_int_max: u32) -> String {
+    let rc = if vbr {
+        "vbr target-percentage=100"
+    } else {
+        "cbr"
+    };
+    format!(
+        "vah264enc name=enc bitrate={} rate-control={} key-int-max={} b-frames=0 ref-frames=1 target-usage=1",
+        kbps, rc, key_int_max
+    )
 }
 
 #[allow(dead_code)]
@@ -1390,6 +1459,20 @@ mod tests {
         sp2.finish(&mut out2);
         assert!(!out2.is_empty());
         assert!(out2.iter().all(|au| !au.key));
+    }
+
+    #[test]
+    fn parametres_encodeur_cbr_et_vbr_borne() {
+        let cbr = super::h264_encoder_params(12000, false, super::H264_KEY_INT_MAX);
+        assert_eq!(
+            cbr,
+            "vah264enc name=enc bitrate=12000 rate-control=cbr key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1"
+        );
+        let vbr = super::h264_encoder_params(6000, true, super::H264_KEY_INT_MAX);
+        assert_eq!(
+            vbr,
+            "vah264enc name=enc bitrate=6000 rate-control=vbr target-percentage=100 key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1"
+        );
     }
 
     #[test]
