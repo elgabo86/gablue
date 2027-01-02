@@ -1238,9 +1238,8 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         restart_on_scale: true,
         // Défaut 60 i/s max, y compris sur un écran 120/144 Hz.
         fps_cap: Some(KEY_INT_MAX_FPS),
-        // CBR par défaut (qualité/débit réels conservés) + plafond de
-        // quantizer pour éviter les premières images trop floues (TK-25).
-        encoder_max_qp: Some(30),
+        // CBR par défaut (qualité/débit réels conservés) ; seule la
+        // détection de changement sec force une image clé immédiate (TK-25).
     }));
     let ctl = Arc::new(VideoCtl::new(&quality.lock().unwrap()));
     ctl.bitrate.store(state.bitrate, Ordering::SeqCst);

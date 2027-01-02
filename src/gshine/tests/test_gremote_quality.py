@@ -1,11 +1,11 @@
 #!/usr/bin/python3
-"""Qualité gremote : CBR + max-qp au départ et image clé sur changement sec (TK-25).
+"""Qualité gremote : CBR inchangé et image clé sur changement sec (TK-25).
 
 Gshine et son mode Auto restent en CBR (comportement inchangé) ; gremote garde
-le CBR et plafonne le quantizer (`max-qp=30`) pour les premières images, et la
-sonde de changement sec de `gst_helper.py` n'est activée que par gremote
-(argv[7] = 1, `fps_cap` fourni). Le VBR a été écarté après mesure réelle sur
-gen1 (débit insuffisant).
+le même CBR sans option de quantizer, et la sonde de changement sec de
+`gst_helper.py` n'est activée que par gremote (argv[7] = 1, `fps_cap` fourni).
+Le VBR (débit insuffisant sur gen1) et `max-qp` (oscillation du quantizer /
+scintillement du fond statique sous CBR) ont été écartés après mesure réelle.
 """
 
 from __future__ import annotations
@@ -17,21 +17,20 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestGremoteQualite(unittest.TestCase):
-    def test_cbr_max_qp_pour_gremote_seulement(self) -> None:
+    def test_cbr_inchange_sans_vbr_ni_max_qp(self) -> None:
         media = (ROOT / "core" / "src" / "media.rs").read_text(encoding="utf-8")
-        self.assertIn("pub max_qp: Option<u32>", media)
-        self.assertIn("rate-control=cbr{}", media)
-        self.assertIn("max-qp={}", media)
-        self.assertIn("h264_encoder_params(kbps, cfg.max_qp, H264_KEY_INT_MAX)", media)
+        self.assertIn("rate-control=cbr key-int-max={}", media)
+        self.assertIn("h264_encoder_params(kbps, H264_KEY_INT_MAX)", media)
         self.assertNotIn("rate-control=vbr", media)
+        self.assertNotIn("pub max_qp", media)
+        self.assertNotIn("max-qp={}", media)
         # Gshine garde le CBR par défaut (mode Auto intact).
         stream = (ROOT / "core" / "src" / "stream.rs").read_text(encoding="utf-8")
-        self.assertIn("pub encoder_max_qp: Option<u32>", stream)
-        self.assertIn("encoder_max_qp: None", stream)
-        self.assertIn("max_qp: encoder_max_qp", stream)
+        self.assertNotIn("encoder_vbr", stream)
+        self.assertNotIn("encoder_max_qp", stream)
         streamd = (ROOT / "remote" / "src" / "bin" / "streamd.rs").read_text(encoding="utf-8")
-        self.assertIn("encoder_max_qp: Some(30)", streamd)
         self.assertNotIn("encoder_vbr", streamd)
+        self.assertNotIn("encoder_max_qp", streamd)
         # Débit par défaut et cadence max gremote inchangés.
         self.assertIn("const KEY_INT_MAX_FPS: u32 = 60;", streamd)
         self.assertIn("let mut quality: u32 = 75;", streamd)

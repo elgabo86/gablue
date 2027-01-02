@@ -203,9 +203,6 @@ pub struct SessionQuality {
     /// temporelle dans le helper GStreamer. None = pas de plafond (Gshine
     /// décime déjà par ratio via `stream_fps`).
     pub fps_cap: Option<u32>,
-    /// Plafond de quantizer gremote (`max-qp=30`) ; None = CBR par défaut
-    /// de Gshine/qualité adaptative.
-    pub encoder_max_qp: Option<u32>,
 }
 
 impl SessionQuality {
@@ -224,7 +221,6 @@ impl SessionQuality {
             stream_fps: None,
             restart_on_scale: false,
             fps_cap: None,
-            encoder_max_qp: None,
         };
         q.configure(m);
         q
@@ -485,7 +481,7 @@ pub fn run_encoder_for_source(
         if ctl.closed.load(Ordering::SeqCst) || src.is_stopped() || live.current_gen() != gen {
             break;
         }
-        let (scale, bitrate, stream_cap, stream_fps, restart_on_scale, fps_cap, encoder_max_qp) = {
+        let (scale, bitrate, stream_cap, stream_fps, restart_on_scale, fps_cap) = {
             let q = quality.lock().unwrap();
             (
                 q.scale,
@@ -494,7 +490,6 @@ pub fn run_encoder_for_source(
                 q.stream_fps,
                 q.restart_on_scale,
                 q.fps_cap,
-                q.encoder_max_qp,
             )
         };
         let (base_w, base_h) = cap_output_size(src.width, src.height, stream_cap.as_deref());
@@ -513,7 +508,6 @@ pub fn run_encoder_for_source(
                 out_w,
                 out_h,
                 bitrate,
-                max_qp: encoder_max_qp,
             };
             match crate::media::spawn_video_encoder_direct(
                 &cfg,
