@@ -29,6 +29,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{CustomCursor, Window, WindowId};
+use winit::platform::wayland::WindowAttributesExtWayland;
 
 use gshine_core::util::now_ms;
 use gremote_stream::clipboard::{ClipboardCmd, ClipboardHandle};
@@ -566,7 +567,10 @@ impl ApplicationHandler<UserEvent> for App {
         // Fenêtre créée masquée puis dimensionnée et affichée sur `hello` :
         // la taille exacte du bureau distant est connue avant le premier map
         // (pas de recadrage par le compositeur sur un petit écran local).
+        // app_id Wayland / WM_CLASS X11 = `gremote-client` : nom stable
+        // requis par la règle KWin de désactivation VRR (`kwinrulesrc`).
         let attrs = Window::default_attributes()
+            .with_name("gremote-client", "gremote-client")
             .with_title(self.args.title.clone())
             .with_inner_size(PhysicalSize::new(self.args.width, self.args.height))
             .with_min_inner_size(PhysicalSize::new(320, 180))

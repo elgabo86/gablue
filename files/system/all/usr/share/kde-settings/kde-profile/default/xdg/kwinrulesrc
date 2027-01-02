@@ -275,3 +275,11 @@ wmclasscomplete=false
 wmclassmatch=3
 adaptivesync=false
 adaptivesyncrule=2
+
+[gremote-vrr]
+Description=Désactiver VRR pour gremote
+wmclass=gremote-client
+wmclasscomplete=false
+wmclassmatch=1
+adaptivesync=false
+adaptivesyncrule=2
