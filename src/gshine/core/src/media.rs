@@ -475,11 +475,11 @@ pub struct EncoderConfig {
     pub out_w: u32,
     pub out_h: u32,
     pub bitrate: u32,
-    /// Encodeur en VBR borné (`rate-control=vbr target-percentage=100`)
-    /// pour gremote : la première image clé et les changements secs sont
-    /// nets tout de suite, le débit reste plafonné au débit cible (TK-25).
-    /// `false` = CBR historique de Gshine/qualité adaptative (inchangé).
-    pub vbr: bool,
+    /// Plafond de quantizer (`vah264enc max-qp`) : `None` = défaut
+    /// GStreamer (Gshine/qualité adaptative inchangés) ; gremote plafonne à
+    /// 30 pour éviter les premières images très floues du CBR sans changer
+    /// le CBR ni le débit cible (TK-25, VBR écarté après mesure réelle).
+    pub max_qp: Option<u32>,
 }
 
 /// Intervalle maximal entre deux images clés périodiques (60 fps → ~17 s,
@@ -522,7 +522,7 @@ pub fn spawn_video_encoder_direct(
             "capsfilter name=scalecaps caps=video/x-raw,format=NV12,width={},height={}",
             cfg.out_w, cfg.out_h
         ),
-        h264_encoder_params(kbps, cfg.vbr, H264_KEY_INT_MAX),
+        h264_encoder_params(kbps, cfg.max_qp, H264_KEY_INT_MAX),
         "video/x-h264,profile=constrained-baseline".to_string(),
         // h264parse nommé "parse" reçoit les événements force-key-unit du
         // helper persistant (IDR immédiat sans redémarrer l'encodeur).
@@ -617,20 +617,18 @@ pub fn spawn_video_encoder_direct(
     Ok(child)
 }
 
-/// Paramètres `vah264enc` du pipeline direct : CBR historique de Gshine ;
-/// VBR borné (`target-percentage=100`, plafond = débit cible) pour gremote :
-/// la première image clé et les images clés sur changement sec reçoivent les
-/// bits nécessaires dès le début au lieu de monter en qualité sur plusieurs
-/// images (TK-25). Testé sur RDNA4 et Radeon 760M/780M (gen1).
-pub fn h264_encoder_params(kbps: u32, vbr: bool, key_int_max: u32) -> String {
-    let rc = if vbr {
-        "vbr target-percentage=100"
-    } else {
-        "cbr"
-    };
+/// Paramètres `vah264enc` du pipeline direct : CBR historique de Gshine et
+/// gremote ; `max_qp` plafonne le quantizer (gremote : 30) pour que les
+/// premières images / images clés ne partent pas trop floues. Le VBR a été
+/// testé puis écarté : sur bureau réel gen1 il sous-alimente (797 kbit/s
+/// contre 1225 en CBR) et la qualité perçue baisse.
+pub fn h264_encoder_params(kbps: u32, max_qp: Option<u32>, key_int_max: u32) -> String {
+    let qp = max_qp
+        .map(|q| format!(" max-qp={}", q.clamp(1, 51)))
+        .unwrap_or_default();
     format!(
-        "vah264enc name=enc bitrate={} rate-control={} key-int-max={} b-frames=0 ref-frames=1 target-usage=1",
-        kbps, rc, key_int_max
+        "vah264enc name=enc bitrate={} rate-control=cbr{} key-int-max={} b-frames=0 ref-frames=1 target-usage=1",
+        kbps, qp, key_int_max
     )
 }
 
@@ -1462,17 +1460,18 @@ mod tests {
     }
 
     #[test]
-    fn parametres_encodeur_cbr_et_vbr_borne() {
-        let cbr = super::h264_encoder_params(12000, false, super::H264_KEY_INT_MAX);
+    fn parametres_encodeur_cbr_et_max_qp() {
+        let cbr = super::h264_encoder_params(12000, None, super::H264_KEY_INT_MAX);
         assert_eq!(
             cbr,
             "vah264enc name=enc bitrate=12000 rate-control=cbr key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1"
         );
-        let vbr = super::h264_encoder_params(6000, true, super::H264_KEY_INT_MAX);
+        let qp = super::h264_encoder_params(6000, Some(30), super::H264_KEY_INT_MAX);
         assert_eq!(
-            vbr,
-            "vah264enc name=enc bitrate=6000 rate-control=vbr target-percentage=100 key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1"
+            qp,
+            "vah264enc name=enc bitrate=6000 rate-control=cbr max-qp=30 key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1"
         );
+        assert!(super::h264_encoder_params(6000, Some(99), 1024).contains("max-qp=51"));
     }
 
     #[test]

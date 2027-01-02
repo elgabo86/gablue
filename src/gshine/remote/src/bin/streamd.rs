@@ -1238,9 +1238,9 @@ async fn handle_ws(socket: WebSocket, state: Arc<ServerState>) {
         restart_on_scale: true,
         // Défaut 60 i/s max, y compris sur un écran 120/144 Hz.
         fps_cap: Some(KEY_INT_MAX_FPS),
-        // VBR borné : première image clé nette et changements secs nets dès
-        // l'image clé forcée (TK-25), plafond = débit cible.
-        encoder_vbr: true,
+        // CBR par défaut (qualité/débit réels conservés) + plafond de
+        // quantizer pour éviter les premières images trop floues (TK-25).
+        encoder_max_qp: Some(30),
     }));
     let ctl = Arc::new(VideoCtl::new(&quality.lock().unwrap()));
     ctl.bitrate.store(state.bitrate, Ordering::SeqCst);
@@ -1836,7 +1836,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debit_et_vbr_gremote() {
+    fn debit_gremote() {
         assert_eq!(quality_bitrate(75), 12_000_000);
     }
 }

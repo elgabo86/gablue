@@ -65,13 +65,14 @@ tests/                 harnais Python/Node headless (python3 système : websocke
   (plafonné 256 Ko, actif seulement pendant la session), resize virtuel par
   `kscreen-doctor`. `--quality 0-100` → débit plafond `qualité × 16000/100`
   kbit/s borné 1,5–16 Mbit/s (75 par défaut → 12 Mbit/s, inchangé). gremote
-  encode en **VBR borné** `vah264enc rate-control=vbr target-percentage=100`
-  (`EncoderConfig.vbr`/`SessionQuality.encoder_vbr`, TK-25) : le plafond reste
-  le débit cible, mais la première image clé et les changements secs reçoivent
-  les bits nécessaires dès le début au lieu de monter en qualité sur plusieurs
-  images (mesuré banc texte 720p60 : PSNR 1re image 32,1 → 42,5 dB, 2e 33,4 →
-  43,1, 3e 37,1 → 44,5 ; mouvement 53,6 → 53,7 dB moyen, pic 100 ms 14,8 →
-  15,8 Mbit/s). **Changement sec** (TK-25) : `gst_helper.py` échantillonne la
+  reste en **CBR** comme avant (`rate-control=cbr`), avec `max-qp=30` gremote
+  seulement (`EncoderConfig.max_qp`/`SessionQuality.encoder_max_qp`, TK-25) :
+  premier images moins floues sans changer le débit ni la qualité réelle
+  (banc texte 720p60 : PSNR 1re image 32,1 → 38,9 dB, 2e 33,4 → 43,2, 3e
+  37,1 → 46,0 ; mouvement 53,6 dB inchangé). **VBR écarté après test réel
+  utilisateur** : sur bureau gen1 il sous-alimente (797 kbit/s contre 1225 en
+  CBR, P-frames ~2,5 Ko contre ~5 Ko) et la qualité perçue baisse malgré une
+  meilleure 1re clé. **Changement sec** (TK-25) : `gst_helper.py` échantillonne la
   luminance NV12 sur une grille 32×18 dans la sonde de pad existante
   (`argv[7]=1` fourni par gremote seulement ; Gshine/auto reste en CBR sans
   détection) et, si l'écart moyen à l'image précédente ≥ 15 (seuil 0,25 s),
@@ -276,8 +277,8 @@ Tray ksni (D-Bus) : icône + menu Copier Cloudflare/local/Tailscale (IP rafraîc
   target-object=… → videoconvert/videoscale → capsfilter NV12 → vah264enc
   rate-control=cbr key-int-max=1024 b-frames=0 ref-frames=1 target-usage=1
   constrained-baseline → h264parse config-interval=-1 → multipartmux → fdsink` ;
-  Gshine/adaptatif en CBR, gremote en `rate-control=vbr target-percentage=100`
-  via `h264_encoder_params`/`EncoderConfig.vbr`/`SessionQuality.encoder_vbr` ;
+  Gshine/adaptatif en CBR par défaut, gremote en CBR + `max-qp=30` via
+  `h264_encoder_params`/`EncoderConfig.max_qp`/`SessionQuality.encoder_max_qp` ;
   détection de changement sec gremote dans la sonde de pad, `force-key-unit`
   upstream immédiat),
   commandes `key/bitrate/scale/fps` sur stdin sans reconnexion PipeWire) ; un paquet
