@@ -47,7 +47,12 @@ struct {
  * écriture SBC ; gablue-ds4usb : lecture du statut casque USB et route HID ;
  * gablue-ds5usb : route micro HID du DualSense USB). Sans exemption, le thread lecteur de dualsense-neo prend
  * EAGAIN -> le sink quitte -> le son coupe et le sink disparaît de PipeWire
- * (donc de la page OPTIONS AUDIO) tant que le menu est ouvert. Comparaison sur
+ * (donc de la page OPTIONS AUDIO) tant que le menu est ouvert.
+ * ATTENTION : bpf_get_current_comm() renvoie le `comm` du THREAD courant, pas
+ * celui du processus. dualsense-neo nomme son thread lecteur « ds-reader »
+ * (sink.rs / source.rs) ; sans ce nom dans la liste, le thread lecteur n'est
+ * pas exempté malgré le comm processus `dualsense-neo` (constaté 02/01/2027 :
+ * le son coupait toujours à l'ouverture de l'overlay). Comparaison sur
  * `comm` (16 octets, NUL final) : survit aux redémarrages du sink et ne prend
  * pas d'emplacement dans les exemptions par pid. */
 static __always_inline int est_audio_manette(const char *c)
@@ -56,6 +61,11 @@ static __always_inline int est_audio_manette(const char *c)
         c[4] == 's' && c[5] == 'e' && c[6] == 'n' && c[7] == 's' &&
         c[8] == 'e' && c[9] == '-' && c[10] == 'n' && c[11] == 'e' &&
         c[12] == 'o' && c[13] == 0)
+        return 1;
+    /* thread lecteur hidraw de dualsense-neo (sink et source) */
+    if (c[0] == 'd' && c[1] == 's' && c[2] == '-' && c[3] == 'r' &&
+        c[4] == 'e' && c[5] == 'a' && c[6] == 'd' && c[7] == 'e' &&
+        c[8] == 'r' && c[9] == 0)
         return 1;
     if (c[0] == 'g' && c[1] == 'a' && c[2] == 'b' && c[3] == 'l' &&
         c[4] == 'u' && c[5] == 'e' && c[6] == '-' && c[7] == 'd' &&

@@ -122,10 +122,15 @@ que le bouton n'est pas muet.
 
 **Exemption du gate pendant le menu (31/12/2026)** : le gate BPF de
 `gablue-pad` coupe les lectures `hidraw` des manettes pendant l'overlay ; il
-exempte le processus de `comm` `dualsense-neo` (`est_audio_manette()` dans
-`src/gablue-pad/gate/gpad-gate.bpf.c`). Sans cette exemption, le reader prenait
-`EAGAIN` → le sink quittait → plus de son et sink absent de la page `OPTIONS
-AUDIO`. Ne pas renommer le binaire/service sans mettre à jour le gate.
+exempte le processus de `comm` `dualsense-neo` **et le thread lecteur de
+`comm` `ds-reader`** (`est_audio_manette()` dans
+`src/gablue-pad/gate/gpad-gate.bpf.c` — `bpf_get_current_comm()` voit le
+`comm` du thread appelant, pas celui du processus ; le nom `ds-reader` est posé
+dans `sink.rs` et `source.rs`). Sans l'exemption de `ds-reader`, le reader
+prenait `EAGAIN` → le sink quittait → plus de son et sink absent de la page
+`OPTIONS AUDIO` (constaté le 02/01/2027 : le son coupait toujours malgré
+l'exemption de `dualsense-neo` seul). Ne pas renommer le binaire/service ni les
+threads `ds-reader` sans mettre à jour le gate.
 
 **Lecture hidraw du reader (`sink.rs`, 31/12/2026)** : ne jamais quitter le
 `reader_loop` en silence sur une erreur de lecture — une seule erreur (EINTR

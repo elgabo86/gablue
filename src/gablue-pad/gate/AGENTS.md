@@ -12,14 +12,17 @@ depuis le boot (`gablue-pad-gate.service`, `--timeout 0`) et `padnodes.sh` donne
 Le gate refuse **toutes** les lectures `hidraw` des cibles, or les démons audio
 des manettes Sony lisent/écrivent le même hidraw que les jeux :
 
-- `dualsense-neo` (comm `dualsense-neo`, daemon **et** sink enfant) : son thread
-  lecteur lit les rapports `0x31` pour le jack suivi et le micro BT. Sans
-  exemption il prenait `EAGAIN`, le sink quittait en boucle pendant que le menu
-  était ouvert → **le son de la DualSense coupait et le sink disparaissait de
-  PipeWire** (donc de la page `OPTIONS AUDIO` de l'overlay, qui listait
+- `dualsense-neo` (comm `dualsense-neo`, daemon **et** sink enfant) et
+  `ds-reader` (**thread** lecteur, nom posé par `thread::Builder::name()` dans
+  `sink.rs` et `source.rs`) : le thread lecteur lit les rapports `0x31` pour le
+  jack suivi et le micro BT. `bpf_get_current_comm()` renvoie le `comm` du
+  **thread** appelant : exempter seulement `dualsense-neo` ne couvrait pas
+  `ds-reader`, qui prenait `EAGAIN` à chaque ouverture du menu, le sink
+  quittait en boucle → **le son de la DualSense coupait et le sink disparaissait
+  de PipeWire** (donc de la page `OPTIONS AUDIO` de l'overlay, qui listait
   `sorties=2` au lieu de 3 ; constaté le 31/12/2026 sur gen1, logs
   `reading input reports from /dev/hidraw2 … os error 11` à chaque ouverture du
-  gate) ;
+  gate ; toujours vrai le 02/01/2027 avec seulement `dualsense-neo` exempté) ;
 - `gablue-ds4bt` (comm `gablue-ds4bt`, posé par `prctl(PR_SET_NAME)` dans le
   script Python — sinon il s'appelle `python3`) : écrit les rapports audio SBC
   du DualShock 4 **et lit** une seconde poignée hidraw non bloquante pour
@@ -37,11 +40,13 @@ des manettes Sony lisent/écrivent le même hidraw que les jeux :
   `AudioControl`, volume micro) ; sans exemption la lecture prend `EAGAIN`
   pendant le menu.
 
-Le programme BPF `gpad-gate.bpf.c` exempte ces quatre `comm` par comparaison
-exacte (`bpf_get_current_comm`) **avant** la vérification des cibles : aucune
-place consommée dans le tableau `exempt` par pid (MAX_EXEMPT 4), survit aux
-redémarrages du sink et couvre aussi le mode souris. Ne pas renommer ces
-binaires/processus sans mettre à jour `est_audio_manette()` ; un jeu qui
+Le programme BPF `gpad-gate.bpf.c` exempte ces cinq `comm` (`dualsense-neo`,
+`ds-reader`, `gablue-ds4bt`, `gablue-ds4usb`, `gablue-ds5usb`) par comparaison
+exacte (`bpf_get_current_comm`, donc le `comm` du thread courant) **avant** la
+vérification des cibles : aucune place consommée dans le tableau `exempt` par
+pid (MAX_EXEMPT 4), survit aux redémarrages du sink et couvre aussi le mode
+souris. Ne pas renommer ces binaires/processus **ni les threads de
+`dualsense-neo`** sans mettre à jour `est_audio_manette()` ; un jeu qui
 prendrait l'un de ces noms serait ignoré par le gate (poste personnel, risque
 assumé, même logique que le socket 0666).
 
