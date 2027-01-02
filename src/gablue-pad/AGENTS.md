@@ -504,7 +504,11 @@ cmdline gwine/lgplaunch/gablue-steam-run), après la mort des anciens processus
 ouverte derrière la partie (YOUTUBE, GABLUE TV, JELLYFIN) ajoute
 `FERMER YOUTUBE` / `FERMER GABLUE TV` / `FERMER JELLYFIN` (ou nomme la ligne
 `FERMER L'APPLICATION` quand l'app est active), ferme son arbre de PID sans
-toucher au jeu. Les deux gestes n'existent qu'en console (mode jeu).
+toucher au jeu. La fermeture de l'app compagne n'existe qu'en console (mode
+jeu). **Au bureau**, `RELANCER LE JEU` est proposé dans la page `FENETRE`
+(A sur l'en-tête), juste sous `FERMER`, quand la fenêtre active est un jeu
+publié `.wgp`/`.lgp` (gwine/lgplaunch) : même confirmation armée et même
+relance ; la relance ne vise que les publications du jeu actif (`meme_jeu`).
 
 **Captures d'écran : format et qualité** (page CAPTURE, `FORMAT PHOTO` /
 `QUALITE PHOTO`) sont écrits dans `~/.config/gablue/recorder.conf`

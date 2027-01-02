@@ -212,8 +212,15 @@ Une application compagne ouverte **derrière le jeu** (YOUTUBE, GABLUE TV,
 JELLYFIN) ajoute `Entree::FermerAppli` (`FERMER YOUTUBE`, `FERMER GABLUE TV`,
 `FERMER JELLYFIN` selon `nom_compagne_fenetre`, confirmation armée) qui ferme
 son arbre de PID sans toucher au jeu ; quand l'app compagne est elle-même
-active, la ligne `FERMER L'APPLICATION` prend le même libellé dynamique. Les
-deux lignes n'existent qu'en **console** et pas au bureau.
+active, la ligne `FERMER L'APPLICATION` prend le même libellé dynamique.
+`FermerAppli` n'existe qu'en **console** et pas au bureau.
+**Au bureau, `RELANCER LE JEU` vit dans la page `FENETRE`** (02/01/2027),
+juste sous `FERMER`, uniquement quand l'application active est un
+`.wgp`/`.lgp` (jeu publié par gwine/lgplaunch, lien `jeu` de la fenêtre) :
+même confirmation armée, même action (`relancer_jeu`), qui ne tue et ne
+relance que les publications de CE jeu (`meme_jeu`), jamais un autre jeu
+publié. La liste est reconstruite par `maj_fenetre_menu` dès que `jeu` change,
+sans perdre la ligne sélectionnée.
 
 `FERMER` et `PLEIN ECRAN` **ne sont plus sur l'accueil du BUREAU** (demandé le
 25/11/2026) : ce sont des actions de la fenêtre, elles vivent dans la page
@@ -739,6 +746,7 @@ fenêtre, et sans fenêtre active l'accueil n'a plus de ligne sans cible.
 | Entrée | Effet |
 |---|---|
 | `FERMER` | A **arme** (ligne et rappel `CONFIRMER` en rouge) ; un second A envoie **SIGKILL** au pid **et à tous ses descendants** |
+| `RELANCER LE JEU` | **seulement** si l'application active est un `.wgp`/`.lgp` (`jeu_relancable_wgp_lgp`) : sous `FERMER`, même confirmation armée que `FERMER` ; tue puis relance le même paquet via `scripts/relancer-jeu`, comme `RELANCER LE JEU` du mode jeu |
 | `PLEIN ECRAN` | A bascule le plein écran de la fenêtre active (interrupteur), immédiatement — ligne **absente en session console** (tout y est plein écran) |
 | `CHOISIR FENETRE` | ouvre la liste des fenêtres |
 

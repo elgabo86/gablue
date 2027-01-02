@@ -1522,8 +1522,13 @@ fn curseur_console(session_console: bool, liste: &[Entree]) -> Option<usize> {
 /// ne sont **pas** sur l'accueil (demandé le 25/11/2026) — `FERMER` et
 /// `PLEIN ECRAN` sans fenêtre n'auraient aucune cible, et l'en-tête ouvre
 /// directement la liste quand il n'y a rien à fermer.
-fn fenetre_items(console: bool) -> Vec<Entree> {
+fn fenetre_items(console: bool, relancer_wgp_lgp: bool) -> Vec<Entree> {
     let mut v = vec![Entree::Action("FERMER")];
+    // au bureau, une application `.wgp`/`.lgp` (gwine/lgplaunch) au premier
+    // plan peut être tuée puis relancée comme en mode jeu, juste sous FERMER
+    if relancer_wgp_lgp {
+        v.push(Entree::Action("RELANCER LE JEU"));
+    }
     // en console, la page n'est plus atteignable (l'en-tête n'est pas un
     // bouton) et la liste des fenêtres n'apporte rien : un jeu est devant
     if !console {
@@ -2710,6 +2715,38 @@ fn commande_relance_pour(jeu: &JeuActif, glauncher: Option<&str>) -> Option<Comm
     None
 }
 
+/// Extension d'un paquet de jeu : `.wgp` (gwine) ou `.lgp` (lgplaunch).
+fn est_paquet_wgp_lgp(chemin: &str) -> bool {
+    let chemin = chemin.trim();
+    if chemin.is_empty() {
+        return false;
+    }
+    std::path::Path::new(chemin)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .is_some_and(|ext| ext == "wgp" || ext == "lgp")
+}
+
+/// Le jeu publié est-il une application `.wgp`/`.lgp` (gwine/lgplaunch) ?
+/// Sert à proposer `RELANCER LE JEU` sous `FERMER` dans la page FENETRE du
+/// bureau ; les autres applications publiées (jeu Steam déclaré, etc.) ne
+/// sont pas visées.
+fn jeu_relancable_wgp_lgp(jeu: &JeuActif) -> bool {
+    if paquet_du_jeu(jeu).is_some_and(|paquet| est_paquet_wgp_lgp(&paquet)) {
+        return true;
+    }
+    for pid in &jeu.pids {
+        if let Some(commande) = commande_dans_argv(&argv_pid(*pid)) {
+            if est_programme(&commande.programme, "gwine")
+                || est_programme(&commande.programme, "lgplaunch")
+            {
+                return commande.args.iter().any(|arg| est_paquet_wgp_lgp(arg));
+            }
+        }
+    }
+    false
+}
+
 /// Lance le script de relance détaché : il attend la mort des PID (lanceur qui
 /// démonte le paquet), puis relance la commande dans une portée systemd.
 fn lancer_relance(pids: &[i32], commande: &CommandeRelance) -> std::io::Result<()> {
@@ -3021,7 +3058,7 @@ impl App {
             icones: HashMap::new(),
             fenetres: Vec::new(),
             fen_items: Vec::new(),
-            fen_menu: fenetre_items(session_console),
+            fen_menu: fenetre_items(session_console, false),
             stick_x_latched: false,
             stick_y_latched: false,
             touches_tenues: [false; 0x140],
@@ -6472,10 +6509,11 @@ impl App {
             return false;
         };
         // fermer d'abord (comme FERMER LE JEU), puis relancer une fois les
-        // processus partis
+        // processus partis — seulement les publications de CE jeu : au bureau
+        // `RELANCER LE JEU` vise l'app courante, pas un autre jeu publié
         let mut faits = 0;
         let mut attendre = Vec::new();
-        for jeu in &jeux {
+        for jeu in jeux.iter().filter(|jeu| meme_jeu(jeu, &cible)) {
             let (n, pids) = arreter_jeu(jeu);
             faits += n;
             attendre.extend(pids);
@@ -8901,12 +8939,45 @@ impl App {
         self.jeu.as_ref()
     }
 
+    /// La page FENETRE du bureau propose `RELANCER LE JEU` sous `FERMER`
+    /// seulement quand l'application active est un `.wgp`/`.lgp` (gwine ou
+    /// lgplaunch). Reconstruit la liste au changement et garde la ligne
+    /// sélectionnée.
+    fn maj_fenetre_menu(&mut self) {
+        let relancer = !self.session_console
+            && self.jeu.as_ref().is_some_and(jeu_relancable_wgp_lgp);
+        let nouveau = fenetre_items(self.session_console, relancer);
+        if nouveau == self.fen_menu {
+            return;
+        }
+        let courant = self.fen_menu.get(self.selected).copied();
+        self.fen_menu = nouveau;
+        if self.page == Page::Fenetre {
+            self.selected = courant
+                .and_then(|c| self.fen_menu.iter().position(|e| *e == c))
+                .or_else(|| {
+                    (self.selected < self.fen_menu.len())
+                        .then_some(self.selected)
+                        .or_else(|| self.fen_menu.len().checked_sub(1))
+                })
+                .unwrap_or(0);
+            self.arme = None;
+            self.dirty = true;
+            println!(
+                "FENETRE MENU relancer={} ({} ligne(s))",
+                relancer,
+                self.fen_menu.len()
+            );
+        }
+    }
+
     /// Relit les publications des lanceurs et met à jour le logo (bandeau
     /// au-dessus de l'en-tête) **et** l'icône de l'en-tête. Aucun visuel
     /// inventé : chemin absent du fichier ou image illisible = rien de changé.
     fn rafraichir_jeu(&mut self) {
         let jeux = lire_jeux_actifs();
         self.jeu = jeu_de(&jeux, self.win.pid);
+        self.maj_fenetre_menu();
         // jeu publié sans fenêtre active : sa fenêtre n'est pas (ou plus) là,
         // mais son processus vit — l'accueil console peut le forcer
         let jeu_publie = self.jeu.is_none() && !jeux.is_empty();
@@ -13256,6 +13327,7 @@ fn main() {
             // l'accueil (plus une catégorie SON depuis le 24/11/2026). Relu
             // après la première image, comme le reste (`lister.js` prend
             // jusqu'à 400 ms).
+            app.rafraichir_jeu();
             app.refresh_bascule();
             app.refresh_sons();
             app.maj_accueil();
@@ -14475,13 +14547,42 @@ mod tests {
     /// en session console (tout y est plein écran).
     #[test]
     fn page_fenetre_garde_les_actions() {
-        let bureau = fenetre_items(false);
+        let bureau = fenetre_items(false, false);
         assert_eq!(bureau.first(), Some(&Entree::Action("FERMER")));
         assert!(bureau.contains(&Entree::Action("PLEIN ECRAN")));
+        assert!(!bureau.contains(&Entree::Action("RELANCER LE JEU")));
         assert_eq!(bureau.last(), Some(&Entree::Action("CHOISIR FENETRE")));
-        let console = fenetre_items(true);
+        let console = fenetre_items(true, false);
         assert!(console.contains(&Entree::Action("FERMER")));
         assert!(!console.contains(&Entree::Action("PLEIN ECRAN")));
+
+        // application .wgp/.lgp active au bureau : RELANCER LE JEU juste sous
+        // FERMER, avec la même confirmation armée qu'en mode jeu
+        let relancable = fenetre_items(false, true);
+        assert_eq!(relancable[0], Entree::Action("FERMER"));
+        assert_eq!(relancable[1], Entree::Action("RELANCER LE JEU"));
+        assert!(demande_confirmation("RELANCER LE JEU"));
+    }
+
+    #[test]
+    fn relance_bureau_limitee_aux_paquets_wgp_lgp() {
+        assert!(est_paquet_wgp_lgp("/jeux/Celeste.wgp"));
+        assert!(est_paquet_wgp_lgp("/jeux/Jeu.lgp"));
+        assert!(est_paquet_wgp_lgp("/jeux/Jeu.WGP"));
+        assert!(!est_paquet_wgp_lgp("/jeux/Celeste.exe"));
+        assert!(!est_paquet_wgp_lgp(""));
+
+        let mut wgp = JeuActif::default();
+        wgp.paquet = "/jeux/Celeste.wgp".to_string();
+        assert!(jeu_relancable_wgp_lgp(&wgp));
+        let mut lgp = JeuActif::default();
+        lgp.paquet = "/jeux/Jeu.lgp".to_string();
+        assert!(jeu_relancable_wgp_lgp(&lgp));
+        let mut steam = JeuActif::default();
+        steam.paquet = "/jeux/Jeu.exe".to_string();
+        assert!(!jeu_relancable_wgp_lgp(&steam));
+        let sans_paquet = JeuActif::default();
+        assert!(!jeu_relancable_wgp_lgp(&sans_paquet));
     }
 
     /// Le menu système (Home maintenu) est le SEUL endroit des sorties depuis
